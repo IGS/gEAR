@@ -1135,6 +1135,43 @@ const getPlotConfigValueFromClassName = (className) => {
 }
 
 /**
+ * Returns true if a config value is what the API would use anyway for a missing key.
+ * @param {*} value - The value collected from the curator.
+ * @param {*} apiDefault - The API's default (from helpers/curator-config-defaults.js).
+ * @returns {boolean}
+ */
+const isApiDefault = (value, apiDefault) => {
+    if (value === undefined) return true;
+    // null in a defaults map means "no value"; the API treats null like a missing key or an empty list/object
+    const isEmpty = value === null || value === ""
+        || (Array.isArray(value) && value.length === 0)
+        || (typeof value === "object" && value !== null && Object.keys(value).length === 0);
+    if (apiDefault === null || typeof apiDefault === "object") {
+        return isEmpty || (typeof apiDefault === "object" && apiDefault !== null && JSON.stringify(value) === JSON.stringify(apiDefault));
+    }
+    // Number inputs give strings, so compare numbers by value ("2" equals 2)
+    if (typeof apiDefault === "number") {
+        return !isEmpty && Number(value) === apiDefault;
+    }
+    return value === apiDefault;
+}
+
+/**
+ * Removes settings that only repeat the API's default, so a saved display keeps just the choices that matter (#1380).
+ * Only keys listed in apiDefaults are dropped (plus undefined values, which are never saved anyway).
+ * See helpers/curator-config-defaults.js for which keys are safe to list.
+ * @param {Object} config - The plot config collected from the curator.
+ * @param {Object} apiDefaults - {config key: API default} for the keys that may be dropped.
+ * @returns {Object} A new, pruned config.
+ */
+const pruneDefaultConfig = (config, apiDefaults) => {
+    return Object.fromEntries(Object.entries(config).filter(([key, value]) => {
+        if (value === undefined) return false;
+        return !(Object.hasOwn(apiDefaults, key) && isApiDefault(value, apiDefaults[key]));
+    }));
+}
+
+/**
  * Retrieves the plot order from the sortable container.
  * @returns {Object} The plot order object.
  */
@@ -2059,6 +2096,7 @@ const curatorCommon = {
     getSelect2Value,
     getSortOrderChanged,
     includeHtml,
+    pruneDefaultConfig,
     loadColorscaleSelect,
     PlotHandler,
     registerCuratorSpecifcCreatePlot,

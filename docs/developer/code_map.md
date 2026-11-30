@@ -299,6 +299,7 @@ Other HTML lives under `www/landing/<name>/index.html` (per-project landing page
 
 | File | Contents |
 |------|----------|
+| `curator-config-defaults.js` | The API's default for each Scanpy and multigene curator setting that may be left out of a saved display. `curatorCommon.pruneDefaultConfig()` drops settings that still have these values; `tests/python/test_curator_config_defaults.py` checks the maps against the API and the curator HTML |
 | `dataset-svg-fxns.js` | Colours SVG anatomical displays by expression (`colorSVG`, `drawSVGLegend`). Imports d3 v7 from jsDelivr |
 | `plot-display-config.js` | Per-plot-type display config, plus `setHeatmapHeightBasedOnGenes`, `adjustStackedViolinHeight` and `attachAxisLabelTooltips` |
 | `plot-types.js` | Lookups into the shared plot-type registry (`/plot_types.json`): `normalizePlotType`, `getPlotTypeFamily`, `isMultigenePlotType` and `getPlotTypeLabel`. Loads the registry once, with top-level await |

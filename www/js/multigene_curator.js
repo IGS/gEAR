@@ -6,6 +6,7 @@ import { Gene, WeightedGene } from "./classes/gene.js";
 import { GeneCart, WeightedGeneCart } from "./classes/genecart.v2.js";
 import { adjustStackedViolinHeight, postPlotlyConfig, setHeatmapHeightBasedOnGenes } from "./helpers/plot-display-config.js";
 import { getPlotTypeFamily } from "./helpers/plot-types.js";
+import { GENES_AS_AXIS_DEFAULTS, GENES_AS_DATA_DEFAULTS, MULTIGENE_SCANPY_DEFAULTS } from "./helpers/curator-config-defaults.js";
 import { fetchGeneCartData, geneCollectionState, registerEventListeners as registerGeneListEventListeners } from "../include/gene-collection-selector/gene-collection-selector.js";
 
 curatorCommon.setIsMultigene(1);
@@ -230,6 +231,8 @@ class GenesAsAxisHandler extends curatorCommon.PlotHandler {
             this.plotConfig["sort_order"] = null;
         }
 
+        // Leave out settings that only repeat the API's default (#1380)
+        this.plotConfig = curatorCommon.pruneDefaultConfig(this.plotConfig, GENES_AS_AXIS_DEFAULTS);
     }
 
     async setupParamValueCopyEvent() {
@@ -707,6 +710,8 @@ class GenesAsDataHandler extends curatorCommon.PlotHandler {
             this.plotConfig["obs_filters"] = null; // don't send empty filters
         }
 
+        // Leave out settings that only repeat the API's default (#1380)
+        this.plotConfig = curatorCommon.pruneDefaultConfig(this.plotConfig, GENES_AS_DATA_DEFAULTS);
     }
 
     async setupParamValueCopyEvent() {
@@ -1019,6 +1024,8 @@ class ScanpyHandler extends curatorCommon.PlotHandler {
             this.plotConfig["marker_size"] = null;
         }
 
+        // Leave out settings that only repeat the API's default (#1380)
+        this.plotConfig = curatorCommon.pruneDefaultConfig(this.plotConfig, MULTIGENE_SCANPY_DEFAULTS);
     }
 
     /**
