@@ -8,6 +8,7 @@ import { curatorCommon } from "./curator_common.js";
 import { postPlotlyConfig } from "./helpers/plot-display-config.js";
 import { colorSVG } from "./helpers/dataset-svg-fxns.js";
 import { getPlotTypeFamily, normalizePlotType } from "./helpers/plot-types.js";
+import { SINGLE_GENE_SCANPY_DEFAULTS } from "./helpers/curator-config-defaults.js";
 
 
 curatorCommon.setIsMultigene(0);
@@ -597,6 +598,9 @@ class ScanpyHandler extends curatorCommon.PlotHandler {
             this.plotConfig["reverse_palette"] = false;
             this.plotConfig["two_way_palette"] = false;
         }
+
+        // Leave out settings that only repeat the API's default (#1380)
+        this.plotConfig = curatorCommon.pruneDefaultConfig(this.plotConfig, SINGLE_GENE_SCANPY_DEFAULTS);
     }
 
     /**
