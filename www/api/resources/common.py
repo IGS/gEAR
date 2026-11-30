@@ -17,12 +17,13 @@ from gear.analysis import (
     normalize_analysis_input,
 )
 from gear.plotting import PlotError
+from gear.projection_registry import PROJECTIONS_ROOT
 from shadows import AnnDataShadow
 from werkzeug.utils import secure_filename
 
 TWO_LEVELS_UP = 2
 abs_path_www = Path(__file__).resolve().parents[TWO_LEVELS_UP]  # web-root dir
-PROJECTIONS_BASE_DIR = abs_path_www.joinpath("projections")
+PROJECTIONS_BASE_DIR = PROJECTIONS_ROOT    # www/cache/projections (#1143)
 
 # These files will be based on Ensembl's annotation naming structure, but sorted in chromosome order.
 # I am adding a 2nd column of 1's to allow us to use the files in a "genomic" track.

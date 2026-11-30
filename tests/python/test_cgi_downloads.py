@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from gear.projection_registry import PROJECTIONS_ROOT
 
 from helpers.cgi_harness import run_cgi
 
@@ -104,7 +105,7 @@ class TestDownloadSourceFile:
         assert "Metadata not found" in result.text
 
 
-PROJECTIONS_DIR = Path(__file__).resolve().parents[2] / "www" / "projections" / "by_dataset"
+PROJECTIONS_DIR = PROJECTIONS_ROOT / "by_dataset"
 
 
 @pytest.fixture

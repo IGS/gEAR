@@ -19,6 +19,7 @@ from pathlib import Path
 lib_path = os.path.abspath(os.path.join('..', '..', 'lib'))
 sys.path.append(lib_path)
 import geardb
+from gear.projection_registry import PROJECTIONS_SUBDIR, REGISTRY_NAME, rename_gene_list
 from werkzeug.utils import secure_filename
 
 def is_safe_id(value: str) -> bool:
@@ -35,8 +36,7 @@ CARTS_BASE_DIR = abs_path_www.joinpath("carts")
 
 # Longest share_id each scope's database column can hold (www/js/common.v2.js SHARE_ID_MAX_LENGTH)
 SHARE_ID_MAX_LENGTH = {"dataset": 50, "genecart": 50, "layout": 24}
-BY_DATASET_DIR = abs_path_www.joinpath("projections", "by_dataset")
-BY_GENECART_DIR = abs_path_www.joinpath("projections", "by_genecart")
+BY_DATASET_DIR = abs_path_www.joinpath(PROJECTIONS_SUBDIR, "by_dataset")
 
 def main():
     print('Content-Type: application/json\n\n')
@@ -202,7 +202,6 @@ def main():
 
         # rename projections
         rename_projection_keys(BY_DATASET_DIR, share_id, new_share_id)
-        rename_genecart_projection_dir(BY_GENECART_DIR, share_id, new_share_id)
 
     else:
         error = "Invalid scope. Must be 'dataset', 'layout', or 'genecart'."
@@ -222,43 +221,12 @@ def rename_projection_keys(by_dataset_dir: Path, share_id: str, new_share_id: st
     if not by_dataset_dir.is_dir():
         return
 
-    old_keys = (share_id, "cart.{}".format(share_id))   # "cart.<id>" is the legacy key
-    for json_file in by_dataset_dir.glob("*/projections.json"):
+    for json_file in by_dataset_dir.glob(f"*/{REGISTRY_NAME}"):
         try:
-            with open(json_file) as fh:
-                projections = json.load(fh)
-        except (OSError, json.JSONDecodeError) as e:
-            print("Could not read {}: {}... skipping".format(json_file, e), file=sys.stderr)
-            continue
-
-        if not isinstance(projections, dict) or not any(key in projections for key in old_keys):
-            continue
-
-        for key in old_keys:
-            if key in projections:
-                projections.setdefault(new_share_id, []).extend(projections.pop(key))
-
-        with open(json_file, "w") as fh:
-            json.dump(projections, fh, ensure_ascii=False, indent=4)
-
-def rename_genecart_projection_dir(by_genecart_dir: Path, share_id: str, new_share_id: str) -> None:
-    """Rename the gene cart's own directory under projections/by_genecart, if it has one."""
-    old_dir = by_genecart_dir / share_id
-    if not old_dir.is_dir():
-        return
-
-    new_dir = by_genecart_dir / new_share_id
-    # Defense in depth: new_share_id was already validated by is_safe_id()
-    if not new_dir.resolve().is_relative_to(by_genecart_dir.resolve()):
-        print("Refusing to rename " + str(old_dir) + " to " + str(new_dir) + ": resolves outside genecart projections directory", file=sys.stderr)
-        return
-    if new_dir.exists():
-        # The "by_genecart" directory is not exactly used, so not overly worried.
-        # But projections.json may need to be merged and files moved.
-        print("Could not rename " + str(old_dir) + " to " + str(new_dir) + " because it already exists... skipping", file=sys.stderr)
-        return
-
-    old_dir.rename(new_dir)
+            # Locked, so a projection finishing at the same time can't undo the rename
+            rename_gene_list(json_file, share_id, new_share_id)
+        except (OSError, ValueError) as e:
+            print("Could not update {}: {}... skipping".format(json_file, e), file=sys.stderr)
 
 if __name__ == '__main__':
     main()

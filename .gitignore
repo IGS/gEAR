@@ -7,6 +7,8 @@ www/cgi/remove_dataset_from_profile.cgi
 www/tracks/*
 www/.DS_Store
 www/.cache
+# Old projections location, a symlink to www/cache/projections after bin/migrate_projections.py (#1143)
+www/projections
 .DS_Store
 orthomap_inputs
 **/__pycache__

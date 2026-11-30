@@ -124,7 +124,7 @@ class TestUpdateGeneCartShareId:
         www = tmp_path / "www"
         (www / "cgi").mkdir(parents=True)
         shutil.copy2(CGI_DIR / "update_share_id.cgi", www / "cgi" / "update_share_id.cgi")
-        for sub in ("carts", "projections/by_dataset", "projections/by_genecart"):
+        for sub in ("carts", "cache/projections/by_dataset"):
             (www / sub).mkdir(parents=True)
         (www / "carts" / f"cart.{self.OLD}.tab").write_text("id\tgene\tP1\n")
         (www / "carts" / f"cart.{self.OLD}.h5ad").write_bytes(b"h5ad")
@@ -167,7 +167,7 @@ class TestUpdateGeneCartShareId:
     def test_projection_keys_are_renamed_without_touching_other_ids(self, www):
         """Renaming a gene list updates only its own key in each dataset's projections.json; other lists' keys and
         projection IDs that contain its ID as a substring are left alone (this used to be a find-and-replace)."""
-        by_dataset = www / "projections" / "by_dataset"
+        by_dataset = www / "cache" / "projections" / "by_dataset"
         configs = {
             self.OLD: [{"uuid": "u1", "algorithm": "nmf", "zscore": False}],
             f"cart.{self.OLD}": [{"uuid": "u0", "algorithm": "pca", "zscore": False}],
@@ -188,20 +188,9 @@ class TestUpdateGeneCartShareId:
         }
         assert (by_dataset / "DS2" / "projections.json").read_text() == untouched
 
-    def test_genecart_projection_dir_is_renamed(self, www):
-        """Only this gene list's own projections/by_genecart directory is renamed."""
-        by_genecart = www / "projections" / "by_genecart"
-        for name in (self.OLD, f"{self.OLD}99"):
-            (by_genecart / name).mkdir()
-            (by_genecart / name / "projections.json").write_text("{}")
-
-        assert self.run(www, gctype="unweighted-list").json()["success"] == 1
-        assert sorted(p.name for p in by_genecart.iterdir()) == sorted([self.NEW, f"{self.OLD}99"])
-        assert (by_genecart / self.NEW / "projections.json").read_text() == "{}"
-
     def test_missing_projection_dirs_do_not_fail_the_rename(self, www):
         """A site with no projections yet (no projections/ directory) still renames the list cleanly."""
-        shutil.rmtree(www / "projections")
+        shutil.rmtree(www / "cache" / "projections")
         result = self.run(www)
         assert_clean_exit(result)
         assert result.json() == {"error": "", "success": 1}

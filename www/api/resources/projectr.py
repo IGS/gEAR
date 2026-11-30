@@ -28,6 +28,14 @@ from flask import abort, request
 from flask_restful import Resource, inputs, reqparse
 from gear.analysis import SpatialAnalysis, get_analysis
 from gear.orthology import get_ortholog_file, map_dataframe_genes
+from gear.projection_registry import (
+    PROJECTIONS_ROOT,
+    REGISTRY_NAME,
+    locked_registry,
+    matching_configs,
+    record_projection,
+    write_registry,
+)
 from gear.utils.job_coordination import release_lock_file, try_acquire_lock_file
 from gear.utils.resource_limits import catch_memory_error
 import google.auth.transport.requests
@@ -48,10 +56,10 @@ this.servercfg = ServerConfig().parse()  # type: ignore
 TWO_LEVELS_UP = 2
 abs_path_www = Path(__file__).resolve().parents[TWO_LEVELS_UP]  # web-root dir
 CARTS_BASE_DIR = abs_path_www.joinpath("carts")
-PROJECTIONS_BASE_DIR = abs_path_www.joinpath("projections")
+PROJECTIONS_BASE_DIR = PROJECTIONS_ROOT    # www/cache/projections (#1143)
 JOB_STATUS_DIR = Path(PROJECTIONS_BASE_DIR).joinpath("job_status")
 CHUNK_OUTPUTS_DIR = Path(PROJECTIONS_BASE_DIR).joinpath("chunk_outputs")
-PROJECTIONS_JSON_BASENAME = "projections.json"
+PROJECTIONS_JSON_BASENAME = REGISTRY_NAME
 
 ANNOTATION_TYPE = "ensembl"  # NOTE: This will change in the future to be varied.
 
@@ -149,7 +157,7 @@ def build_projection_csv_path(dir_id: str, file_id: str, scope: str) -> Path:
 
 
 def build_projection_json_path(dir_id: str, scope: str) -> Path:
-    """Build the path to the projections json for a given dataset or genecart directory. Returns a Path object."""
+    """Build the path to the projections json for a given dataset directory. Returns a Path object."""
     base_dir = Path(PROJECTIONS_BASE_DIR).joinpath("by_{}".format(scope)).resolve()
     safe_dir_id = secure_filename(dir_id)
     if not safe_dir_id or safe_dir_id != dir_id:
@@ -183,36 +191,25 @@ def get_existing_projection_result(
     except (FileNotFoundError, json.JSONDecodeError):
         return result
 
-    for config in projections_dict.get(genecart_id, []):
-        if "zscore" not in config:
-            config["zscore"] = False
-        if algorithm == config.get("algorithm") and zscore == config["zscore"]:
-            common = config.get("num_common_genes")
-            genecart_genes = config.get("num_genecart_genes")
-            dataset_genes = config.get("num_dataset_genes")
-            result.update(
-                {
-                    "num_common_genes": common,
-                    "num_genecart_genes": genecart_genes,
-                    "num_dataset_genes": dataset_genes,
-                }
-            )
-            if common:
-                result["message"] = (
-                    "Found {} common genes between the target dataset ({} genes) and the pattern ({} genes).".format(
-                        common, dataset_genes, genecart_genes
-                    )
+    for config in matching_configs(projections_dict, genecart_id, algorithm, zscore):
+        common = config.get("num_common_genes")
+        genecart_genes = config.get("num_genecart_genes")
+        dataset_genes = config.get("num_dataset_genes")
+        result.update(
+            {
+                "num_common_genes": common,
+                "num_genecart_genes": genecart_genes,
+                "num_dataset_genes": dataset_genes,
+            }
+        )
+        if common:
+            result["message"] = (
+                "Found {} common genes between the target dataset ({} genes) and the pattern ({} genes).".format(
+                    common, dataset_genes, genecart_genes
                 )
-            break
+            )
+        break
     return result
-
-
-def write_to_json(projections_dict: dict, projection_json_file: Path) -> None:
-    """
-    Write the projections dict to the given JSON file.
-    """
-    with open(projection_json_file, "w") as f:
-        json.dump(projections_dict, f, ensure_ascii=False, indent=4)
 
 
 def calculate_chunk_size(num_genes: int, num_samples: int) -> int:
@@ -1080,54 +1077,32 @@ def projectr_callback(
 
     dataset_projection_json_file = build_projection_json_path(dataset_id, "dataset")
 
-    # Add new configuration to the list for this dictionary key
-    with open(dataset_projection_json_file) as projection_fh:
-        try:
-            dataset_projections_dict = json.load(projection_fh)
-        except json.JSONDecodeError:
-            dataset_projections_dict = {}
-
-    dataset_projections_dict.setdefault(genecart_id, []).append(
-        {
-            "uuid": projection_id,
-            "algorithm": algorithm,
-            "zscore": zscore,
-            "num_common_genes": intersection_size,
-            "num_genecart_genes": num_loading_genes,
-            "num_dataset_genes": num_target_genes,
-        }
-    )
-    write_to_json(dataset_projections_dict, dataset_projection_json_file)
-
-    # Do the same for the genecart version
-    genecart_projection_csv = build_projection_csv_path(
-        genecart_id, projection_id, "genecart"
-    )
-    genecart_projection_json_file = build_projection_json_path(genecart_id, "genecart")
-
-    # Symlink dataset_projection_csv to genecart_projection_csv (this syntax feels like it's in reverse but it is correct)
-    # NOTE: In the Docker instance, symlink reflects path to the mounted volume, not the local path
+    # Record this run in the dataset's registry, replacing any older entry for the same options
     try:
-        genecart_projection_csv.symlink_to(dataset_projection_csv)
-    except FileExistsError:
-        print("Symlink already exists for {}".format(dataset_projection_csv), file=sys.stderr)
-
-    with open(genecart_projection_json_file) as projection_fh:
-        try:
-            genecart_projections_dict = json.load(projection_fh)
-        except json.JSONDecodeError:
-            genecart_projections_dict = {}
-    genecart_projections_dict.setdefault(dataset_id, []).append(
-        {
-            "uuid": projection_id,
-            "algorithm": algorithm,
-            "zscore": zscore,
-            "num_common_genes": intersection_size,
-            "num_genecart_genes": num_loading_genes,
-            "num_dataset_genes": num_target_genes,
-        }
-    )
-    write_to_json(genecart_projections_dict, genecart_projection_json_file)
+        record_projection(
+            dataset_projection_json_file,
+            genecart_id,
+            {
+                "uuid": projection_id,
+                "algorithm": algorithm,
+                "zscore": zscore,
+                "num_common_genes": intersection_size,
+                "num_genecart_genes": num_loading_genes,
+                "num_dataset_genes": num_target_genes,
+            },
+        )
+    except (OSError, ValueError) as e:
+        traceback.print_exc(file=sys.stderr)
+        # Without a registry entry the output can't be found, so don't leave it behind
+        dataset_projection_csv.unlink(missing_ok=True)
+        build_projection_csv_path(dataset_id, projection_id, "pval").unlink(missing_ok=True)
+        release_lock_file(lock_fh, lockfile)
+        status["status"] = "failed"
+        status["error"] = "Could not save this projection's details. Please contact a gEAR admin."
+        status["result"] = {"success": -1}
+        write_projection_status(JOB_STATUS_FILE, status)
+        print(f"projectr_callback: could not record {projection_id}: {e}", file=sys.stderr)
+        return status
 
     # Remove file lock
     print("INFO: Removing lock file for {}".format(projection_id), file=sys.stderr)
@@ -1166,87 +1141,28 @@ class ProjectROutputFile(Resource):
         if not zscore:
             zscore = False
 
-        # Create the directory if it doesn't exist
-        # NOTE: The "mkdir" and "touch" commands are not atomic. Do not fail if directory or file was created by another process.
+        # Create the dataset's folder and registry if they don't exist yet. Another request may
+        #  be doing the same, so the registry is created under its lock.
         dataset_projection_json_file = build_projection_json_path(dataset_id, "dataset")
-        if not dataset_projection_json_file.parent.is_dir():
-            dataset_projection_json_file.parent.mkdir(parents=True, exist_ok=True)
-
-        genecart_projection_json_file = build_projection_json_path(
-            genecart_id, "genecart"
-        )
-        if not genecart_projection_json_file.parent.is_dir():
-            genecart_projection_json_file.parent.mkdir(parents=True, exist_ok=True)
-
-        # Create the genecart projection json file if it doesn't exist
-        # We will use the dataset json file as a check if a projection already exists though
-        if not genecart_projection_json_file.is_file():
-            genecart_projection_json_file.touch(exist_ok=True)
-            write_to_json({}, genecart_projection_json_file)  # create empty json file
-
-        # If the dataset json file exists, we can read it and get the output file path
+        dataset_projection_json_file.parent.mkdir(parents=True, exist_ok=True)
         if not dataset_projection_json_file.is_file():
-            dataset_projection_json_file.touch(exist_ok=True)
-            write_to_json({}, dataset_projection_json_file)  # create empty json file
+            with locked_registry(dataset_projection_json_file):
+                if not dataset_projection_json_file.is_file():
+                    write_registry({}, dataset_projection_json_file)
             return {"projection_id": None}
 
         with open(dataset_projection_json_file) as projection_fh:
             projections_dict = json.load(projection_fh)
 
-        # If the pattern was not projected onto this dataset, initialize a list of configs
-        # "cart.{projection_id}" added for backwards compatability
-        if not (
-            genecart_id in projections_dict
-            or "cart.{}".format(genecart_id) in projections_dict
-        ):
-            # NOTE: tried to write JSON with empty list but it seems that empty keys are skipped over.
-            return {"projection_id": None}
+        # Older registries can list a run more than once, and a listed run's CSV can be gone, so
+        #  return the first matching run whose output exists (full output does not matter here).
+        #  Runs saved under the legacy "cart.<id>" key count too (#1143).
+        for config in matching_configs(projections_dict, genecart_id, algorithm, zscore):
+            projection_id = config.get("uuid")
+            if projection_id and build_projection_csv_path(dataset_id, projection_id, "dataset").is_file():
+                return {"projection_id": projection_id}
 
-        # If legacy version exists, copy to current format.
-        if (genecart_id not in projections_dict) and "cart.{}".format(
-            genecart_id
-        ) in projections_dict:
-            print(
-                "Copying legacy cart.{} to {} in the projection json file.".format(
-                    genecart_id, genecart_id
-                ),
-                file=sys.stderr,
-            )
-            projections_dict.pop("cart.{}".format(genecart_id), None)
-            # move legacy genecart projection stuff to new version
-            print(
-                "Moving legacy cart.{} contents to {} in the projection genecart directory.".format(
-                    genecart_id, genecart_id
-                ),
-                file=sys.stderr,
-            )
-            old_genecart_projection_json_file = build_projection_json_path(
-                "cart.{}".format(genecart_id), "genecart"
-            )
-            old_genecart_projection_json_file.parent.rename(
-                dataset_projection_json_file.parent
-            )
-
-        for config in projections_dict[genecart_id]:
-            # Handle legacy JSON outputs (i.e. old or non-existing names)
-            if "is_pca" in config:
-                config["algorithm"] = "pca" if config["is_pca"] == 1 else "nmf"
-            if "zscore" not in config:
-                config["zscore"] = False
-
-            # Check if the config matches the current request (full output does not matter here)
-            if algorithm == config["algorithm"] and zscore == config["zscore"]:
-                projection_id = config["uuid"]
-                dataset_projection_csv = build_projection_csv_path(
-                    dataset_id, projection_id, "dataset"
-                )
-                return {
-                    "projection_id": projection_id
-                    if Path(dataset_projection_csv).is_file()
-                    else None
-                }
-
-        # If we get here, we didn't find a file for this config
+        # This pattern hasn't been projected onto this dataset with these options
         return {"projection_id": None}
 
 
@@ -1331,25 +1247,11 @@ class ProjectR(Resource):
                 dataset_genes = None
 
                 # Get projection info from the json file if it already exists
-                if genecart_id in projections_dict:
-                    for config in projections_dict[genecart_id]:
-                        # Handle legacy JSON outputs (i.e. old or non-existing names)
-                        if "is_pca" in config:
-                            config["algorithm"] = (
-                                "pca" if config["is_pca"] == 1 else "nmf"
-                            )
-                        if "zscore" not in config:
-                            config["zscore"] = False
-
-                        # Check if the config matches the current request
-                        if (
-                            algorithm == config["algorithm"]
-                            and zscore == config["zscore"]
-                        ):
-                            common_genes = config.get("num_common_genes", None)
-                            genecart_genes = config.get("num_genecart_genes", -1)
-                            dataset_genes = config.get("num_dataset_genes", -1)
-                            break
+                for config in matching_configs(projections_dict, genecart_id, algorithm, zscore):
+                    common_genes = config.get("num_common_genes", None)
+                    genecart_genes = config.get("num_genecart_genes", -1)
+                    dataset_genes = config.get("num_dataset_genes", -1)
+                    break
 
                 message = ""
                 if common_genes:

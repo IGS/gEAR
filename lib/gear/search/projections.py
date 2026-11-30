@@ -23,15 +23,10 @@ from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
+from gear.projection_registry import LEGACY_KEY_PREFIX, PROJECTIONS_ROOT
 from gear.search import Hit
 from gear.search.lookups import visible_datasets, visible_gene_carts
 from gear.search.text import compile_terms, score
-
-# TODO #1143: projections are planned to move under www/cache/; change only this path then
-PROJECTIONS_ROOT = Path(__file__).resolve().parents[3] / "www" / "projections"
-
-# Older registries key gene lists as "cart.<share_id>"
-LEGACY_KEY_PREFIX = "cart."
 
 # How much a search term counts for, by where it was found
 TITLE_WEIGHT = 5        # the dataset title or the gene list label

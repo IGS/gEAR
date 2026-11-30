@@ -36,7 +36,6 @@ ABS_PATH_WWW = Path(__file__).resolve().parents[TWO_LEVELS_UP]  # web-root dir
 PANEL_CSV_CACHE_DIR = ABS_PATH_WWW / "cache" / "spatial_panel"
 
 SPATIAL_PATH = ABS_PATH_WWW.joinpath("datasets/spatial")
-PROJECTIONS_BASE_DIR = ABS_PATH_WWW.joinpath("projections")
 
 GEAR_ROOT = ABS_PATH_WWW.parent
 LIB_PATH = GEAR_ROOT.joinpath("lib")

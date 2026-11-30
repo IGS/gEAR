@@ -19,9 +19,10 @@ from pathlib import Path
 lib_path = Path(__file__).resolve().parents[2].joinpath('lib')
 sys.path.append(str(lib_path))
 import geardb
+from gear.projection_registry import PROJECTIONS_SUBDIR
 from werkzeug.utils import secure_filename
 
-PROJECTION_DATASET_DIR = (Path(__file__).resolve().parent.parent / 'projections' / 'by_dataset').resolve()
+PROJECTION_DATASET_DIR = (Path(__file__).resolve().parent.parent / PROJECTIONS_SUBDIR / 'by_dataset').resolve()
 
 def get_request_session_id(form):
     """

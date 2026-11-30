@@ -94,7 +94,7 @@ ONE_LEVEL_UP = 1
 abs_path_git = Path(__file__).resolve().parents[ONE_LEVEL_UP] # git root
 abs_path_www = abs_path_git.joinpath("www")
 CARTS_BASE_DIR = abs_path_www.joinpath("carts")
-PROJECTIONS_BASE_DIR = abs_path_www.joinpath("projections")
+PROJECTIONS_BASE_DIR = abs_path_www.joinpath("cache", "projections")
 ORTHOLOG_BASE_DIR = abs_path_www.joinpath("feature_mapping")
 PROJECTIONS_JSON_BASENAME = "projections.json"
 

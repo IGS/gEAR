@@ -7,6 +7,7 @@ in-memory AnnData objects standing in for the dataset loaders.
 
 import base64
 import importlib
+import json
 import re
 import sys
 import types
@@ -836,3 +837,178 @@ class TestCuratorOptionMismatches:
             colorize_by="score", expression_palette=None, skip_gene_plot=True,
         )
         assert result["success"] == 1, result
+
+
+# ---------------------------------------------------------------- projection registry (projectr)
+
+# Import the fixture that loads resources.projectr with stubs for its production-only dependencies
+from test_api_projectr_helpers import projectr_module  # noqa: E402,F401
+
+
+class _NoCloudRun:
+    """Server config with Cloud Run off, so projections run in-process."""
+
+    def getboolean(self, section, option, fallback=False):
+        return False
+
+    def get(self, section, option, fallback=None):
+        return fallback
+
+
+class TestIssue1143ProjectionRegistry:
+    """
+    Each dataset's projections.json lists one entry per pattern, algorithm and z-score choice.
+    UMgEAR and NeMO Analytics have duplicate entries and CSVs that no entry points to.
+    """
+
+    GENES = ["ENSG1", "ENSG2", "ENSG3"]
+
+    @pytest.fixture
+    def projections(self, projectr_module, monkeypatch, tmp_path):  # noqa: F811 (the imported fixture)
+        """resources.projectr writing under tmp_path, with a small dataset projected in-process (PCA)."""
+        mod = projectr_module
+        root = tmp_path / "projections"
+        for sub in ("by_dataset/DS1", "job_status", "chunk_outputs"):
+            (root / sub).mkdir(parents=True)
+        (root / "by_dataset" / "DS1" / "projections.json").write_text("{}")
+        (tmp_path / "carts").mkdir()
+
+        monkeypatch.setattr(mod, "PROJECTIONS_BASE_DIR", root)
+        monkeypatch.setattr(mod, "JOB_STATUS_DIR", root / "job_status")
+        monkeypatch.setattr(mod, "CHUNK_OUTPUTS_DIR", root / "chunk_outputs")
+        monkeypatch.setattr(mod, "CARTS_BASE_DIR", tmp_path / "carts")
+        monkeypatch.setattr(mod, "servercfg", _NoCloudRun())
+
+        # The in-process PCA projection is a matrix product (services/projectr/main.py)
+        projectr_pkg = types.ModuleType("projectr")
+        projectr_main = types.ModuleType("projectr.main")
+        projectr_main.do_pca_projection = lambda target_df, loading_df: target_df.transpose().dot(loading_df)
+        monkeypatch.setitem(sys.modules, "projectr", projectr_pkg)
+        monkeypatch.setitem(sys.modules, "projectr.main", projectr_main)
+
+        adata = anndata.AnnData(X=np.arange(12, dtype=np.float32).reshape(4, 3),
+                                obs=pd.DataFrame(index=[f"c{i}" for i in range(4)]),
+                                var=pd.DataFrame(index=self.GENES))
+        analysis = types.SimpleNamespace(dataset_path=tmp_path / "DS1.h5ad", get_adata=lambda **kwargs: adata.copy())
+        genecart = types.SimpleNamespace(num_genes=3, organism_id=1, get_gene_counts=lambda: None)
+        dataset = types.SimpleNamespace(organism_id=1, dtype="single-cell-rnaseq")
+        monkeypatch.setattr(mod.geardb, "get_gene_cart_by_share_id", lambda share_id: genecart)
+        monkeypatch.setattr(mod.geardb, "get_dataset_by_id", lambda dataset_id: dataset)
+        monkeypatch.setattr(mod, "get_analysis", lambda *args, **kwargs: analysis)
+
+        return types.SimpleNamespace(mod=mod, root=root, dataset_dir=root / "by_dataset" / "DS1", carts=tmp_path / "carts")
+
+    def add_cart(self, projections, cart_id):
+        (projections.carts / f"cart.{cart_id}.tab").write_text(
+            "gene_id\tgene_sym\tP1\tP2\n" + "".join(f"{g}\tS{i}\t{i}\t1\n" for i, g in enumerate(self.GENES)))
+
+    def run(self, projections, cart_id, projection_id):
+        status = projections.mod.projectr_callback("DS1", cart_id, projection_id, "session", "weighted-list",
+                                                   "pca", False, False)
+        return status
+
+    def registry(self, projections):
+        return json.loads((projections.dataset_dir / "projections.json").read_text())
+
+    def write_registry(self, projections, content):
+        (projections.dataset_dir / "projections.json").write_text(json.dumps(content))
+
+    def entry(self, uuid, algorithm="pca", zscore=False):
+        return {"uuid": uuid, "algorithm": algorithm, "zscore": zscore}
+
+    def test_run_writes_no_by_genecart_copy(self, projections):
+        """#1143: nothing reads projections/by_genecart, so runs no longer write a copy there."""
+        self.add_cart(projections, "GC1")
+        assert self.run(projections, "GC1", "P1")["status"] == "complete"
+        assert (projections.dataset_dir / "P1.csv").is_file()
+        assert not (projections.root / "by_genecart").exists()
+
+    def test_output_file_creates_no_by_genecart_folder(self, projections):
+        """#1143: checking for an existing projection creates only the dataset's registry."""
+        (projections.dataset_dir / "projections.json").unlink()
+        assert ok_json(self.output_file(projections)) == {"projection_id": None}
+        assert json.loads((projections.dataset_dir / "projections.json").read_text()) == {}
+        assert not (projections.root / "by_genecart").exists()
+
+    def test_rerun_replaces_the_entry_instead_of_adding_one(self, projections):
+        """Regression for #1143: running the same projection again (same ID) left two identical entries."""
+        self.add_cart(projections, "GC1")
+        assert self.run(projections, "GC1", "P1")["status"] == "complete"
+        assert self.run(projections, "GC1", "P1")["status"] == "complete"
+        assert [e["uuid"] for e in self.registry(projections)["GC1"]] == ["P1"]
+
+    def test_run_replaces_an_older_entry_for_the_same_options(self, projections):
+        """Regression for #1143: an older entry with the same options (a different ID) was kept beside the new one."""
+        self.add_cart(projections, "GC1")
+        self.write_registry(projections, {
+            "GC1": [self.entry("OLD"), self.entry("NMF1", algorithm="nmf")],
+            "GC2": [self.entry("OTHER")],
+        })
+        assert self.run(projections, "GC1", "P1")["status"] == "complete"
+        registry = self.registry(projections)
+        assert sorted(e["uuid"] for e in registry["GC1"]) == ["NMF1", "P1"]
+        assert [e["uuid"] for e in registry["GC2"]] == ["OTHER"]
+
+    def test_unreadable_registry_is_not_replaced(self, projections):
+        """Regression for #1143: a registry that couldn't be read (e.g. mid-write) was overwritten with only the new entry."""
+        self.add_cart(projections, "GC1")
+        half_written = '{"GC2": [{"uuid": "OTHER", "algorithm": "pca", "zs'
+        (projections.dataset_dir / "projections.json").write_text(half_written)
+        status = self.run(projections, "GC1", "P1")
+        assert status["status"] == "failed"
+        assert (projections.dataset_dir / "projections.json").read_text() == half_written
+
+    def test_concurrent_runs_on_one_dataset_keep_both_entries(self, projections, monkeypatch):
+        """Regression for #1143: two runs finishing together on one dataset each wrote back what they had read, losing one entry."""
+        import threading
+
+        from gear import projection_registry
+        for cart_id in ("GC1", "GC2"):
+            self.add_cart(projections, cart_id)
+
+        # Hold each dataset registry write until both runs reach it (or 2 s pass), so both
+        #  runs have read the registry before either writes, unless the update is locked
+        both_ready = threading.Barrier(2)
+        write_registry = projection_registry.write_registry
+
+        def write_together(content, path):
+            if Path(path).parent == projections.dataset_dir:
+                try:
+                    both_ready.wait(timeout=2)
+                except threading.BrokenBarrierError:
+                    pass
+            write_registry(content, path)
+        monkeypatch.setattr(projection_registry, "write_registry", write_together)
+
+        statuses = {}
+        threads = [threading.Thread(target=lambda c=c, p=p: statuses.__setitem__(c, self.run(projections, c, p)))
+                   for c, p in (("GC1", "P1"), ("GC2", "P2"))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        assert {c: s["status"] for c, s in statuses.items()} == {"GC1": "complete", "GC2": "complete"}
+        registry = self.registry(projections)
+        assert {c: [e["uuid"] for e in registry.get(c, [])] for c in ("GC1", "GC2")} == {"GC1": ["P1"], "GC2": ["P2"]}
+
+    def output_file(self, projections, **body):
+        client = make_client(projections.mod.ProjectROutputFile, "/projectr/<dataset_id>/output_file")
+        return client.post("/projectr/DS1/output_file", json={"genecart_id": "GC1", "algorithm": "pca",
+                                                               "zscore": False, **body})
+
+    def test_lookup_skips_an_entry_whose_csv_is_missing(self, projections):
+        """Regression for #1143: the first matching entry had no CSV, so a later matching entry with one was missed and the projection reran."""
+        self.write_registry(projections, {"GC1": [self.entry("GONE"), self.entry("P1")]})
+        (projections.dataset_dir / "P1.csv").write_text("x")
+        assert ok_json(self.output_file(projections)) == {"projection_id": "P1"}
+
+    def test_lookup_reads_a_legacy_cart_key(self, projections):
+        """
+        Regression for #1143: a legacy "cart.<id>" key made ProjectROutputFile fail (HTTP 500). It renamed
+        by_genecart/cart.<id> onto the dataset's folder, then looked up the key it had just removed.
+        """
+        self.write_registry(projections, {"cart.GC1": [{"uuid": "P9", "is_pca": 1}]})
+        (projections.dataset_dir / "P9.csv").write_text("x")
+        assert ok_json(self.output_file(projections)) == {"projection_id": "P9"}
+        assert projections.dataset_dir.is_dir()
