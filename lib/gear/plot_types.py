@@ -91,3 +91,8 @@ def preview_endpoint(plot_type: str | None) -> str | None:
 def names(family_name: str | None = None) -> list[str]:
     """Return canonical plot type names, optionally only those of one family."""
     return [name for name, entry in load_registry().items() if family_name in (None, entry["family"])]
+
+
+def aliases() -> dict[str, str]:
+    """Return every alias, mapped to the canonical name it stands for (e.g. "tsne" -> "tsne_static")."""
+    return {alias: name for name, entry in load_registry().items() for alias in entry.get("aliases", [])}

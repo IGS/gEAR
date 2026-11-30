@@ -81,7 +81,7 @@ Related pages: [API reference](./api_reference.md), [upload pipeline](./upload_p
 
 - `label`: a human-readable name. It must match the option text in the curator's plot-type menu.
 - `family`: which backend draws it. The families are `plotly`, `scanpy`, `mg_plotly`, `mg_scanpy`, `svg`, `gosling` and `spatial`; the `mg_*` families are multigene.
-- Optional `aliases`: legacy or curator-only names, such as `tsne` and `tsne_dyna`.
+- Optional `aliases`: legacy or curator-only names, such as `tsne` and `tsne_dyna`. `bin/migrate_legacy_plot_types.py` rewrites legacy names stored in `dataset_display` to their current names (dry run unless `--apply`). The aliases stay in the registry as a safety net.
 - Optional `full_width`: a full-width tile in auto-arranged layouts.
 - Optional `basis`: the embedding a scanpy-family plot draws.
 
