@@ -200,7 +200,7 @@ Paths are relative to the gEAR root.
 | `www/analyses/by_user/<user_id>/<dataset_id>/<analysis_id>/` | User-saved analyses | `lib/gear/analysis.py` |
 | `/tmp/<session_id>/<dataset_id>/<analysis_id>/` | Unsaved analyses (`user_unsaved`) | `lib/gear/analysis.py`; `geardb` `analysis_base_dir` is `/tmp` |
 | `www/carts/cart.<share_id>.tab` | Weighted gene cart contents | `lib/geardb.py` (`GeneCart`, `CARTS_DIR`); `projectr.CARTS_BASE_DIR` |
-| `www/projections/` (`by_dataset/`, `by_genecart/`, `job_status/`, `chunk_outputs/`) | projectR outputs | `www/api/resources/projectr.py`, `common.py` |
+| `www/cache/projections/` (`by_dataset/`, `job_status/`, `chunk_outputs/`) | projectR outputs | `www/api/resources/projectr.py`, `common.py`, `lib/gear/projection_registry.py` |
 | `www/cache/spatial_panel/` | Spatial panel CSV cache | `www/api/resources/spatialpanel.py` (`PANEL_CSV_CACHE_DIR`) |
 | `www/img/dataset_previews/<dataset_id>.<display_id>.png` | Display preview images | `save_dataset_display.cgi`, `get_dataset_display_image.cgi`, `search_datasets.cgi` |
 | `www/datasets_uploaded/<dataset_id>.svg` | SVG schematic images for SVG displays | `save_dataset_display.cgi`, `available_display_types.py` |

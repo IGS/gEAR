@@ -68,8 +68,8 @@ www/
 ├── datasets/spatial/   # Zarr spatial data stores
 ├── analyses/           # Analysis results
 ├── carts/              # Gene lists
-├── projections/        # ProjectR results
 ├── uploads/files/      # Upload staging area
+├── cache/projections/     # ProjectR results
 ├── cache/spatial_panel/   # Spatial Panel CSV/image cache
 └── img/dataset_previews/  # Dataset preview images
 ```

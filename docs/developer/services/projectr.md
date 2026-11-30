@@ -46,3 +46,24 @@ After the projectR service is created, you will be redirected to a dashboard wit
 ## Deploying a revised service
 
 You can use Docker to build and push revised images up to the Artifact Registry. In the "projectr-service" dashboard in Cloud Run, there is a button near the top called "Edit and Deploy New Revision" that will let you take deploy the latest image for the service. All of the previous set configurations are saved, but editable if you want, and there is an extra checkbox to reroute all traffic to this new revision after launching.  You do not need to change your URL for the API endpoint in the gear.ini file. The previous versions of the service will still show in the dashboard and can be deleted if you want.
+
+## Moving saved projections to `www/cache/projections` (#1143)
+
+Saved projections used to live in `www/projections`. The code now reads and writes `www/cache/projections`, so each existing server needs a one-time move with `bin/migrate_projections.py`. Do it right after pulling that code:
+
+```bash
+sudo systemctl stop gear-consumers.target          # nothing may write projections during the move
+cd <gear checkout>
+git pull
+python3 bin/migrate_projections.py --dry-run --details | less    # report only
+python3 bin/migrate_projections.py
+sudo systemctl start gear-consumers.target
+```
+
+The script:
+
+1. Moves each folder in `www/projections` into `www/cache/projections`, then replaces `www/projections` with a symlink to `cache/projections`, so old absolute paths still work. It stops without changing anything if a folder already exists in the new place with files in it.
+2. Saves `by_genecart` (nothing reads it) to `by_genecart-backup-<date>.tar.gz` and deletes it.
+3. Cleans each `by_dataset/<dataset_id>/projections.json`: merges legacy `cart.<id>` keys, fills in old-format entries, keeps one entry per gene list, algorithm and zscore choice, drops entries whose CSV is missing, and deletes CSVs no entry points to. A registry that can't be read is left alone.
+
+It is safe to run again. Moving is a rename when `www/projections` and `www/cache` are on the same filesystem (true on UMgEAR and NeMO Analytics in November 2026).

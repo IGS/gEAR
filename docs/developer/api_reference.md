@@ -54,12 +54,12 @@ Most read endpoints do not reject anonymous callers. They pass the session ID (p
 | `get_adata_from_analysis(analysis, dataset_id, session_id, backed=False)` | Loads a full `AnnData` for a non-spatial analysis (or the primary dataset when `analysis` is empty). Raises `ValueError` if the analysis is spatial. |
 | `get_adata_shadow(analysis, dataset_id, session_id)` / `get_adata_shadow_from_analysis(...)` | Returns a lightweight `shadows.AnnDataShadow` over the analysis h5ad, for metadata-only reads. |
 | `get_spatial_adata(analysis, dataset_id, session_id)` | Loads `AnnData` from a `SpatialAnalysis`. Raises `ValueError` if the analysis is not spatial. |
-| `create_projection_adata(dataset_adata, dataset_id, projection_id)` | Builds an `AnnData` from `www/projections/by_dataset/<dataset_id>/<projection_id>.csv`, copying `obs`, `obsm` and `uns` from the source. Raises `PlotError` on failure. |
+| `create_projection_adata(dataset_adata, dataset_id, projection_id)` | Builds an `AnnData` from `www/cache/projections/by_dataset/<dataset_id>/<projection_id>.csv`, copying `obs`, `obsm` and `uns` from the source. Raises `PlotError` on failure. |
 | `clip_expression_values(adata, min_clip, max_clip)` | Clips `adata.X`. Backs the `expression_min_clip` parameter. |
 | `parse_color_bounds(vmin, vmax, zero_is_unset=False)` | Converts user-defined colorscale bounds to floats (`None`/`""` means unset, and so does 0 with `zero_is_unset`, which the SVG endpoint uses). Raises `ValueError` with a user-facing message for non-numbers or `vmax <= vmin`. Used by the Plotly, multigene Plotly, tSNE/UMAP, SVG and spatial panel endpoints. |
 | `order_by_time_point(obs_df)` | Orders the `time_point` category by the `time_point_order` column, then drops that column. |
 | `ANNOTATION_BEDDB_UID`, `HIGLASS_URL` | Assembly-to-HiGlass-tileset map and HiGlass server base URL, used by `higlass.py`. |
-| `PROJECTIONS_BASE_DIR` | `www/projections`. |
+| `PROJECTIONS_BASE_DIR` | `www/cache/projections` (`PROJECTIONS_ROOT` in `gear.projection_registry`). |
 
 All helpers normalize the `analysis` argument with `gear.analysis.normalize_analysis_input`, so it can be a dict (`{"id": ..., "type": ...}`), a string ID or `None`.
 
@@ -200,10 +200,10 @@ Query arg: `assembly`, which must be a key of `ANNOTATION_BEDDB_UID` (`danRer10`
 
 ## ProjectR resources
 
-These endpoints project a weighted (pattern) gene cart onto a dataset. For the Cloud Run service, the RabbitMQ consumer and the `projectR_service` settings, see [services/projectr.md](./services/projectr.md). Results are stored under `www/projections/`:
+These endpoints project a weighted (pattern) gene cart onto a dataset. For the Cloud Run service, the RabbitMQ consumer and the `projectR_service` settings, see [services/projectr.md](./services/projectr.md). Results are stored under `www/cache/projections/` (`lib/gear/projection_registry.py`):
 
 - `by_dataset/<dataset_id>/<projection_id>.csv` (and `<projection_id>_pval.csv` for full output)
-- `by_dataset/<dataset_id>/projections.json` and `by_genecart/<genecart_id>/projections.json` (config registries)
+- `by_dataset/<dataset_id>/projections.json`, the dataset's registry: one entry per gene cart, algorithm and zscore choice. A run replaces any older entry with the same options. Changes are made under an `flock` on `projections.json.lock` and written atomically, so runs finishing together don't lose entries. A registry that can't be read fails the run rather than being replaced.
 - `job_status/job_<projection_id>.json` (polling state)
 
 Shared `reqparse` arguments: `genecart_id` (required), `scope`, `algorithm`, `zscore` (boolean, default false), `full_output` (boolean), and `analysis` (not used).
@@ -223,7 +223,7 @@ Flow:
 3. If `<csv>.lock` exists, return `status: "running"`.
 4. Otherwise write a `pending` status. If `[projectR_service] queue_enabled` is true, publish `{dataset_id, session_id, projection_id, genecart_id, scope, algorithm, zscore, full_output}` to the RabbitMQ queue `projectr` and return the pending status. If not, run `projectr_callback` synchronously and return its final status.
 
-Status shape: `{status, result, error}`, where `status` is one of `pending`, `running`, `complete` or `failed`. Errors: 400 (unsafe path components) and 403 (resolved path outside `www/projections`) via `abort`.
+Status shape: `{status, result, error}`, where `status` is one of `pending`, `running`, `complete` or `failed`. Errors: 400 (unsafe path components) and 403 (resolved path outside `www/cache/projections`) via `abort`.
 
 ### ProjectRStatus: `GET /projectr/<projection_id>/status`
 

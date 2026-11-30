@@ -1533,7 +1533,7 @@ paths:
                 - $ref: '#/components/schemas/ApiReqparseError'
                 - $ref: '#/components/schemas/ApiMessageError'
         '403':
-          description: Resolved projection CSV path is outside www/projections ("Invalid dataset path").
+          description: Resolved projection CSV path is outside www/cache/projections ("Invalid dataset path").
           content:
             application/json:
               schema:
@@ -1554,8 +1554,8 @@ paths:
       - Projection
       summary: Check whether a projection already exists for this dataset, gene cart, algorithm and zscore.
       description: 'Looks up the dataset''s projections.json for a config matching genecart_id, algorithm and zscore
-        and returns its UUID if the CSV exists. Side effect: creates the by_dataset/{dataset_id} and by_genecart/{genecart_id}
-        directories and empty projections.json files when missing, and migrates legacy "cart.<id>" entries. scope,
+        and returns the UUID of the first one whose CSV exists (legacy "cart.<id>" keys and "is_pca" entries count).
+        Side effect: creates the by_dataset/{dataset_id} directory and an empty projections.json when missing. scope,
         full_output and analysis are parsed but unused. Does not read the session cookie. Called by apiCallsMixin.checkForProjection
         in www/js/common.v2.js.'
       parameters:
@@ -1604,7 +1604,7 @@ paths:
       tags:
       - Projection
       summary: Poll the status of a projectR job.
-      description: Returns the contents of www/projections/job_status/job_{projection_id}.json. When the status
+      description: Returns the contents of www/cache/projections/job_status/job_{projection_id}.json. When the status
         is "complete" the file is deleted after it is read, so the next poll returns 404. Does not read the session
         cookie. Called by apiCallsMixin.pollProjectRStatus in www/js/common.v2.js.
       parameters:
@@ -2404,7 +2404,7 @@ paths:
       tags:
       - Projection
       summary: Download projection coefficient (and p-value) CSVs as a zip
-      description: 'Zips <projection_id>.coeff.csv and, if present, <projection_id>.pval.csv from projections/by_dataset/<dataset_id>/.
+      description: 'Zips <projection_id>.coeff.csv and, if present, <projection_id>.pval.csv from www/cache/projections/by_dataset/<dataset_id>/.
         share_id takes precedence over the legacy dataset_id. Served only when the dataset is marked downloadable
         or the requester owns it (session_id parameter, or the gear_session_id cookie for plain links). Errors return
         a plain-text message: HTTP 400 for missing or invalid IDs, 403 when the dataset is not downloadable, 404 when
@@ -6802,9 +6802,8 @@ paths:
       description: 'Requires a logged-in owner. Both IDs must be unchanged by secure_filename, the new ID must fit
         its column (24 characters for a layout, 50 for a dataset or gene cart) and must be unused. For weighted gene carts it
         also renames that cart''s own `www/carts/cart.<share_id>.tab` and `.h5ad` (not other carts whose IDs contain
-        it). For all gene carts it renames the cart''s key (or legacy `cart.<share_id>` key) in each `www/projections/by_dataset/*/projections.json`,
-        leaving other entries untouched, and renames `www/projections/by_genecart/<share_id>/` unless the new directory
-        already exists. Errors use HTTP 200 and `success: 0`.'
+        it). For all gene carts it renames the cart''s key (or legacy `cart.<share_id>` key) in each `www/cache/projections/by_dataset/*/projections.json`,
+        leaving other entries untouched. Errors use HTTP 200 and `success: 0`.'
       requestBody:
         required: true
         content:
