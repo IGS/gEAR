@@ -6,6 +6,9 @@ from pathlib import Path
 import pytest
 from gear import plot_types
 
+# Only covers a bin/ script, so CI skips it (see pytest.ini)
+pytestmark = pytest.mark.bin_script
+
 SCRIPT = Path(__file__).resolve().parents[2] / "bin" / "migrate_legacy_plot_types.py"
 
 
