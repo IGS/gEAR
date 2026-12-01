@@ -3422,8 +3422,9 @@ paths:
       - Datasets
       summary: Suggest devices (instruments) for the uploader's metadata form
       description: Every device suggestion, loaded once by the form and filtered in the browser. Devices already
-        given for public datasets and the user's own come first, most used first, followed by every other device in
-        the OBI device branch, by name. The OBI devices come from EBI OLS4 and are cached in
+        given for public datasets and the user's own come first, most used first, followed by EFO's instruments for Xenium and CosMx (which OBI lacks) and the other OBI devices
+        in the branches gEAR data come from (DNA sequencer, assay array, array scanner, bead array reader,
+        microscope; see DEVICE_BRANCHES in lib/gear/device_search.py), by name. The OBI devices come from EBI OLS4 and are cached in
         www/cache/ontology/obi_devices.json, refreshed when more than 30 days old; if OLS can't be reached, an older
         cache is used, or only gEAR's devices are returned. The device root term and obsolete terms are left out.
         Without a valid session_id only public datasets are used. See lib/gear/device_search.py.
@@ -3459,6 +3460,7 @@ paths:
                           type: string
                           enum:
                           - gear
+                          - efo
                           - obi
   /cgi/get_embedded_tsne_display.cgi:
     post:
@@ -6845,7 +6847,10 @@ paths:
                   description: Up to 6, comma-separated. Optional.
                 device:
                   type: string
-                  description: OBI term ID, like OBI:0002630, or the device root term COB:0001300. Optional.
+                  description: OBI term ID, like OBI:0002630, an EFO instrument term for imaging-based spatial
+                    platforms (EFO:0022615 10x Xenium, EFO:0920059 CosMx SMI), or the device root term COB:0001300.
+                    Optional; Xenium and CosMx datasets saved without one get the EFO term. An ID that isn't one
+                    of the device suggestions is passed to the curators as the device_not_recognized flag.
                 device_description:
                   type: string
                   description: Optional. Names of a device with no term, or of several devices, given with device

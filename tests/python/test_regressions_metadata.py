@@ -7,6 +7,7 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 import pytest
+from gear import device_search
 from gear import metadata as md
 
 BASE_METADATA = {
@@ -164,6 +165,29 @@ def test_device_not_listed_is_a_curation_flag(tmp_path, cursor):
     assert "device_root_term" not in flags
 
 
+def test_imaging_spatial_device_is_filled_from_the_platform(tmp_path, cursor):
+    """Regression for #390: OBI has no Xenium or CosMx instrument, so a Xenium or CosMx dataset saved
+    without a device gets EFO's instrument term, as its assay is filled from the platform."""
+    row = save(tmp_path, cursor, dataset_type="spatial", spatial_format="xenium")
+    assert row["device"] == "EFO:0022615"
+    assert row["assay"] == "EFO:0920126"
+
+
+def test_typed_device_name_is_replaced_for_imaging_spatial(tmp_path, cursor):
+    """Regression for #390: a Xenium device typed by name (saved as the root term) gets EFO's
+    instrument term, so the curators aren't asked to find one."""
+    row = save(tmp_path, cursor, dataset_type="spatial", spatial_format="cosmx",
+               device="COB:0001300", device_description="CosMx SMI instrument")
+    assert row["device"] == "EFO:0920059"
+    assert row["curation_flags"] is None
+
+
+def test_given_device_is_kept_for_spatial(tmp_path, cursor):
+    """Regression for #390: a device the user chose is never replaced."""
+    row = save(tmp_path, cursor, dataset_type="spatial", spatial_format="xenium", device="OBI:0400169")
+    assert row["device"] == "OBI:0400169"
+
+
 def test_ontology_terms_and_keywords_are_saved(tmp_path, cursor):
     cursor.fetchall.return_value = []
     save(tmp_path, cursor, keywords="Atoh1 knockout, hair cells",
@@ -267,3 +291,44 @@ def test_assay_is_filled_in_from_dataset_type(tmp_path, cursor, fields, expected
     for spatial uploads, the platform chosen at upload (recorded in metadata.json as spatial_format)."""
     row = save(tmp_path, cursor, **fields)
     assert row["assay"] == expected
+
+
+# ---------------------------------------------------------------- device IDs gEAR doesn't recognize
+
+
+@pytest.fixture
+def device_cache(tmp_path, monkeypatch):
+    """The OBI device cache holds the NovaSeq 6000 only."""
+    path = tmp_path / "obi_devices.json"
+    path.write_text(json.dumps({"branches": sorted(device_search.DEVICE_BRANCHES),
+                                "devices": [{"id": "OBI:0002630", "label": "Illumina NovaSeq 6000"}]}))
+    monkeypatch.setattr(device_search, "OBI_DEVICE_CACHE", path)
+    return path
+
+
+def test_unrecognized_device_id_is_a_curation_flag(cursor, device_cache):
+    """Regression for #390: a device ID that isn't one gEAR suggests (a typo, or a term that isn't
+    a device), e.g. from a spreadsheet, reaches the curators instead of being saved unchecked."""
+    cursor.fetchone.return_value = None   # no dataset uses it
+    flags = md.find_curation_flags({"device": "OBI:0000070"}, organism_id=1)
+    assert "OBI:0000070" in flags["device_not_recognized"]
+
+
+@pytest.mark.parametrize("device", ["OBI:0002630", "EFO:0022615", "COB:0001300", None])
+def test_suggested_root_or_blank_devices_are_not_unrecognized(cursor, device_cache, device):
+    """Regression for #390: devices in the suggestions (OBI cache, EFO spatial instruments) pass."""
+    cursor.fetchone.return_value = None
+    assert "device_not_recognized" not in md.find_curation_flags({"device": device}, organism_id=1)
+
+
+def test_device_other_datasets_use_is_not_unrecognized(cursor, device_cache):
+    """Regression for #390: gEAR's own devices are suggested too, even outside the OBI branches."""
+    cursor.fetchone.return_value = (1,)
+    assert "device_not_recognized" not in md.find_curation_flags({"device": "OBI:0400137"}, organism_id=1)
+
+
+def test_device_is_not_checked_without_a_device_cache(cursor, tmp_path, monkeypatch):
+    """Regression for #390: without the OBI list, gEAR can't tell, so it doesn't flag."""
+    monkeypatch.setattr(device_search, "OBI_DEVICE_CACHE", tmp_path / "missing.json")
+    cursor.fetchone.return_value = None
+    assert "device_not_recognized" not in md.find_curation_flags({"device": "OBI:0000070"}, organism_id=1)

@@ -82,6 +82,18 @@ ASSAY_BY_SPATIAL_FORMAT = {
     "curio": "EFO:0920001",       # bead-based spatial transcriptomics (EFO's Curio Seeker terms are per slide size)
 }
 
+# Device (instrument) terms for imaging-based spatial platforms, which OBI doesn't have. Filled in
+#  when such a dataset is saved without a device. Sequencing-based platforms (Visium, Curio, GeoMx
+#  with a sequencing readout) aren't listed: their device is the sequencer.
+DEVICE_BY_SPATIAL_FORMAT = {
+    "xenium": "EFO:0022615",
+    "cosmx": "EFO:0920059",
+}
+SPATIAL_DEVICE_LABELS = {
+    "EFO:0022615": "10x Xenium",
+    "EFO:0920059": "CosMx SMI",
+}
+
 # Optional fields describing how the data were generated. If any is left blank, the user is
 #  reminded that datasets with methods are easier to find and reuse.
 EXPERIMENTAL_METHOD_FIELDS = ("device", "library_cons_method", "rna_extraction_method")
@@ -214,10 +226,10 @@ FIELDS = (
     ),
     MetadataField(
         name="device",
-        instructions=f"Optional. Term ID from the Ontology for Biomedical Investigations (OBI) for the device used to generate the primary data, e.g. Illumina NovaSeq 6000 OBI:0002630, Illumina HiSeq 2500 OBI:0002002. If you can't find the term you need, use the device root term {DEVICE_ROOT} and the curator team will follow up with you.",
+        instructions=f"Optional. Term ID from the Ontology for Biomedical Investigations (OBI) for the device used to generate the primary data, e.g. Illumina NovaSeq 6000 OBI:0002630, Illumina HiSeq 2500 OBI:0002002. For sequencing-based spatial data such as Visium, give the sequencer. Xenium and CosMx datasets left blank get the Experimental Factor Ontology (EFO) instrument term (10x Xenium EFO:0022615, CosMx SMI EFO:0920059). If you can't find the term you need, use the device root term {DEVICE_ROOT} and the curator team will follow up with you.",
         example="OBI:0002048",
         column="device",
-        pattern=rf"OBI:\d{{7}}|{DEVICE_ROOT}", pattern_hint=f"OBI: followed by the 7-digit term number, or {DEVICE_ROOT}",
+        pattern=rf"(OBI|EFO):\d{{7}}|{DEVICE_ROOT}", pattern_hint=f"OBI: or EFO: followed by the 7-digit term number, or {DEVICE_ROOT}",
     ),
     MetadataField(
         name="device_description",
@@ -450,6 +462,16 @@ def default_assay(dataset_type: str | None, spatial_format: str | None = None) -
     if dataset_type == "spatial":
         return ASSAY_BY_SPATIAL_FORMAT.get(spatial_format)
     return ASSAY_BY_DATASET_TYPE.get(dataset_type)
+
+
+def default_device(dataset_type: str | None, spatial_format: str | None = None) -> str | None:
+    """
+    The device term gEAR fills in when none was given: EFO's instrument term for imaging-based spatial
+    platforms (see DEVICE_BY_SPATIAL_FORMAT). None for everything else.
+    """
+    if dataset_type == "spatial":
+        return DEVICE_BY_SPATIAL_FORMAT.get(spatial_format)
+    return None
 
 
 def _normalize_prefix(value: str, prefixes: tuple) -> str:

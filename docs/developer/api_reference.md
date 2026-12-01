@@ -459,7 +459,7 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 |---|---|---|
 | `create_github_issue.cgi` | Create a GitHub issue from a site comment/feedback form | comment_title, comment, comment_tag, submitter_firstname, submitter_lastname, submitter_email, private_check, screenshot |
 | `get_citation_from_pubmed_id.cgi` | Fetch a formatted citation for a PubMed ID (cached, throttled); HTTP 400 for a missing or non-numeric ID | pubmed_id |
-| `get_device_suggestions.cgi` | Every device suggestion for the uploader, loaded once: devices gEAR datasets already use, then every other OBI device (from OLS, cached 30 days in `www/cache/ontology/`) | session_id (optional) |
+| `get_device_suggestions.cgi` | Every device suggestion for the uploader, loaded once: devices gEAR datasets already use, then EFO's Xenium and CosMx instruments and the other OBI sequencers, microarrays, array readers and microscopes (from OLS, cached 30 days in `www/cache/ontology/`) | session_id (optional) |
 | `get_event_registration_list.cgi` | Report event attendance and the user's registration/waitlist status | session_id, min_event_id, max_event_id |
 | `get_method_suggestions.cgi` | Library construction, RNA extraction and microarray hybridization values already given for public datasets and the user's own, most used first (values up to 200 characters, 100 per field), for the uploader's suggestions | session_id (optional) |
 | `get_organism_list.cgi` | List organisms in the database | (none) |

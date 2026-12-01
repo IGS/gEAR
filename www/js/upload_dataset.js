@@ -26,8 +26,12 @@ let annotationReleaseMaxLength = null;
 let geoIdMaxLength = null;
 let deviceRoot = null;   // term saved as the device when the user names one that has no term
 
-// Device suggestions shown in the device search box, by lowercased name -> term ID
+// Device suggestions shown in the device search box: lowercased name -> term ID, and term ID -> name
 let deviceIdsByLabel = new Map();
+let deviceLabelsById = new Map();
+
+// A device term ID on its own, e.g. "OBI:0002630" (or "obi_0002630", as some spreadsheets give it)
+const DEVICE_TERM_ID = /^(?:OBI|EFO|COB)[:_]\d{7}$/i;
 
 // Template fields entered through a different visible control than their own (hidden) input
 const VISIBLE_CONTROLS = {
@@ -184,8 +188,9 @@ const loadMethodOptions = async () => {
 }
 
 /**
- * Fills the device suggestions once: devices other gEAR datasets use, then every other OBI device.
- * The browser filters them as the user types. Each suggestion reads "name (term ID)".
+ * Fills the device suggestions once: devices other gEAR datasets use, then EFO's spatial instruments
+ * and the OBI devices gEAR data come from. The browser filters them as the user types. Each
+ * suggestion reads "name (term ID)".
  */
 const loadDeviceOptions = async () => {
     let devices = [];
@@ -202,14 +207,41 @@ const loadDeviceOptions = async () => {
 
     for (const {id, label} of devices) {
         deviceIdsByLabel.set(label.toLowerCase(), id);
+        deviceLabelsById.set(id, label);
     }
     const datalist = document.getElementById('metadata-device-options');
     datalist.replaceChildren(...devices.map(({id, label}) => {
         const option = document.createElement('option');
-        option.value = `${label} (${id})`;
+        option.value = describeDevice(id);
         return option;
     }));
+
+    // A term ID filled in from a spreadsheet before the suggestions arrived can now get its name
+    const searchBox = document.getElementById('metadata-device-search');
+    if (DEVICE_TERM_ID.test(searchBox.value.trim())) {
+        searchBox.value = describeDevice(normalizeDeviceId(searchBox.value));
+    }
 }
+
+/**
+ * "OBI:0002630" -> "Illumina NovaSeq 6000 (OBI:0002630)" if it is one of the suggestions; otherwise
+ * the ID as it is.
+ *
+ * @param {string} termId - A device term ID.
+ * @returns {string} The text to show for the device.
+ */
+const describeDevice = (termId) => {
+    const label = deviceLabelsById.get(termId);
+    return label && label !== termId ? `${label} (${termId})` : termId;
+}
+
+/**
+ * "obi_0002630 " -> "OBI:0002630"
+ *
+ * @param {string} text - A device term ID as typed or given in a spreadsheet.
+ * @returns {string} The term ID in its standard form.
+ */
+const normalizeDeviceId = (text) => text.trim().toUpperCase().replace('_', ':');
 
 /**
  * Sets the submitted device fields from the device search box:
@@ -224,7 +256,8 @@ const resolveDevice = () => {
     let description = '';
 
     if (text) {
-        const termId = text.match(/\b(?:OBI|COB)[:_]\d{7}(?=\)?$)/i)?.[0].toUpperCase().replace('_', ':');
+        const termIdText = text.match(/\b(?:OBI|EFO|COB)[:_]\d{7}(?=\)?$)/i)?.[0];
+        const termId = termIdText ? normalizeDeviceId(termIdText) : null;
         device = termId || deviceIdsByLabel.get(text.toLowerCase()) || deviceRoot;
         if (!termId && device === deviceRoot) {
             description = text;
@@ -236,12 +269,17 @@ const resolveDevice = () => {
 
 /**
  * Shows the submitted device fields in the device search box, e.g. after filling in the form from
- * a spreadsheet.
+ * a spreadsheet. A term ID is shown with its name when it is one of the suggestions.
  */
 const showDeviceInSearchBox = () => {
     const description = getMetadataValue('device_description');
-    const device = getMetadataValue('device');
-    document.getElementById('metadata-device-search').value = description || (device === deviceRoot ? '' : device);
+    const device = getMetadataValue('device').trim();
+    let shown = description;
+    if (!shown && device) {
+        const termId = DEVICE_TERM_ID.test(device) ? normalizeDeviceId(device) : device;
+        shown = termId === deviceRoot ? '' : describeDevice(termId);
+    }
+    document.getElementById('metadata-device-search').value = shown;
 }
 
 /**

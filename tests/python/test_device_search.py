@@ -3,13 +3,14 @@ Tests for gear.device_search and get_device_suggestions.cgi: the device suggesti
 metadata form (#390).
 
 Users pick a device by name instead of looking up its OBI term ID. The form loads every suggestion
-once: the devices other gEAR datasets already use, then every other device in OBI's device branch,
-which comes from OLS and is cached for 30 days. Without OLS, an older cache or only gEAR's devices
+once: the devices other gEAR datasets already use, then the other OBI devices in the branches gEAR's
+data come from (sequencers, microarrays...), which come from OLS and are cached for 30 days. Without OLS, an older cache or only gEAR's devices
 are suggested, and a name typed by hand is passed on to the curators.
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -61,7 +62,7 @@ def cache_file(tmp_path, monkeypatch):
 
 def write_cache(path, devices, age_days=0):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"devices": devices}))
+    path.write_text(json.dumps({"branches": sorted(ds.DEVICE_BRANCHES), "devices": devices}))
     mtime = time.time() - age_days * 24 * 60 * 60
     os.utime(path, (mtime, mtime))
 
@@ -100,44 +101,69 @@ def test_device_without_a_name_is_still_suggested_by_id(labels):
 # ---------------------------------------------------------------- OBI devices from OLS
 
 
-def test_all_pages_of_obi_devices_are_fetched_and_sorted_by_name(monkeypatch):
-    pages = {0: ols_page([PACBIO, NOVASEQ_X], total_pages=3), 1: ols_page([NOVASEQ]), 2: ols_page([])}
+def fake_ols(descendants, broken_url_part=None):
+    """
+    A fake requests.get for OLS. descendants: {branch term ID: [pages of terms under it]}; a
+    branch term itself is named after its ID. Records the requested (term ID, kind, page).
+    """
     requested = []
 
     def get(url, params=None, timeout=None):
-        requested.append((url, params["page"]))
-        return mock.MagicMock(status_code=200, json=mock.MagicMock(return_value=pages[params["page"]]))
+        if broken_url_part and broken_url_part in url:
+            raise requests.ConnectionError("down")
+        prefix, number = re.search(r"(OBI|COB)_(\d{7})", url).groups()
+        term_id = f"{prefix}:{number}"
+        if url.endswith("/descendants"):
+            pages = descendants.get(term_id, [[]])
+            requested.append((term_id, "descendants", params["page"]))
+            payload = ols_page(pages[params["page"]], total_pages=len(pages))
+        else:
+            requested.append((term_id, "term", None))
+            payload = {"obo_id": term_id, "label": f"branch {term_id}"}
+        return mock.MagicMock(status_code=200, json=mock.MagicMock(return_value=payload))
 
+    get.requested = requested
+    return get
+
+
+def test_only_the_device_branches_gear_data_come_from_are_fetched(monkeypatch):
+    """Most OBI devices (protective clothing, arthropod traps...) are never used for gEAR data."""
+    get = fake_ols({})
     monkeypatch.setattr(ds.requests, "get", get)
+    ds.fetch_obi_devices()
+
+    assert {term_id for term_id, _kind, _page in get.requested} == set(ds.DEVICE_BRANCHES)
+    assert "OBI:0400103" in ds.DEVICE_BRANCHES   # DNA sequencer
+    assert "OBI:0001865" in ds.DEVICE_BRANCHES   # assay array (microarrays)
+    assert mf.DEVICE_ROOT not in ds.DEVICE_BRANCHES
+
+
+def test_branch_terms_and_every_page_under_them_are_fetched_and_sorted_by_name(monkeypatch):
+    monkeypatch.setattr(ds, "DEVICE_BRANCHES", {"OBI:0400103": "DNA sequencer"})
+    get = fake_ols({"OBI:0400103": [[PACBIO, NOVASEQ_X], [NOVASEQ]]})
+    monkeypatch.setattr(ds.requests, "get", get)
+
     assert ds.fetch_obi_devices() == [
+        {"id": "OBI:0400103", "label": "branch OBI:0400103"},
         {"id": "OBI:0002630", "label": "Illumina NovaSeq 6000"},
         {"id": "OBI:0003663", "label": "Illumina NovaSeq X"},
         {"id": "OBI:0002633", "label": "PacBio Sequel II"},
     ]
-    assert sorted(page for _url, page in requested) == [0, 1, 2]
-    # Only the descendants of OBI's device term
-    assert all(url.startswith("https://www.ebi.ac.uk/ols4/api/ontologies/obi/terms/") for url, _page in requested)
-    assert all("COB_0001300" in url and url.endswith("/descendants") for url, _page in requested)
+    assert sorted(page for _id, kind, page in get.requested if kind == "descendants") == [0, 1]
 
 
-def test_obsolete_and_root_terms_are_not_obi_devices(monkeypatch):
-    page = ols_page([
-        {"obo_id": "COB:0001300", "label": "device"},
+def test_obsolete_terms_are_not_obi_devices(monkeypatch):
+    monkeypatch.setattr(ds, "DEVICE_BRANCHES", {"OBI:0400103": "DNA sequencer"})
+    monkeypatch.setattr(ds.requests, "get", fake_ols({"OBI:0400103": [[
         {"obo_id": "OBI:0000968", "label": "obsolete device", "is_obsolete": True},
         PACBIO,
-    ])
-    monkeypatch.setattr(ds.requests, "get", lambda *a, **k: mock.MagicMock(json=mock.MagicMock(return_value=page)))
-    assert [d["id"] for d in ds.fetch_obi_devices()] == ["OBI:0002633"]
+    ]]}))
+    assert [d["id"] for d in ds.fetch_obi_devices()] == ["OBI:0400103", "OBI:0002633"]
 
 
-def test_a_failed_page_fails_the_whole_fetch(monkeypatch):
+def test_a_failed_request_fails_the_whole_fetch(monkeypatch):
     """A partial list would be cached for 30 days, so it's thrown away."""
-    def get(url, params=None, timeout=None):
-        if params["page"] == 1:
-            raise requests.ConnectionError("down")
-        return mock.MagicMock(json=mock.MagicMock(return_value=ols_page([NOVASEQ], total_pages=2)))
-
-    monkeypatch.setattr(ds.requests, "get", get)
+    monkeypatch.setattr(ds.requests, "get", fake_ols({}, broken_url_part="OBI_0001865"))
     assert ds.fetch_obi_devices() is None
 
 
@@ -171,6 +197,15 @@ def test_an_old_cache_is_kept_when_ols_is_down(cache_file, monkeypatch):
     assert json.loads(cache_file.read_text())["devices"] == [{"id": "OBI:0002630", "label": "Illumina NovaSeq 6000"}]
 
 
+def test_a_cache_of_other_branches_is_refreshed(cache_file, monkeypatch):
+    """After DEVICE_BRANCHES changes, a cache made with the old branches isn't used, however new."""
+    cache_file.parent.mkdir(parents=True)
+    cache_file.write_text(json.dumps({"branches": ["COB:0001300"], "devices": [{"id": "OBI:0002800", "label": "PPE"}]}))
+    monkeypatch.setattr(ds, "fetch_obi_devices", lambda: [{"id": "OBI:0002633", "label": "PacBio Sequel II"}])
+    assert ds.obi_devices() == [{"id": "OBI:0002633", "label": "PacBio Sequel II"}]
+    assert json.loads(cache_file.read_text())["branches"] == sorted(ds.DEVICE_BRANCHES)
+
+
 def test_no_cache_and_ols_down_gives_no_obi_devices(cache_file, monkeypatch):
     monkeypatch.setattr(ds, "fetch_obi_devices", lambda: None)
     assert ds.obi_devices() == []
@@ -187,7 +222,7 @@ def test_a_cache_that_cant_be_written_still_gives_the_devices(tmp_path, monkeypa
 # ---------------------------------------------------------------- all suggestions
 
 
-def test_gear_devices_come_first_then_other_obi_devices_each_once(labels, monkeypatch):
+def test_gear_devices_come_first_then_spatial_instruments_then_obi_devices_each_once(labels, monkeypatch):
     monkeypatch.setattr(ds, "obi_devices", lambda: [
         {"id": "OBI:0002630", "label": "Illumina NovaSeq 6000"},   # also used in gEAR
         {"id": "OBI:0003663", "label": "Illumina NovaSeq X"},
@@ -195,6 +230,9 @@ def test_gear_devices_come_first_then_other_obi_devices_each_once(labels, monkey
     assert ds.device_suggestions(cursor_with([("OBI:0002002", 4), ("OBI:0002630", 2)]), owner_id=7) == [
         {"id": "OBI:0002002", "label": "Illumina HiSeq 2500", "source": "gear"},
         {"id": "OBI:0002630", "label": "Illumina NovaSeq 6000", "source": "gear"},
+        # OBI has no instruments for imaging-based spatial platforms; EFO's are suggested
+        {"id": "EFO:0022615", "label": "10x Xenium", "source": "efo"},
+        {"id": "EFO:0920059", "label": "CosMx SMI", "source": "efo"},
         {"id": "OBI:0003663", "label": "Illumina NovaSeq X", "source": "obi"},
     ]
 

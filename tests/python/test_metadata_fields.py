@@ -357,3 +357,21 @@ def test_field_limits_fit_the_database_columns():
     assert mf.GEO_ID_MAX_LENGTH == widths["geo_id"]
     assert mf.PUBMED_ID_MAX_LENGTH == widths["pubmed_id"]
     assert mf.MAX_KEYWORD_LENGTH == _schema_column_widths("tag")["label"]
+
+
+def test_device_accepts_efo_instrument_terms():
+    """OBI has no spatial imaging instruments; EFO does (10x Xenium, CosMx SMI)."""
+    assert mf.normalize_value("device", "efo_0022615") == "EFO:0022615"
+    errors, _warnings = MetadataValidator.validate_values({**VALID, "device": "EFO:0022615"})
+    assert "device" not in errors
+
+
+@pytest.mark.parametrize("dataset_type, spatial_format, expected", [
+    ("spatial", "xenium", "EFO:0022615"),   # 10x Xenium
+    ("spatial", "cosmx", "EFO:0920059"),    # CosMx SMI
+    ("spatial", "visium", None),            # sequencing-based: the device is the sequencer
+    ("spatial", None, None),
+    ("single-cell", None, None),
+])
+def test_default_device_for_imaging_spatial_platforms(dataset_type, spatial_format, expected):
+    assert mf.default_device(dataset_type, spatial_format) == expected

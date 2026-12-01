@@ -5,9 +5,12 @@ Users pick the device (instrument) used to generate their data by name rather th
 its OBI term ID. The form loads every suggestion once, and the browser filters them as the user
 types. Suggestions are:
   1. devices other gEAR datasets already use (public datasets and the user's own), most used first
-  2. every other device in OBI's device branch, by name
+  2. the other OBI devices in the branches gEAR's data come from (sequencers, microarrays and their
+     readers, microscopes), by name. Most of OBI's devices (protective clothing, arthropod traps,
+     NMR parts and so on) are never used for gEAR data, so they aren't suggested, though users can
+     still type any device.
 
-The OBI devices come from the EBI Ontology Lookup Service (OLS4) and are saved in a cache file that
+These OBI devices come from the EBI Ontology Lookup Service (OLS4) and are saved in a cache file that
 is refreshed when it's more than 30 days old. If OLS can't be reached, an older cache file is used;
 without one, only gEAR's devices are suggested. A device name typed by hand is passed on to the
 curators either way (see gear.metadata.find_curation_flags).
@@ -21,23 +24,29 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
+import geardb
 import requests
 from gear import metadata_fields as mf
 
 # Not gear.ontology: it loads pandas and scanpy, which would add seconds to each request
 from gear.ontology_terms import lookup_terms
 
-# OBI's devices sit under the COB 'device' term (see metadata_fields.DEVICE_ROOT). OLS wants the
-#  term's IRI URL-encoded twice in the path.
-OLS_DEVICE_BRANCH = "http://purl.obolibrary.org/obo/COB_0001300"
-OLS_DEVICES_URL = ("https://www.ebi.ac.uk/ols4/api/ontologies/obi/terms/"
-                   f"{quote(quote(OLS_DEVICE_BRANCH, safe=''), safe='')}/descendants")
-OLS_TIMEOUT = 10   # seconds, per page
+# The parts of OBI's device hierarchy (under metadata_fields.DEVICE_ROOT) that gEAR's data come
+#  from. Each term is suggested along with every device under it.
+DEVICE_BRANCHES = {
+    "OBI:0400103": "DNA sequencer",       # RNA-seq (bulk, single-cell, single-nucleus), epigenome
+    "OBI:0001865": "assay array",         # microarrays (Affymetrix, Illumina BeadChip, Agilent, nCounter)
+    "OBI:0400104": "array scanner",       # microarray readers
+    "OBI:0001109": "bead array reader",
+    "OBI:0400169": "microscope",          # imaging-based spatial data
+}
 
-# OLS returns at most 50 terms per page whatever size is asked for (about 13 pages for OBI's
-#  devices), so the pages after the first are fetched in parallel
+# OLS wants a term's IRI URL-encoded twice in the path
+OLS_TERMS_URL = "https://www.ebi.ac.uk/ols4/api/ontologies/obi/terms/"
+OLS_TIMEOUT = 10   # seconds, per request
+
+# OLS returns at most 50 terms per page whatever size is asked for
 OLS_PAGE_SIZE = 500
-MAX_PARALLEL_PAGES = 6
 
 OBI_DEVICE_CACHE = Path(__file__).resolve().parents[2] / "www" / "cache" / "ontology" / "obi_devices.json"
 CACHE_MAX_AGE = 30 * 24 * 60 * 60   # seconds
@@ -68,30 +77,46 @@ def devices_in_use(cursor, owner_id: int | None) -> list[dict]:
     return [{"id": term_id, "label": labels.get(term_id) or term_id, "source": "gear"} for term_id in term_ids]
 
 
-def _fetch_page(page: int) -> dict:
-    response = requests.get(OLS_DEVICES_URL, params={"size": OLS_PAGE_SIZE, "page": page}, timeout=OLS_TIMEOUT)
+def _term_url(term_id: str) -> str:
+    """The OLS URL of an OBI term, e.g. 'OBI:0400103' -> .../terms/http%253A%252F%252Fpurl..."""
+    iri = f"http://purl.obolibrary.org/obo/{term_id.replace(':', '_')}"
+    return OLS_TERMS_URL + quote(quote(iri, safe=""), safe="")
+
+
+def _get_json(url: str, params: dict | None = None) -> dict:
+    response = requests.get(url, params=params, timeout=OLS_TIMEOUT)
     response.raise_for_status()
     return response.json()
 
 
+def _fetch_branch(term_id: str) -> list[dict]:
+    """The OLS records of a branch term and of every term under it."""
+    terms = [_get_json(_term_url(term_id))]
+    page, total_pages = 0, 1
+    while page < total_pages:
+        result = _get_json(f"{_term_url(term_id)}/descendants", {"size": OLS_PAGE_SIZE, "page": page})
+        terms += result.get("_embedded", {}).get("terms", [])
+        total_pages = result.get("page", {}).get("totalPages", 1)
+        page += 1
+    return terms
+
+
 def fetch_obi_devices() -> list[dict] | None:
     """
-    Every current device in OBI, sorted by name, as [{"id": "OBI:0002630", "label": "Illumina
-    NovaSeq 6000"}, ...], or None if OLS couldn't be reached. Obsolete terms and the device root
-    term are left out. A partial list (some pages failed) counts as a failure, so it isn't cached.
+    The current OBI devices in DEVICE_BRANCHES, sorted by name, as [{"id": "OBI:0002630", "label":
+    "Illumina NovaSeq 6000"}, ...], or None if OLS couldn't be reached. Obsolete terms are left out.
+    A partial list (some requests failed) counts as a failure, so it isn't cached.
     """
     try:
-        first = _fetch_page(0)
-        total_pages = first.get("page", {}).get("totalPages", 1)
-        with ThreadPoolExecutor(max_workers=MAX_PARALLEL_PAGES) as pool:
-            pages = [first, *pool.map(_fetch_page, range(1, total_pages))]
+        with ThreadPoolExecutor(max_workers=len(DEVICE_BRANCHES)) as pool:
+            branches = list(pool.map(_fetch_branch, DEVICE_BRANCHES))
     except (requests.RequestException, ValueError) as e:
         print(f"Could not fetch the OBI devices from OLS: {e}", file=sys.stderr)
         return None
 
     devices = {}
-    for page in pages:
-        for term in page.get("_embedded", {}).get("terms", []):
+    for terms in branches:
+        for term in terms:
             term_id, label = term.get("obo_id"), term.get("label")
             if not term_id or not label or term.get("is_obsolete") or term_id == mf.DEVICE_ROOT:
                 continue
@@ -100,11 +125,17 @@ def fetch_obi_devices() -> list[dict] | None:
 
 
 def _read_cache(cache_path: Path) -> tuple[list | None, float | None]:
-    """(devices, age in seconds) from the cache file, or (None, None) if there is no usable one."""
+    """
+    (devices, age in seconds) from the cache file, or (None, None) if there is no usable one. A
+    cache of different branches (DEVICE_BRANCHES has changed since) isn't usable.
+    """
     try:
         age = time.time() - cache_path.stat().st_mtime
-        return json.loads(cache_path.read_text())["devices"], age
-    except (OSError, ValueError, KeyError, TypeError):
+        cache = json.loads(cache_path.read_text())
+        if cache.get("branches") != sorted(DEVICE_BRANCHES):
+            return None, None
+        return cache["devices"], age
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None, None
 
 
@@ -113,7 +144,7 @@ def _write_cache(cache_path: Path, devices: list[dict]) -> None:
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.tmp")
-        temp_path.write_text(json.dumps({"source": OLS_DEVICES_URL, "devices": devices}))
+        temp_path.write_text(json.dumps({"branches": sorted(DEVICE_BRANCHES), "devices": devices}))
         os.replace(temp_path, cache_path)
     except OSError as e:
         # Suggestions still work, but every page load will fetch from OLS until this is fixed
@@ -122,8 +153,8 @@ def _write_cache(cache_path: Path, devices: list[dict]) -> None:
 
 def obi_devices(cache_path: Path | None = None) -> list[dict]:
     """
-    Every current OBI device, from the cache file while it's less than CACHE_MAX_AGE old, otherwise
-    fetched from OLS (and cached). If OLS can't be reached, an older cache is used, else [].
+    The OBI devices in DEVICE_BRANCHES, from the cache file while it's less than CACHE_MAX_AGE old,
+    otherwise fetched from OLS (and cached). If OLS can't be reached, an older cache is used, else [].
     """
     cache_path = cache_path or OBI_DEVICE_CACHE
     cached, age = _read_cache(cache_path)
@@ -139,9 +170,42 @@ def obi_devices(cache_path: Path | None = None) -> list[dict]:
 
 def device_suggestions(cursor, owner_id: int | None) -> list[dict]:
     """
-    Every device suggestion: gEAR's own devices, most used first, then the other OBI devices by
-    name, each once. "source" is "gear" or "obi".
+    Every device suggestion, each once: gEAR's own devices, most used first, then EFO's instruments
+    for imaging-based spatial platforms (which OBI doesn't have), then the other OBI devices in
+    DEVICE_BRANCHES by name. "source" is "gear", "efo" or "obi".
     """
-    gear_devices = devices_in_use(cursor, owner_id)
-    seen = {device["id"] for device in gear_devices}
-    return gear_devices + [{**device, "source": "obi"} for device in obi_devices() if device["id"] not in seen]
+    suggestions = devices_in_use(cursor, owner_id)
+    seen = {device["id"] for device in suggestions}
+    spatial = [{"id": term_id, "label": label, "source": "efo"} for term_id, label in mf.SPATIAL_DEVICE_LABELS.items()]
+    obi = [{**device, "source": "obi"} for device in obi_devices()]
+    for device in spatial + obi:
+        if device["id"] not in seen:
+            suggestions.append(device)
+            seen.add(device["id"])
+    return suggestions
+
+
+def is_known_device(term_id: str) -> bool | None:
+    """
+    Whether the device term is one gEAR suggests: an EFO spatial instrument, an OBI device in the
+    cache file, or a device another dataset already uses. Only the cache file is read, never OLS.
+    None if it can't be told (no cache file yet, or the database can't be reached).
+    """
+    if term_id in mf.SPATIAL_DEVICE_LABELS:
+        return True
+    cached, _age = _read_cache(OBI_DEVICE_CACHE)
+    if not cached:
+        return None
+    if any(device["id"] == term_id for device in cached):
+        return True
+    try:
+        cnx = geardb.Connection()
+        cursor = cnx.get_cursor()
+        cursor.execute("SELECT 1 FROM dataset WHERE device = %s AND marked_for_removal = 0 LIMIT 1", (term_id,))
+        used = cursor.fetchone() is not None
+        cursor.close()
+        cnx.close()
+    except Exception as e:
+        print(f"Could not check whether datasets use device {term_id}: {e}", file=sys.stderr)
+        return None
+    return used

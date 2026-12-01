@@ -15,6 +15,7 @@ import mysql.connector
 import numpy as np
 import pandas as pd
 from gear import metadata_fields as mf
+from gear.device_search import is_known_device
 from gear.fromgeo import FromGeo
 from gear.metadatavalidator import MetadataValidator as mdv
 
@@ -26,6 +27,7 @@ CURATION_FLAG_FIELDS = {
     "annotation_not_loaded": "reference_annot_id",
     "device_root_term": "device",
     "device_not_listed": "device",
+    "device_not_recognized": "device",
     "assay_root_term": "assay",
 }
 
@@ -380,6 +382,13 @@ class Metadata:
 
         # v2 template fields
         device = mf.normalize_value('device', get_value_from_df(df, 'device'))
+        # OBI has no instruments for imaging-based spatial platforms, so like the assay, the device is
+        #  filled in from the platform when the user gave none, or only typed its name (root term)
+        default_device = mf.default_device(dtype, get_value_from_df(df, 'spatial_format'))
+        if default_device and device in (None, mf.DEVICE_ROOT):
+            device = default_device
+            values['device'] = device
+            values['device_description'] = None
         # Users aren't asked for the assay; it follows from the dataset type, or the spatial platform
         assay = (mf.normalize_value('assay', get_value_from_df(df, 'assay'))
                  or mf.default_assay(dtype, get_value_from_df(df, 'spatial_format')))
@@ -487,6 +496,8 @@ def find_curation_flags(values: dict, organism_id: int | None = None) -> dict:
         device_root_term        the 'device' root term was given instead of a specific device
         device_not_listed       the user named a device (or several) that has no term; replaces
                                 device_root_term, with the name they gave
+        device_not_recognized   the device ID isn't one gEAR suggests (a typo, or not a device),
+                                e.g. given in a spreadsheet
         assay_root_term         the OBI 'assay' root term was given instead of a specific assay
     """
     flags = {}
@@ -511,6 +522,11 @@ def find_curation_flags(values: dict, organism_id: int | None = None) -> dict:
         flags.pop('device_root_term', None)
         flags['device_not_listed'] = (f'The device was given as "{device_description}". The curator team will '
                                       "follow up to find a term for it.")
+
+    device = mf.normalize_value('device', values.get('device'))
+    if device and device != mf.DEVICE_ROOT and is_known_device(device) is False:
+        flags['device_not_recognized'] = (f"The device {device} isn't one of the devices gEAR knows. You can continue, "
+                                          "and the curator team will check it.")
 
     return flags
 
