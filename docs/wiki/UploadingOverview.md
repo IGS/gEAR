@@ -217,7 +217,7 @@ A few metadata (observation) column names get special treatment. Add them to you
 
 ## Spatial data
 
-Spatial transcriptomic data from various platforms can be uploaded to gEAR. Set the "Dataset type" to "Spatial" in the metadata step. Then, in the upload step, choose "Spatial (in tar format)" and select your platform from the dropdown so gEAR knows what type of data to expect. Uploads are a tarball, either plain (".tar", as made by the `tar cvf` commands shown in the requirements) or gzipped (".tar.gz"); after selecting a platform, click "Show requirements" to see the files the tarball must contain and how they must be named.
+Spatial transcriptomic data from various platforms can be uploaded to gEAR. Set the "Dataset type" to "Spatial" in the metadata step. Then, in the upload step, choose "Spatial (in tar format)" and select your platform from the dropdown so gEAR knows what type of data to expect. Uploads are a tarball, either plain (".tar", as made by the `tar cvf` commands shown in the requirements) or gzipped (".tar.gz"); after selecting a platform, click "Show requirements" to see the files the tarball must contain and how they must be named. The files can sit at the top of the tarball or inside folders that every file shares (for example a tarball made with the full path to your data folder): gEAR removes those shared folders before checking for the required files.
 
 Currently supported platforms:
 
