@@ -152,8 +152,11 @@ def test_template_dataset_types_use_labels():
 
 def test_required_attributes_follow_the_template():
     required = set(MetadataValidator().required_atts)
-    assert {"contact_email", "sample_taxid", "title", "summary", "reference_annot_id", "device", "assay"} <= required
-    assert "microarray_hybridization_protocol" not in required
+    assert {"contact_email", "sample_taxid", "title", "summary", "reference_annot_id",
+            "normalization_method", "log_transformation"} <= required
+    # Experimental methods are optional (#390), and gEAR fills in the assay
+    assert not {"device", "library_cons_method", "rna_extraction_method",
+                "microarray_hybridization_protocol", "assay"} & required
     assert "pubmed_id" not in required
 
 
@@ -197,13 +200,95 @@ def test_missing_required_fields():
     assert all(message == "This field is required." for message in errors.values())
 
 
-def test_microarray_hybridization_protocol_required_only_for_microarray():
-    errors, _ = MetadataValidator.validate_values({**VALID, "dataset_type": "microarray"})
-    assert set(errors) == {"microarray_hybridization_protocol"}
+# ---------------------------------------------------------------- experimental methods (#390)
+# Testers found the required experimental methods tedious enough to put people off uploading.
+#  Only the fields that change how gEAR shows the data stay required; a missing method is a warning.
 
-    errors, _ = MetadataValidator.validate_values({**VALID, "dataset_type": "microarray",
-                                                   "microarray_hybridization_protocol": "Affymetrix GeneChip"})
+EXPERIMENTAL_METHODS = ("device", "library_cons_method", "rna_extraction_method")
+
+
+def test_experimental_methods_are_optional_with_a_warning():
+    values = {name: value for name, value in VALID.items() if name not in EXPERIMENTAL_METHODS}
+    errors, warnings = MetadataValidator.validate_values(values)
     assert errors == {}
+    assert set(warnings) == {"experimental_methods"}
+
+
+def test_no_experimental_methods_warning_when_all_are_given():
+    _, warnings = MetadataValidator.validate_values(VALID)
+    assert "experimental_methods" not in warnings
+
+
+def test_microarray_hybridization_protocol_is_optional_with_a_warning():
+    errors, warnings = MetadataValidator.validate_values({**VALID, "dataset_type": "microarray"})
+    assert errors == {}
+    assert set(warnings) == {"experimental_methods"}
+
+    _, warnings = MetadataValidator.validate_values({**VALID, "dataset_type": "microarray",
+                                                     "microarray_hybridization_protocol": "Affymetrix GeneChip"})
+    assert warnings == {}
+
+
+@pytest.mark.parametrize("name", ["normalization_method", "log_transformation", "dataset_type"])
+def test_fields_that_change_how_data_is_shown_stay_required(name):
+    errors, _ = MetadataValidator.validate_values({k: v for k, v in VALID.items() if k != name})
+    assert set(errors) == {name}
+
+
+# ---------------------------------------------------------------- assay filled in by gEAR (#390)
+
+
+def test_assay_is_not_asked_for():
+    """gEAR fills in the assay from the dataset type (and spatial platform), so leaving it out is fine."""
+    errors, warnings = MetadataValidator.validate_values({k: v for k, v in VALID.items() if k != "assay"})
+    assert errors == {}
+    assert warnings == {}
+
+
+@pytest.mark.parametrize("dataset_type, spatial_format, expected", [
+    ("single-cell-rnaseq", None, "OBI:0002631"),
+    ("single-nucleus-rnaseq", None, "OBI:0003109"),
+    ("bulk-rnaseq", None, "OBI:0003090"),
+    ("microarray", None, "OBI:0400147"),
+    # The spatial platforms have assay terms in EFO, not OBI
+    ("spatial", "visium", "EFO:0010961"),
+    ("spatial", "visium_hd", "EFO:0920058"),
+    ("spatial", "visiumhd", "EFO:0920058"),
+    ("spatial", "xenium", "EFO:0920126"),
+    ("spatial", "cosmx", "EFO:0022994"),
+    ("spatial", "geomx", "EFO:0920109"),
+    ("spatial", "curio", "EFO:0920001"),
+    ("spatial", None, None),
+    # A track hub can mix assays (ATAC-seq, CUT&RUN, ...), so no single term fits
+    ("gosling", None, None),
+    (None, None, None),
+])
+def test_default_assay(dataset_type, spatial_format, expected):
+    assert mf.default_assay(dataset_type, spatial_format) == expected
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("EFO:0010961", "EFO:0010961"),
+    ("efo_0010961", "EFO:0010961"),
+    ("OBI:0002631", "OBI:0002631"),
+])
+def test_assay_accepts_obi_and_efo_terms(value, expected):
+    assert mf.normalize_value("assay", value) == expected
+    errors, _ = MetadataValidator.validate_values({**VALID, "assay": value})
+    assert errors == {}
+
+
+def test_device_root_term_is_current():
+    """OBI made its 'device' term (OBI:0000968) obsolete; the branch root is now COB:0001300."""
+    assert mf.DEVICE_ROOT == "COB:0001300"
+    errors, warnings = MetadataValidator.validate_values({**VALID, "device": "COB:0001300"})
+    assert errors == {}
+    assert set(warnings) == {"device"}
+
+
+def test_obsolete_device_root_term_is_read_as_the_current_one():
+    """Spreadsheets filled in from the earlier instructions give OBI:0000968."""
+    assert mf.normalize_value("device", "OBI:0000968") == mf.DEVICE_ROOT
 
 
 def test_keyword_limits():
@@ -214,7 +299,7 @@ def test_keyword_limits():
 
 
 def test_obi_root_terms_are_warnings_not_errors():
-    errors, warnings = MetadataValidator.validate_values({**VALID, "device": mf.OBI_DEVICE_ROOT, "assay": mf.OBI_ASSAY_ROOT})
+    errors, warnings = MetadataValidator.validate_values({**VALID, "device": mf.DEVICE_ROOT, "assay": mf.OBI_ASSAY_ROOT})
     assert errors == {}
     assert set(warnings) == {"device", "assay"}
 

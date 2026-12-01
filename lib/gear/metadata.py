@@ -379,7 +379,9 @@ class Metadata:
 
         # v2 template fields
         device = mf.normalize_value('device', get_value_from_df(df, 'device'))
-        assay = mf.normalize_value('assay', get_value_from_df(df, 'assay'))
+        # Users aren't asked for the assay; it follows from the dataset type, or the spatial platform
+        assay = (mf.normalize_value('assay', get_value_from_df(df, 'assay'))
+                 or mf.default_assay(dtype, get_value_from_df(df, 'spatial_format')))
         library_cons_method = get_value_from_df(df, 'library_cons_method')
         rna_extraction_method = get_value_from_df(df, 'rna_extraction_method')
         microarray_hybridization_protocol = get_value_from_df(df, 'microarray_hybridization_protocol')
@@ -481,7 +483,7 @@ def find_curation_flags(values: dict, organism_id: int | None = None) -> dict:
 
     Returns a dict of flag -> message for the user. Flags are:
         annotation_not_loaded   reference annotation isn't (confirmed to be) loaded in gEAR
-        device_root_term        the OBI 'device' root term was given instead of a specific device
+        device_root_term        the 'device' root term was given instead of a specific device
         assay_root_term         the OBI 'assay' root term was given instead of a specific assay
     """
     flags = {}

@@ -128,6 +128,15 @@ class TestStoreExpressionMetadata:
         assert body["success"] == 1
         assert {"device_root_term", "assay_root_term"} <= set(body["warnings"])
 
+    def test_missing_experimental_methods_are_a_warning(self, upload_session):
+        """Experimental methods are optional (#390), but the user is told they were left out."""
+        session_id, path = upload_session
+        form = {**V2_FORM, "device": "", "library_cons_method": "", "rna_extraction_method": ""}
+        body = self.run(session_id, SHARE_UID, dataset_uid="DS-1", **form).json()
+        assert body["success"] == 1, body
+        assert "experimental_methods" in body["warnings"]
+        assert (path / SHARE_UID / "metadata.json").exists()
+
     @pytest.mark.parametrize("share_uid", BAD_IDS)
     def test_odd_share_uid_is_refused(self, upload_session, share_uid):
         session_id, path = upload_session

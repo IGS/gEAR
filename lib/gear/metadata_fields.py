@@ -54,10 +54,45 @@ REFERENCE_ANNOTATION_SOURCES = ("Ensembl", "GenBank", "RefSeq")
 
 REPOSITORY_PREFIXES = ("GEO", "ArrayExpress", "CNGB", "NeMO")
 
-# Root terms of the OBI 'device' and 'assay' branches. Users who can't find a specific term are
-#  told to enter these, and a curator follows up with them.
-OBI_DEVICE_ROOT = "OBI:0000968"
+# Root terms of the 'device' and 'assay' branches. Users who can't find a specific term are
+#  told to enter these, and a curator follows up with them. OBI's own 'device' term (OBI:0000968)
+#  is obsolete; OBI's devices now sit under the Core Ontology for Biology and Biomedicine (COB) term.
+DEVICE_ROOT = "COB:0001300"
+OBSOLETE_DEVICE_ROOT = "OBI:0000968"
 OBI_ASSAY_ROOT = "OBI:0000070"
+
+# Assay terms gEAR fills in from the dataset type, so users don't have to look them up
+ASSAY_BY_DATASET_TYPE = {
+    "single-cell-rnaseq": "OBI:0002631",     # single-cell RNA sequencing assay
+    "single-nucleus-rnaseq": "OBI:0003109",  # single-nucleus RNA sequencing assay
+    "bulk-rnaseq": "OBI:0003090",            # bulk RNA-seq assay
+    "microarray": "OBI:0400147",             # microarray
+}
+
+# Spatial datasets get the assay of the platform chosen at upload. OBI has no terms for these
+#  platforms, so they come from the Experimental Factor Ontology (EFO), as CELLxGENE does.
+#  Keys are the spatial formats of gear.spatialhandler.SPATIALTYPE2CLASS.
+ASSAY_BY_SPATIAL_FORMAT = {
+    "visium": "EFO:0010961",      # Visium Spatial Gene Expression
+    "visium_hd": "EFO:0920058",   # Visium HD
+    "visiumhd": "EFO:0920058",
+    "xenium": "EFO:0920126",      # Xenium (the assay; EFO:0022615 "10x Xenium" is the instrument)
+    "cosmx": "EFO:0022994",       # CosMx (the assay; EFO:0920059 "CosMx SMI" is the instrument)
+    "geomx": "EFO:0920109",       # GeoMx
+    "curio": "EFO:0920001",       # bead-based spatial transcriptomics (EFO's Curio Seeker terms are per slide size)
+}
+
+# Optional fields describing how the data were generated. If any is left blank, the user is
+#  reminded that datasets with methods are easier to find and reuse.
+EXPERIMENTAL_METHOD_FIELDS = ("device", "library_cons_method", "rna_extraction_method")
+
+# How the experimental method fields are named in messages to the user
+EXPERIMENTAL_METHOD_LABELS = {
+    "device": "device",
+    "library_cons_method": "library construction method",
+    "rna_extraction_method": "RNA extraction method",
+    "microarray_hybridization_protocol": "microarray hybridization protocol",
+}
 
 MAX_KEYWORDS = 6
 
@@ -179,35 +214,35 @@ FIELDS = (
     ),
     MetadataField(
         name="device",
-        instructions=f"Term ID from the Ontology for Biomedical Investigations (OBI) 'device' branch for the device used to generate the primary data, e.g. Illumina NovaSeq 6000 OBI:0002630, Illumina HiSeq 2500 OBI:0002002. If you can't find the term you need, use the branch root term {OBI_DEVICE_ROOT} and the curator team will follow up with you.",
+        instructions=f"Optional. Term ID from the Ontology for Biomedical Investigations (OBI) for the device used to generate the primary data, e.g. Illumina NovaSeq 6000 OBI:0002630, Illumina HiSeq 2500 OBI:0002002. If you can't find the term you need, use the device root term {DEVICE_ROOT} and the curator team will follow up with you.",
         example="OBI:0002048",
-        required=True, column="device",
-        pattern=r"OBI:\d{7}", pattern_hint="OBI: followed by the 7-digit term number",
+        column="device",
+        pattern=rf"OBI:\d{{7}}|{DEVICE_ROOT}", pattern_hint=f"OBI: followed by the 7-digit term number, or {DEVICE_ROOT}",
     ),
     MetadataField(
         name="library_cons_method",
-        instructions="Name of the kit/protocol used for cDNA library construction or, if a kit is not used, a link to protocols.io or a DOI for the methods description.",
+        instructions="Optional. Name of the kit/protocol used for cDNA library construction or, if a kit is not used, a link to protocols.io or a DOI for the methods description.",
         example="Nextera XT tagmentation and 96-barcode indexing (Illumina)",
-        required=True, max_length=65535, column="library_cons_method",
+        max_length=65535, column="library_cons_method",
     ),
     MetadataField(
         name="rna_extraction_method",
-        instructions="Name of the kit/protocol used for RNA extraction or, if a kit is not used, a link to protocols.io or a DOI for the methods description.",
+        instructions="Optional. Name of the kit/protocol used for RNA extraction or, if a kit is not used, a link to protocols.io or a DOI for the methods description.",
         example="High Pure RNA Isolation kit (Roche Diagnostics)",
-        required=True, max_length=65535, column="rna_extraction_method",
+        max_length=65535, column="rna_extraction_method",
     ),
     MetadataField(
         name="microarray_hybridization_protocol",
-        instructions="Name of the kit/protocol used for microarray hybridization or, if a kit is not used, a link to protocols.io or a DOI for the methods description. Required for microarray datasets.",
+        instructions="Optional, for microarray datasets only. Name of the kit/protocol used for microarray hybridization or, if a kit is not used, a link to protocols.io or a DOI for the methods description.",
         example="Affymetrix GeneChip Array",
-        required_if={"dataset_type": "microarray"}, max_length=65535, column="microarray_hybridization_protocol",
+        max_length=65535, column="microarray_hybridization_protocol",
     ),
     MetadataField(
         name="assay",
-        instructions=f"Term ID from the OBI 'assay' branch for the technique used to generate the primary data, e.g. bulk RNA-seq assay OBI:0003090, single-cell RNA sequencing assay OBI:0002631, single-nucleus RNA sequencing assay OBI:0003109, microarray OBI:0400147. If you can't find the term you need, use the branch root term {OBI_ASSAY_ROOT} and the curator team will follow up with you.",
-        example="OBI:0002631",
-        required=True, column="assay",
-        pattern=r"OBI:\d{7}", pattern_hint="OBI: followed by the 7-digit term number",
+        instructions="Optional; usually left blank. gEAR fills in the assay from dataset_type (and, for spatial data, the platform chosen at upload), e.g. single-cell RNA sequencing assay OBI:0002631. Give a term from OBI or the Experimental Factor Ontology (EFO) only for a more specific assay, e.g. 10x 3' v3 EFO:0009922.",
+        example="",
+        column="assay",
+        pattern=r"(OBI|EFO):\d{7}", pattern_hint="OBI: or EFO: followed by the 7-digit term number",
     ),
     MetadataField(
         name="normalization_method",
@@ -363,9 +398,12 @@ def normalize_value(name: str, value):
         # Runs of spaces would make the same name look like a different PI
         return re.sub(r"\s+", " ", value)
     elif name in ("device", "assay"):
-        m = re.fullmatch(r"OBI[:_]\s*(\d{7})", value, re.IGNORECASE)
+        m = re.fullmatch(r"(OBI|EFO|COB)[:_]\s*(\d{7})", value, re.IGNORECASE)
         if m:
-            return f"OBI:{m.group(1)}"
+            value = f"{m.group(1).upper()}:{m.group(2)}"
+        # Spreadsheets filled in from earlier instructions give OBI's obsolete device term
+        if name == "device" and value == OBSOLETE_DEVICE_ROOT:
+            return DEVICE_ROOT
     elif name == "reference_annot_id":
         return _normalize_prefix(value, REFERENCE_ANNOTATION_SOURCES)
     elif name == "repository_accession":
@@ -395,6 +433,17 @@ def normalize_value(name: str, value):
                 return choice
 
     return value
+
+
+def default_assay(dataset_type: str | None, spatial_format: str | None = None) -> str | None:
+    """
+    The assay term gEAR fills in for a dataset type (in its stored form), or for spatial data the
+    platform chosen at upload. None if there's no single term, e.g. for epigenome track hubs,
+    which can mix assays such as ATAC-seq and CUT&RUN.
+    """
+    if dataset_type == "spatial":
+        return ASSAY_BY_SPATIAL_FORMAT.get(spatial_format)
+    return ASSAY_BY_DATASET_TYPE.get(dataset_type)
 
 
 def _normalize_prefix(value: str, prefixes: tuple) -> str:

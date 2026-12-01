@@ -6573,7 +6573,8 @@ paths:
         and validated. Invalid fields, or a taxon that is not a gEAR organism, give `success: 0` and `errors`, and
         nothing is written. Otherwise creates `uploads/files/<session_id>/<share_uid>/`, writes the fields to
         metadata.json under their template names, and returns `warnings` for things the gEAR team follows up on
-        (reference annotation not loaded, OBI root terms). Errors use HTTP 200 and `success: 0`.'
+        (reference annotation not loaded, device or assay root term), and reminders for the user only, such as
+        `experimental_methods` when the optional device or method fields are blank. Errors use HTTP 200 and `success: 0`.'
       requestBody:
         required: true
         content:
@@ -6631,17 +6632,20 @@ paths:
                   description: Up to 6, comma-separated. Optional.
                 device:
                   type: string
-                  description: OBI term ID, like OBI:0002630.
+                  description: OBI term ID, like OBI:0002630, or the device root term COB:0001300. Optional.
                 assay:
                   type: string
-                  description: OBI term ID, like OBI:0002631.
+                  description: OBI or EFO term ID, like EFO:0009922. Optional; when blank, gEAR fills it in
+                    from dataset_type (or the spatial platform) when the dataset is saved.
                 library_cons_method:
                   type: string
+                  description: Optional.
                 rna_extraction_method:
                   type: string
+                  description: Optional.
                 microarray_hybridization_protocol:
                   type: string
-                  description: Required when dataset_type is microarray.
+                  description: Optional; only used for microarray datasets.
                 normalization_method:
                   type: string
                 log_transformation:

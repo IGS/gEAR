@@ -265,3 +265,5 @@ class TestProcessUploadedExpressionDataset:
         result, metadata = self.run(upload_session, "spatial", dataset_format="spatial", spatial_format="visium")
         assert result.json()["success"] == 1, result.stderr[-2000:]
         assert metadata["perform_primary_analysis"] is False
+        # Saved so the dataset's assay can be filled in from the platform (#390)
+        assert metadata["spatial_format"] == "visium"

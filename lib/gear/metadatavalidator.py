@@ -64,10 +64,23 @@ class MetadataValidator:
         if "repository_accession" not in errors and repository == "GEO" and len(accession) > mf.GEO_ID_MAX_LENGTH:
             errors["repository_accession"] = f"GEO accessions must be {mf.GEO_ID_MAX_LENGTH} characters or fewer."
 
-        if values.get("device") == mf.OBI_DEVICE_ROOT:
-            warnings["device"] = "The OBI 'device' root term was given. The curator team will contact you to find a more specific term."
+        if values.get("device") == mf.DEVICE_ROOT:
+            warnings["device"] = "The 'device' root term was given. The curator team will contact you to find a more specific term."
         if values.get("assay") == mf.OBI_ASSAY_ROOT:
             warnings["assay"] = "The OBI 'assay' root term was given. The curator team will contact you to find a more specific term."
+
+        # Experimental methods are optional, so leaving them out is a reminder, not an error
+        method_fields = mf.EXPERIMENTAL_METHOD_FIELDS
+        if values.get("dataset_type") == "microarray":
+            method_fields += ("microarray_hybridization_protocol",)
+        missing_methods = [name for name in method_fields if values.get(name) is None]
+        if missing_methods:
+            labels = [mf.EXPERIMENTAL_METHOD_LABELS[name] for name in missing_methods]
+            listed = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " or " + labels[-1]
+            warnings["experimental_methods"] = (
+                f"No {listed} given. You can continue, but datasets that describe their experimental "
+                "methods are easier for others to find and reuse."
+            )
 
         return errors, warnings
 

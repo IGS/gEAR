@@ -15,7 +15,7 @@ lib_path = os.path.abspath(os.path.join('..', '..', 'lib'))
 sys.path.append(lib_path)
 import geardb
 from gear import metadata_fields as mf
-from gear.metadata import find_curation_flags
+from gear.metadata import CURATION_FLAG_FIELDS, find_curation_flags
 from gear.metadatavalidator import MetadataValidator
 from werkzeug.utils import secure_filename
 
@@ -59,7 +59,7 @@ def main():
     # Fields of the metadata template (see lib/gear/metadata_fields.py), stored in their canonical form
     values = {f.name: mf.normalize_value(f.name, form.getfirst(f.name)) for f in mf.FIELDS}
 
-    errors, _warnings = MetadataValidator.validate_values(values)
+    errors, warnings = MetadataValidator.validate_values(values)
     if errors:
         result['errors'] = errors
         print(json.dumps(result))
@@ -72,8 +72,13 @@ def main():
         return
 
     # Things the gEAR team follows up on (#421). The upload continues, and curators are e-mailed
-    #  when it is finalized.
-    result['warnings'] = find_curation_flags(values)
+    #  when it is finalized. Other warnings, like experimental methods left blank, are only for the user.
+    curation_flags = find_curation_flags(values)
+    curated_fields = set(CURATION_FLAG_FIELDS.values())
+    result['warnings'] = {
+        **{name: message for name, message in warnings.items() if name not in curated_fields},
+        **curation_flags,
+    }
 
     formdata = {
             **values,

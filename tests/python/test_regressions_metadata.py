@@ -240,3 +240,21 @@ def test_dtype_is_saved(tmp_path, cursor, label, expected):
     single-cell-rnaseq. The type is saved in its stored form (gear.metadata_fields.normalize_value)."""
     row = save(tmp_path, cursor, dataset_type=label)
     assert row["dtype"] == expected
+
+
+# ---------------------------------------------------------------- assay filled in by gEAR
+
+
+@pytest.mark.parametrize("fields, expected", [
+    ({"dataset_type": "single-cell"}, "OBI:0002631"),
+    ({"dataset_type": "bulk-rnaseq"}, "OBI:0003090"),
+    ({"dataset_type": "spatial", "spatial_format": "xenium"}, "EFO:0920126"),
+    ({"dataset_type": "epigenome"}, None),
+    # A more specific assay the user gave is kept
+    ({"dataset_type": "single-cell", "assay": "efo:0009922"}, "EFO:0009922"),
+])
+def test_assay_is_filled_in_from_dataset_type(tmp_path, cursor, fields, expected):
+    """Regression for #390: users aren't asked for the assay term; it's saved from the dataset type and,
+    for spatial uploads, the platform chosen at upload (recorded in metadata.json as spatial_format)."""
+    row = save(tmp_path, cursor, **fields)
+    assert row["assay"] == expected

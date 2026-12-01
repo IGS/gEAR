@@ -468,31 +468,21 @@
                         </div>
                         <hr />
                         <h3>Experimental methods</h3>
+                        <p class="help mb-3">
+                          The device and protocols are optional, but datasets that describe their methods are easier for
+                          others to find and reuse. gEAR records the assay (e.g. single-cell RNA sequencing) from the dataset type,
+                          so you don't need to look it up.
+                        </p>
+                        <!-- Not asked for: gEAR fills in the assay when the dataset is saved. Kept as a hidden
+                             field so a more specific assay given in a metadata spreadsheet is still submitted. -->
+                        <input type="hidden" id="metadata-assay" name="metadata-assay">
                         <div class="columns">
                           <div class="column is-6">
                             <div class="field">
-                              <label class="label" for="metadata-assay">
-                                Assay (OBI term) <span class="has-text-danger-dark">*</span>
-                                <span class="icon has-tooltip-right has-tooltip-arrow has-tooltip-multiline"
-                                      data-tooltip="OBI &#x27;assay&#x27; term for the technique used, e.g. bulk RNA-seq assay OBI:0003090, single-cell RNA sequencing assay OBI:0002631, single-nucleus RNA sequencing assay OBI:0003109, microarray OBI:0400147. If you can&#x27;t find your term, use OBI:0000070 and the curator team will follow up.">
-                                    <i class="mdi mdi-information"></i>
-                                </span>
-                                <span class="is-pulled-right">
-                                  <a href="https://www.ebi.ac.uk/ols4/ontologies/obi" target="_blank">OBI lookup</a>
-                                  <i class="mdi mdi-open-in-new"></i>
-                                </span>
-                              </label>
-                              <div class="control">
-                                <input class="input" type="text" id="metadata-assay" name="metadata-assay" placeholder="Ex: OBI:0002631">
-                              </div>
-                            </div>
-                          </div>
-                          <div class="column is-6">
-                            <div class="field">
                               <label class="label" for="metadata-device">
-                                Device (OBI term) <span class="has-text-danger-dark">*</span>
+                                Device (OBI term)
                                 <span class="icon has-tooltip-right has-tooltip-arrow has-tooltip-multiline"
-                                      data-tooltip="OBI &#x27;device&#x27; term for the instrument used, e.g. Illumina NovaSeq 6000 OBI:0002630, Illumina HiSeq 2500 OBI:0002002, PacBio Sequel II OBI:0002633. If you can&#x27;t find your term, use OBI:0000968 and the curator team will follow up.">
+                                      data-tooltip="OBI &#x27;device&#x27; term for the instrument used, e.g. Illumina NovaSeq 6000 OBI:0002630, Illumina HiSeq 2500 OBI:0002002, PacBio Sequel II OBI:0002633. If you can&#x27;t find your term, use COB:0001300 and the curator team will follow up.">
                                     <i class="mdi mdi-information"></i>
                                 </span>
                                 <span class="is-pulled-right">
@@ -510,7 +500,7 @@
                           <div class="column is-6">
                             <div class="field">
                               <label class="label" for="metadata-library-cons-method">
-                                Library construction method <span class="has-text-danger-dark">*</span>
+                                Library construction method
                                 <span class="icon has-tooltip-right has-tooltip-arrow has-tooltip-multiline"
                                       data-tooltip="Kit/protocol used for cDNA library construction or, if no kit was used, a protocols.io link or DOI for the method.">
                                     <i class="mdi mdi-information"></i>
@@ -524,7 +514,7 @@
                           <div class="column is-6">
                             <div class="field">
                               <label class="label" for="metadata-rna-extraction-method">
-                                RNA extraction method <span class="has-text-danger-dark">*</span>
+                                RNA extraction method
                                 <span class="icon has-tooltip-right has-tooltip-arrow has-tooltip-multiline"
                                       data-tooltip="Kit/protocol used for RNA extraction or, if no kit was used, a protocols.io link or DOI for the method.">
                                     <i class="mdi mdi-information"></i>
@@ -540,7 +530,7 @@
                           <div class="column is-12">
                             <div class="field" id="metadata-microarray-hybridization-protocol-c">
                               <label class="label" for="metadata-microarray-hybridization-protocol">
-                                Microarray hybridization protocol <span class="has-text-danger-dark">*</span>
+                                Microarray hybridization protocol
                                 <span class="icon has-tooltip-right has-tooltip-arrow has-tooltip-multiline"
                                       data-tooltip="Kit/protocol used for microarray hybridization or, if no kit was used, a protocols.io link or DOI for the method.">
                                     <i class="mdi mdi-information"></i>
