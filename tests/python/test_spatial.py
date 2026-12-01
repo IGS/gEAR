@@ -263,6 +263,174 @@ def test_cosmx_missing_file_error_uses_upload_names(tmp_path, extract_dir):
     assert "spatialdata_" not in message
 
 
+# ---------------------------------------------------------------------------
+# Tarballs whose files all sit inside shared leading folders
+# ---------------------------------------------------------------------------
+
+# A complete set of (fake) files for each platform, laid out as the upload page asks
+PLATFORM_MEMBERS = {
+    "cosmx": COSMX_MEMBERS,
+    "curio": {name: b"fake" for name in [
+        "anndata.h5ad", "cluster_assignment.txt", "Metrics.csv",
+        "variable_features_clusters.txt", "variable_features_spatial_moransi.txt",
+    ]},
+    "geomx": {"segments.xlsx": b"not really xlsx"},
+    "visium": {
+        "filtered_feature_bc_matrix.h5": b"not really hdf5",
+        "clusters.csv": b"Barcode,Cluster\nAAAC-1,1\n",
+        "spatial/tissue_hires_image.png": b"fake png",
+        "spatial/tissue_lowres_image.png": b"fake png",
+        "spatial/scalefactors_json.json": b"{}",
+        "spatial/tissue_positions.csv": b"barcode,in_tissue\n",
+    },
+    "visium_hd": {
+        "clusters.csv": b"Barcode,Cluster\nAAAC-1,1\n",
+        "binned_outputs/feature_slice.h5": b"not really hdf5",
+        "binned_outputs/square_008um/filtered_feature_bc_matrix.h5": b"not really hdf5",
+        "binned_outputs/square_008um/spatial/scalefactors_json.json": b"{}",
+        "binned_outputs/square_008um/spatial/tissue_positions.parquet": b"fake parquet",
+        "binned_outputs/square_008um/spatial/tissue_hires_image.png": b"fake png",
+        "binned_outputs/square_008um/spatial/tissue_lowres_image.png": b"fake png",
+    },
+    "xenium": {
+        "experiment.xenium": b"{}",
+        "cell_feature_matrix.h5": b"not really hdf5",
+        "cells.parquet": b"fake parquet",
+        "morphology_focus.ome.tif": b"fake tif",
+        "clusters.csv": b"Barcode,Cluster\nAAAC-1,1\n",
+    },
+}
+
+# Where each platform's files should land after extraction, when that differs from the
+#  names in the tarball (CosMx renames its run prefix to STANDARD_DATASET_ID)
+EXTRACTED_PATHS = {
+    "cosmx": [
+        "spatialdata_exprMat_file.csv", "spatialdata_metadata_file.csv", "spatialdata_fov_positions_file.csv",
+        "CellComposite/CellComposite_F001.jpg", "CellLabels/CellLabels_F001.tif",
+    ],
+}
+
+# A tarball made with "tar cvf upload.tar /Users/..." from the home folder (macOS drops the
+#  leading "/"), and one made with "tar cvf upload.tar ." from inside the data folder
+LEADING_FOLDERS = {
+    "full_path": "Users/someone/Documents/project/Input/GSE264331_RAW/GSM8216248/",
+    "dot_slash": "./",
+}
+
+
+@pytest.mark.parametrize("leading", sorted(LEADING_FOLDERS))
+@pytest.mark.parametrize("spatial_type", sorted(PLATFORM_MEMBERS))
+def test_handler_strips_shared_leading_folders(spatial_type, leading, tmp_path, extract_dir):
+    """Every spatial platform finds its files when the whole tarball is wrapped in shared
+    leading folders (a Visium user's tarball was rejected because it was made with full paths)."""
+    prefix = LEADING_FOLDERS[leading]
+    members = PLATFORM_MEMBERS[spatial_type]
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes({prefix + name: data for name, data in members.items()}))
+
+    handler = SPATIALTYPE2CLASS[spatial_type]()
+    with pytest.raises(Exception) as excinfo:
+        handler.process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+
+    # It gets past the required-file check and fails later, on the fake file contents
+    assert "not found in tarball" not in str(excinfo.value), excinfo.value
+    files = extract_dir / "files"
+    for name in EXTRACTED_PATHS.get(spatial_type, members):
+        assert (files / name).is_file(), f"{name} was not extracted to the top level"
+
+
+@pytest.mark.parametrize("spatial_type, members, missing, present", [
+    # Only Visium's spatial/ folder: "spatial/" belongs to the layout and must not be stripped
+    ("visium",
+     {name: data for name, data in PLATFORM_MEMBERS["visium"].items() if name.startswith("spatial/")},
+     ["filtered_feature_bc_matrix.h5"],
+     ["spatial/scalefactors_json.json", "spatial/tissue_positions"]),
+    # Visium HD without clusters.csv: everything left sits under binned_outputs/
+    ("visium_hd",
+     {name: data for name, data in PLATFORM_MEMBERS["visium_hd"].items() if name != "clusters.csv"},
+     ["clusters.csv"],
+     ["binned_outputs/feature_slice.h5", "square_008um/filtered_feature_bc_matrix.h5"]),
+    # Only Xenium's morphology_focus/ folder
+    ("xenium",
+     {"morphology_focus/morphology_focus_0000.ome.tif": b"fake tif"},
+     ["experiment.xenium", "cells.parquet"],
+     ["morphology_focus"]),
+])
+def test_handler_keeps_platform_folders_when_stripping(spatial_type, members, missing, present, tmp_path, extract_dir):
+    """A folder that is part of the platform's own layout is never stripped, even when every
+    file in the tarball happens to sit inside it."""
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes({LEADING_FOLDERS["full_path"] + name: data for name, data in members.items()}))
+
+    handler = SPATIALTYPE2CLASS[spatial_type]()
+    with pytest.raises(Exception, match="^Required .* files not found in tarball") as excinfo:
+        handler.process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    message = str(excinfo.value)
+    for name in missing:
+        assert name in message
+    for name in present:
+        assert name not in message
+
+
+@pytest.mark.parametrize("spatial_type", sorted(PLATFORM_MEMBERS))
+def test_handler_reads_archive_in_one_pass(spatial_type, tmp_path, extract_dir, monkeypatch):
+    """Shared folders are removed after extraction, without listing the archive first (which
+    would mean decompressing a .tar.gz twice)."""
+    def fail_getmembers(self):
+        raise AssertionError("the archive was listed before extraction")
+
+    monkeypatch.setattr(tarfile.TarFile, "getmembers", fail_getmembers)
+    prefix = LEADING_FOLDERS["full_path"]
+    path = tmp_path / "upload.tar.gz"
+    path.write_bytes(tar_bytes({prefix + name: data for name, data in PLATFORM_MEMBERS[spatial_type].items()}, gzipped=True))
+
+    handler = SPATIALTYPE2CLASS[spatial_type]()
+    with pytest.raises(Exception) as excinfo:
+        handler.process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    assert not isinstance(excinfo.value, AssertionError), excinfo.value
+    assert "not found in tarball" not in str(excinfo.value), excinfo.value
+
+
+def test_xenium_finds_optional_files_inside_shared_folders(tmp_path, extract_dir, monkeypatch):
+    """Xenium's optional files (transcripts, boundaries) are still detected when the whole
+    tarball is wrapped in shared folders."""
+    import gear.spatialhandler as spatialhandler
+
+    class ReaderCalled(Exception):
+        pass
+
+    def fake_xenium(path, **kwargs):
+        raise ReaderCalled(kwargs)
+
+    monkeypatch.setattr(spatialhandler.sdio, "xenium", fake_xenium)
+    members = dict(PLATFORM_MEMBERS["xenium"], **{"transcripts.parquet": b"fake", "cell_boundaries.parquet": b"fake"})
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes({LEADING_FOLDERS["full_path"] + name: data for name, data in members.items()}))
+
+    with pytest.raises(ReaderCalled) as excinfo:
+        SPATIALTYPE2CLASS["xenium"]().process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    reader_kwargs = excinfo.value.args[0]
+    assert reader_kwargs["transcripts"] is True
+    assert reader_kwargs["cell_boundaries"] is True
+    assert reader_kwargs["nucleus_boundaries"] is False
+
+
+def test_shared_folder_may_contain_a_folder_with_the_same_name(tmp_path, extract_dir):
+    """A wrapping folder whose contents include a folder of the same name ("data/data/") is
+    removed without the two colliding."""
+    members = {f"data/{name}": content for name, content in PLATFORM_MEMBERS["curio"].items()}
+    members["data/data/notes.txt"] = b"kept"
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    with pytest.raises(Exception) as excinfo:
+        SPATIALTYPE2CLASS["curio"]().process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    assert "not found in tarball" not in str(excinfo.value), excinfo.value
+    files = extract_dir / "files"
+    assert (files / "anndata.h5ad").is_file()
+    assert (files / "data" / "notes.txt").read_bytes() == b"kept"
+
+
 
 @pytest.mark.parametrize("extension, gzipped", [("tar.gz", True), ("tar", False)])
 def test_truncated_archive_is_reported_as_incomplete(spatial_staging, extension, gzipped):
