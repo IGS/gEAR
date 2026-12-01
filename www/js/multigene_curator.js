@@ -5,6 +5,8 @@ import { curatorCommon } from "./curator_common.js";
 import { Gene, WeightedGene } from "./classes/gene.js";
 import { GeneCart, WeightedGeneCart } from "./classes/genecart.v2.js";
 import { adjustStackedViolinHeight, postPlotlyConfig, setHeatmapHeightBasedOnGenes } from "./helpers/plot-display-config.js";
+import { getPlotTypeFamily } from "./helpers/plot-types.js";
+import { GENES_AS_AXIS_DEFAULTS, GENES_AS_DATA_DEFAULTS, MULTIGENE_SCANPY_DEFAULTS } from "./helpers/curator-config-defaults.js";
 import { fetchGeneCartData, geneCollectionState, registerEventListeners as registerGeneListEventListeners } from "../include/gene-collection-selector/gene-collection-selector.js";
 
 curatorCommon.setIsMultigene(1);
@@ -19,7 +21,6 @@ let plotSelectedGenes = []; // genes selected from plot "select" utility
 
 const genesAsAxisPlots = ["dotplot", "heatmap", "mg_violin"];
 const genesAsDataPlots = ["quadrant", "volcano"];
-const scanpyPlots = ["mg_pca_static", "mg_tsne_static", "mg_umap_static"];
 
 class GenesAsAxisHandler extends curatorCommon.PlotHandler {
     constructor(plotType) {
@@ -230,6 +231,8 @@ class GenesAsAxisHandler extends curatorCommon.PlotHandler {
             this.plotConfig["sort_order"] = null;
         }
 
+        // Leave out settings that only repeat the API's default (#1380)
+        this.plotConfig = curatorCommon.pruneDefaultConfig(this.plotConfig, GENES_AS_AXIS_DEFAULTS);
     }
 
     async setupParamValueCopyEvent() {
@@ -482,10 +485,10 @@ class GenesAsDataHandler extends curatorCommon.PlotHandler {
 
     classElt2Prop = {
         "js-dash-de-test": "de_test_algo"
-        , "js-dash-fold-change-cutoff": "fold_change_cutoff"
-        , "js-dash-fdu-cutoff": "fdr_cutoff"
+        , "js-dash-fc-cutoff": "fold_change_cutoff"
+        , "js-dash-fdr-cutoff": "fdr_cutoff"
         , "js-dash-include-zero-fc": "include_zero_fc"
-        , "js-dash-annot-nonsig": "annot_nonsignificant"
+        , "js-dash-annot-nonsig": "annotate_nonsignificant"
         , "js-dash-pvalue-threshold": "pvalue_threshold"
         , "js-dash-use-adj-pvalues": "adj_pvals"
         , "js-dash-lower-logfc-threshold": "lower_logfc_threshold"
@@ -707,6 +710,8 @@ class GenesAsDataHandler extends curatorCommon.PlotHandler {
             this.plotConfig["obs_filters"] = null; // don't send empty filters
         }
 
+        // Leave out settings that only repeat the API's default (#1380)
+        this.plotConfig = curatorCommon.pruneDefaultConfig(this.plotConfig, GENES_AS_DATA_DEFAULTS);
     }
 
     async setupParamValueCopyEvent() {
@@ -1019,6 +1024,8 @@ class ScanpyHandler extends curatorCommon.PlotHandler {
             this.plotConfig["marker_size"] = null;
         }
 
+        // Leave out settings that only repeat the API's default (#1380)
+        this.plotConfig = curatorCommon.pruneDefaultConfig(this.plotConfig, MULTIGENE_SCANPY_DEFAULTS);
     }
 
     /**
@@ -1237,7 +1244,7 @@ const curatorSpecificPlotStyle = (plotType) => {
         return new GenesAsAxisHandler(plotType);
     } else if (genesAsDataPlots.includes(plotType)) {
         return new GenesAsDataHandler(plotType);
-    } else if (scanpyPlots.includes(plotType)) {
+    } else if (getPlotTypeFamily(plotType) === "mg_scanpy") {
         return new ScanpyHandler(plotType);
     } else {
         return null;

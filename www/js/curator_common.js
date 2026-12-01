@@ -3,6 +3,7 @@
 import { apiCallsMixin, createToast, getCurrentUser, logErrorInConsole, registerPageSpecificLoginUIUpdates, trigger } from "./common.v2.js";
 import { fetchDatasetGeneSymbols } from "./helpers/dataset-genes.js";
 import { availablePalettes, plotly2MatplotlibNames } from "./helpers/plot-display-config.js";
+import { getPlotTypeLabel, normalizePlotType } from "./helpers/plot-types.js";
 import { FacetWidget } from "./classes/facets.js";
 import { DatasetTree } from "./classes/tree.js";
 
@@ -774,7 +775,7 @@ const choosePlotType = async () => {
 
     // Display current selected plot type
     document.getElementById("current-plot-type-c").classList.remove("is-hidden");
-    document.getElementById("current-plot-type").textContent = plotType;
+    document.getElementById("current-plot-type").textContent = getPlotTypeLabel(plotType);
 
     // Create facet widget, which will refresh filters
 
@@ -1131,6 +1132,43 @@ const getPlotConfigValueFromClassName = (className) => {
         return elt.value || undefined;
     }
     return undefined;
+}
+
+/**
+ * Returns true if a config value is what the API would use anyway for a missing key.
+ * @param {*} value - The value collected from the curator.
+ * @param {*} apiDefault - The API's default (from helpers/curator-config-defaults.js).
+ * @returns {boolean}
+ */
+const isApiDefault = (value, apiDefault) => {
+    if (value === undefined) return true;
+    // null in a defaults map means "no value"; the API treats null like a missing key or an empty list/object
+    const isEmpty = value === null || value === ""
+        || (Array.isArray(value) && value.length === 0)
+        || (typeof value === "object" && value !== null && Object.keys(value).length === 0);
+    if (apiDefault === null || typeof apiDefault === "object") {
+        return isEmpty || (typeof apiDefault === "object" && apiDefault !== null && JSON.stringify(value) === JSON.stringify(apiDefault));
+    }
+    // Number inputs give strings, so compare numbers by value ("2" equals 2)
+    if (typeof apiDefault === "number") {
+        return !isEmpty && Number(value) === apiDefault;
+    }
+    return value === apiDefault;
+}
+
+/**
+ * Removes settings that only repeat the API's default, so a saved display keeps just the choices that matter (#1380).
+ * Only keys listed in apiDefaults are dropped (plus undefined values, which are never saved anyway).
+ * See helpers/curator-config-defaults.js for which keys are safe to list.
+ * @param {Object} config - The plot config collected from the curator.
+ * @param {Object} apiDefaults - {config key: API default} for the keys that may be dropped.
+ * @returns {Object} A new, pruned config.
+ */
+const pruneDefaultConfig = (config, apiDefaults) => {
+    return Object.fromEntries(Object.entries(config).filter(([key, value]) => {
+        if (value === undefined) return false;
+        return !(Object.hasOwn(apiDefaults, key) && isApiDefault(value, apiDefaults[key]));
+    }));
 }
 
 /**
@@ -1535,7 +1573,7 @@ const renderOwnerDisplayCard = async (display, defaultDisplayId) => {
     }
     const geneSymbol = display.plotly_config.gene_symbol;
 
-    const label = display.label || `Unnamed ${display.plot_type} display`;
+    const label = display.label || `Unnamed ${getPlotTypeLabel(display.plot_type)} display`;
 
     const template = document.getElementById("owner-display-card");
     const displayCard = template.content.cloneNode(true);
@@ -1654,12 +1692,14 @@ const setPlotEltValueFromConfig = (classSelector, confVal) => {
  * @param {boolean} isAllowed - Whether the plot type is allowed or not.
  */
 const setPlotTypeDisabledState = (plotType, isAllowed) => {
-    if (plotType === "tsne/umap_dynamic") {
-        document.getElementById("tsne-dyna-opt").disabled = !isAllowed;
-    } else {
-        // replace _ with - for id
-        const fixedPlotType = plotType.replaceAll("_", "-");
-        document.getElementById(`${fixedPlotType}-opt`).disabled = !isAllowed;
+    // Match menu options by plot type rather than by element ID, so an option whose value is an alias
+    // (the single-gene menu uses "tsne_dyna" for "tsne/umap_dynamic") is still found
+    const name = normalizePlotType(plotType);
+    if (!name) return;
+    for (const option of document.getElementById("plot-type-select").options) {
+        if (normalizePlotType(option.value) === name) {
+            option.disabled = !isAllowed;
+        }
     }
 }
 
@@ -2056,6 +2096,7 @@ const curatorCommon = {
     getSelect2Value,
     getSortOrderChanged,
     includeHtml,
+    pruneDefaultConfig,
     loadColorscaleSelect,
     PlotHandler,
     registerCuratorSpecifcCreatePlot,
