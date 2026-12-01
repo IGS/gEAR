@@ -155,6 +155,15 @@ def test_root_term_is_a_curation_flag(tmp_path, cursor):
     assert "device_root_term" in json.loads(row["curation_flags"])
 
 
+def test_device_not_listed_is_a_curation_flag(tmp_path, cursor):
+    """Regression for #390: a device named by the user, because no term fits, reaches the curators
+    with the name they gave, in place of the bare root-term flag."""
+    row = save(tmp_path, cursor, device="COB:0001300", device_description="NovaSeq 6000 and NextSeq 500")
+    flags = json.loads(row["curation_flags"])
+    assert "NovaSeq 6000 and NextSeq 500" in flags["device_not_listed"]
+    assert "device_root_term" not in flags
+
+
 def test_ontology_terms_and_keywords_are_saved(tmp_path, cursor):
     cursor.fetchall.return_value = []
     save(tmp_path, cursor, keywords="Atoh1 knockout, hair cells",

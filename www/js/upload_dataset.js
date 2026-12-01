@@ -24,6 +24,16 @@ let maxKeywords = null;
 let maxKeywordLength = null;
 let annotationReleaseMaxLength = null;
 let geoIdMaxLength = null;
+let deviceRoot = null;   // term saved as the device when the user names one that has no term
+
+// Device suggestions shown in the device search box, by lowercased name -> term ID
+let deviceIdsByLabel = new Map();
+
+// Template fields entered through a different visible control than their own (hidden) input
+const VISIBLE_CONTROLS = {
+    device: 'metadata-device-search',
+    device_description: 'metadata-device-search',
+};
 
 /* --- Functions and Classes --- */
 
@@ -35,6 +45,17 @@ let geoIdMaxLength = null;
  */
 const metadataElement = (fieldName) => {
     return document.getElementsByName(`metadata-${fieldName.replaceAll('_', '-')}`)[0];
+}
+
+/**
+ * Returns the control the user sees for a metadata template field, to mark it when it has an error.
+ *
+ * @param {string} fieldName - The template field name.
+ * @returns {HTMLElement} The visible form element.
+ */
+const visibleMetadataElement = (fieldName) => {
+    const controlId = VISIBLE_CONTROLS[fieldName];
+    return controlId ? document.getElementById(controlId) : metadataElement(fieldName);
 }
 
 /**
@@ -85,6 +106,7 @@ const loadMetadataFields = async () => {
     maxKeywordLength = data.max_keyword_length;
     annotationReleaseMaxLength = data.annotation_release_max_length;
     geoIdMaxLength = data.geo_id_max_length;
+    deviceRoot = data.device_root;
 
     // Stop typing past the database column widths (GitHub #1323). Values filled in from a
     // spreadsheet can still be longer, and validateMetadataForm reports those.
@@ -112,7 +134,7 @@ const toggleMicroarrayFields = () => {
 const loadPiNameOptions = async () => {
     let piNames = [];
     try {
-        const {data} = await axios.post('./cgi/get_pi_names.cgi', convertToFormData({
+        const {data} = await axios.post('./cgi/get_pi_name_suggestions.cgi', convertToFormData({
             session_id: getCurrentUser()?.session_id
         }));
         piNames = data.pi_names || [];
@@ -129,6 +151,97 @@ const loadPiNameOptions = async () => {
         option.label = institute ? `${name} (${institute})` : name;
         return option;
     }));
+}
+
+/**
+ * Fills the suggestions for the free-text experimental method fields (library construction, RNA
+ * extraction, microarray hybridization) with values other gEAR datasets use, most used first, so the
+ * same kit or protocol is chosen instead of typed again with a different spelling. The fields still
+ * take any text.
+ */
+const loadMethodOptions = async () => {
+    let methods = {};
+    try {
+        const {data} = await axios.post('./cgi/get_method_suggestions.cgi', convertToFormData({
+            session_id: getCurrentUser()?.session_id
+        }));
+        methods = data.methods || {};
+    } catch (error) {
+        // Suggestions are a convenience; the fields work without them
+        console.error('Could not load experimental method suggestions', error);
+        return;
+    }
+
+    for (const [fieldName, values] of Object.entries(methods)) {
+        const datalist = document.getElementById(`metadata-${fieldName.replaceAll('_', '-')}-options`);
+        if (!datalist) continue;
+        datalist.replaceChildren(...values.map((value) => {
+            const option = document.createElement('option');
+            option.value = value;
+            return option;
+        }));
+    }
+}
+
+/**
+ * Fills the device suggestions once: devices other gEAR datasets use, then every other OBI device.
+ * The browser filters them as the user types. Each suggestion reads "name (term ID)".
+ */
+const loadDeviceOptions = async () => {
+    let devices = [];
+    try {
+        const {data} = await axios.post('./cgi/get_device_suggestions.cgi', convertToFormData({
+            session_id: getCurrentUser()?.session_id
+        }));
+        devices = data.devices || [];
+    } catch (error) {
+        // Suggestions are a convenience; a typed name is still passed to the curators
+        console.error('Could not load device suggestions', error);
+        return;
+    }
+
+    for (const {id, label} of devices) {
+        deviceIdsByLabel.set(label.toLowerCase(), id);
+    }
+    const datalist = document.getElementById('metadata-device-options');
+    datalist.replaceChildren(...devices.map(({id, label}) => {
+        const option = document.createElement('option');
+        option.value = `${label} (${id})`;
+        return option;
+    }));
+}
+
+/**
+ * Sets the submitted device fields from the device search box:
+ *  - a chosen suggestion ("Illumina NovaSeq 6000 (OBI:0002630)"), a bare term ID, or the exact name
+ *    of a suggestion gives that term
+ *  - any other text (a device with no term, or several devices) gives the root term, with the text
+ *    in device_description for the curators
+ */
+const resolveDevice = () => {
+    const text = document.getElementById('metadata-device-search').value.trim();
+    let device = '';
+    let description = '';
+
+    if (text) {
+        const termId = text.match(/\b(?:OBI|COB)[:_]\d{7}(?=\)?$)/i)?.[0].toUpperCase().replace('_', ':');
+        device = termId || deviceIdsByLabel.get(text.toLowerCase()) || deviceRoot;
+        if (!termId && device === deviceRoot) {
+            description = text;
+        }
+    }
+    setMetadataValue('device', device);
+    setMetadataValue('device_description', description);
+}
+
+/**
+ * Shows the submitted device fields in the device search box, e.g. after filling in the form from
+ * a spreadsheet.
+ */
+const showDeviceInSearchBox = () => {
+    const description = getMetadataValue('device_description');
+    const device = getMetadataValue('device');
+    document.getElementById('metadata-device-search').value = description || (device === deviceRoot ? '' : device);
 }
 
 /**
@@ -347,6 +460,7 @@ const populateMetadataFormFromFile = async () => {
             if (value === undefined || value === null || value === '') continue;
             setMetadataValue(field.name, value);
         }
+        showDeviceInSearchBox();
 
         const datasetTypeSelect = metadataElement('dataset_type');
         // Fire the change listener so spatial gets auto-checked/enabled same as a manual selection
@@ -828,6 +942,7 @@ const showMetadataFormErrors = (erroredFields) => {
  * @returns {Promise<void>} Resolves when the operation is complete.
  */
 const storeMetadata = async () => {
+    resolveDevice();
     const payload = {
         dataset_uid: datasetUid,
         share_uid: shareUid,
@@ -854,7 +969,7 @@ const storeMetadata = async () => {
     } else if (data.errors && Object.keys(data.errors).length) {
         const erroredFields = {};
         for (const [fieldName, message] of Object.entries(data.errors)) {
-            metadataElement(fieldName)?.classList.add('is-danger');
+            visibleMetadataElement(fieldName)?.classList.add('is-danger');
             erroredFields[`metadata-${fieldName.replaceAll('_', '-')}`] = message;
         }
         showMetadataFormErrors(erroredFields);
@@ -1527,16 +1642,19 @@ const updateAllTrackStatusesInProcessStep = (trackContainer, trackStatuses) => {
  */
 const validateMetadataForm = () => {
     const erroredFields = {};
+    resolveDevice();
 
     for (const field of metadataFields) {
-        const element = metadataElement(field.name);
+        // Errors are reported under the field's own name, but marked on the control the user sees
+        const element = visibleMetadataElement(field.name);
+        const name = metadataElement(field.name).name;
         const value = getMetadataValue(field.name).trim();
         element.classList.remove('is-danger');
 
         if (!value) {
             if (isMetadataFieldRequired(field)) {
                 element.classList.add('is-danger');
-                erroredFields[element.name] = 'Requires a value';
+                erroredFields[name] = 'Requires a value';
             }
             continue;
         }
@@ -1544,7 +1662,7 @@ const validateMetadataForm = () => {
         // Column length limits in the database (create_schema.sql). Prefix/format checks are done by the server.
         if (field.max_length && value.length > field.max_length) {
             element.classList.add('is-danger');
-            erroredFields[element.name] = `Exceeds ${field.max_length} character limit`;
+            erroredFields[name] = `Exceeds ${field.max_length} character limit`;
         }
     }
 
@@ -1694,6 +1812,8 @@ await initPage();
 await loadMetadataFields();
 toggleMicroarrayFields();
 loadPiNameOptions();   // not awaited; the form doesn't need the suggestions to load
+loadMethodOptions();
+loadDeviceOptions();
 
 /* --- Event listeners --- */
 
@@ -1922,6 +2042,8 @@ document.getElementById('metadata-geo-lookup').addEventListener('click', (event)
     button.classList.add('is-loading');
     const getData = getGeoData();
 });
+
+document.getElementById('metadata-device-search').addEventListener('change', resolveDevice);
 
 document.getElementById('metadata-pi-name-use-contact').addEventListener('click', (e) => {
     e.preventDefault();

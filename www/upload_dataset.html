@@ -479,20 +479,27 @@
                         <div class="columns">
                           <div class="column is-6">
                             <div class="field">
-                              <label class="label" for="metadata-device">
-                                Device (OBI term)
+                              <label class="label" for="metadata-device-search">
+                                Device
                                 <span class="icon has-tooltip-right has-tooltip-arrow has-tooltip-multiline"
-                                      data-tooltip="OBI &#x27;device&#x27; term for the instrument used, e.g. Illumina NovaSeq 6000 OBI:0002630, Illumina HiSeq 2500 OBI:0002002, PacBio Sequel II OBI:0002633. If you can&#x27;t find your term, use COB:0001300 and the curator team will follow up.">
+                                      data-tooltip="The instrument that generated the data, e.g. Illumina NovaSeq 6000. gEAR saves it as its term in the Ontology for Biomedical Investigations (OBI).">
                                     <i class="mdi mdi-information"></i>
-                                </span>
-                                <span class="is-pulled-right">
-                                  <a href="https://www.ebi.ac.uk/ols4/ontologies/obi" target="_blank">OBI lookup</a>
-                                  <i class="mdi mdi-open-in-new"></i>
                                 </span>
                               </label>
                               <div class="control">
-                                <input class="input" type="text" id="metadata-device" name="metadata-device" placeholder="Ex: OBI:0002630">
+                                <input class="input" type="text" id="metadata-device-search" placeholder="Ex: Illumina NovaSeq 6000"
+                                       list="metadata-device-options" autocomplete="off" maxlength="255"
+                                       aria-describedby="metadata-device-help" data-testid="metadata-device-search">
+                                <datalist id="metadata-device-options"></datalist>
                               </div>
+                              <p class="help" id="metadata-device-help">
+                                Start typing the instrument's name and choose it from the list.<br>
+                                If it isn't listed, or you used more than one, type the name(s) and the curator team will follow up.
+                              </p>
+                              <!-- What gets submitted, filled in from the search box (see resolveDevice in upload_dataset.js):
+                                   the chosen device's term ID, or the root term plus the names the user typed -->
+                              <input type="hidden" id="metadata-device" name="metadata-device">
+                              <input type="hidden" id="metadata-device-description" name="metadata-device-description">
                             </div>
                           </div>
                         </div>
@@ -502,12 +509,14 @@
                               <label class="label" for="metadata-library-cons-method">
                                 Library construction method
                                 <span class="icon has-tooltip-right has-tooltip-arrow has-tooltip-multiline"
-                                      data-tooltip="Kit/protocol used for cDNA library construction or, if no kit was used, a protocols.io link or DOI for the method.">
+                                      data-tooltip="Kit/protocol used for cDNA library construction or, if no kit was used, a protocols.io link or DOI for the method. Choose one other datasets used, or type your own.">
                                     <i class="mdi mdi-information"></i>
                                 </span>
                               </label>
                               <div class="control">
-                                <textarea class="textarea" rows="2" id="metadata-library-cons-method" name="metadata-library-cons-method" placeholder="Ex: Nextera XT tagmentation and 96-barcode indexing (Illumina)"></textarea>
+                                <input class="input" type="text" id="metadata-library-cons-method" name="metadata-library-cons-method" maxlength="1000"
+                                       placeholder="Ex: Nextera XT tagmentation and 96-barcode indexing (Illumina)" list="metadata-library-cons-method-options">
+                                <datalist id="metadata-library-cons-method-options"></datalist>
                               </div>
                             </div>
                           </div>
@@ -516,12 +525,14 @@
                               <label class="label" for="metadata-rna-extraction-method">
                                 RNA extraction method
                                 <span class="icon has-tooltip-right has-tooltip-arrow has-tooltip-multiline"
-                                      data-tooltip="Kit/protocol used for RNA extraction or, if no kit was used, a protocols.io link or DOI for the method.">
+                                      data-tooltip="Kit/protocol used for RNA extraction or, if no kit was used, a protocols.io link or DOI for the method. Choose one other datasets used, or type your own.">
                                     <i class="mdi mdi-information"></i>
                                 </span>
                               </label>
                               <div class="control">
-                                <textarea class="textarea" rows="2" id="metadata-rna-extraction-method" name="metadata-rna-extraction-method" placeholder="Ex: High Pure RNA Isolation kit (Roche Diagnostics)"></textarea>
+                                <input class="input" type="text" id="metadata-rna-extraction-method" name="metadata-rna-extraction-method" maxlength="1000"
+                                       placeholder="Ex: High Pure RNA Isolation kit (Roche Diagnostics)" list="metadata-rna-extraction-method-options">
+                                <datalist id="metadata-rna-extraction-method-options"></datalist>
                               </div>
                             </div>
                           </div>
@@ -532,12 +543,14 @@
                               <label class="label" for="metadata-microarray-hybridization-protocol">
                                 Microarray hybridization protocol
                                 <span class="icon has-tooltip-right has-tooltip-arrow has-tooltip-multiline"
-                                      data-tooltip="Kit/protocol used for microarray hybridization or, if no kit was used, a protocols.io link or DOI for the method.">
+                                      data-tooltip="Kit/protocol used for microarray hybridization or, if no kit was used, a protocols.io link or DOI for the method. Choose one other datasets used, or type your own.">
                                     <i class="mdi mdi-information"></i>
                                 </span>
                               </label>
                               <div class="control">
-                                <textarea class="textarea" rows="2" id="metadata-microarray-hybridization-protocol" name="metadata-microarray-hybridization-protocol" placeholder="Ex: Affymetrix GeneChip Array"></textarea>
+                                <input class="input" type="text" id="metadata-microarray-hybridization-protocol" name="metadata-microarray-hybridization-protocol" maxlength="1000"
+                                       placeholder="Ex: Affymetrix GeneChip Array" list="metadata-microarray-hybridization-protocol-options">
+                                <datalist id="metadata-microarray-hybridization-protocol-options"></datalist>
                               </div>
                             </div>
                           </div>

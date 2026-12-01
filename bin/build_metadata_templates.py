@@ -125,6 +125,8 @@ def write_fields_json(path: str) -> None:
         # Widths of the dataset columns that hold only part of a field's value
         "annotation_release_max_length": mf.ANNOTATION_RELEASE_MAX_LENGTH,
         "geo_id_max_length": mf.GEO_ID_MAX_LENGTH,
+        # Saved as the device when the user names a device that has no term (in device_description)
+        "device_root": mf.DEVICE_ROOT,
     }
     with open(path, "w") as fh:
         json.dump(data, fh, indent=2)

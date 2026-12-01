@@ -168,7 +168,7 @@ Permissions need to be writeable for the apache user (www-data).
 
 ```bash
 cd /var/www
-chmod 777 datasets datasets/spatial analyses/* carts/ projections/ uploads/files/ img/dataset_previews/ cache/spatial_panel/
+chmod 777 datasets datasets/spatial analyses/* carts/ projections/ uploads/files/ img/dataset_previews/ cache/spatial_panel/ cache/ontology/
 ```
 
 ### E-mail support

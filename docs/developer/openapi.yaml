@@ -3415,6 +3415,51 @@ paths:
                   default_display_id:
                     type: integer
                     nullable: true
+  /cgi/get_device_suggestions.cgi:
+    post:
+      operationId: cgiGetDeviceSuggestions
+      tags:
+      - Datasets
+      summary: Suggest devices (instruments) for the uploader's metadata form
+      description: Every device suggestion, loaded once by the form and filtered in the browser. Devices already
+        given for public datasets and the user's own come first, most used first, followed by every other device in
+        the OBI device branch, by name. The OBI devices come from EBI OLS4 and are cached in
+        www/cache/ontology/obi_devices.json, refreshed when more than 30 days old; if OLS can't be reached, an older
+        cache is used, or only gEAR's devices are returned. The device root term and obsolete terms are left out.
+        Without a valid session_id only public datasets are used. See lib/gear/device_search.py.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                session_id:
+                  type: string
+      responses:
+        '200':
+          description: Device suggestions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: integer
+                  devices:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          description: Term ID, like OBI:0002630.
+                        label:
+                          type: string
+                        source:
+                          type: string
+                          enum:
+                          - gear
+                          - obi
   /cgi/get_embedded_tsne_display.cgi:
     post:
       operationId: cgiGetEmbeddedTsneDisplay
@@ -3728,6 +3773,48 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+  /cgi/get_method_suggestions.cgi:
+    post:
+      operationId: cgiGetMethodSuggestions
+      tags:
+      - Datasets
+      summary: List experimental methods already given for datasets (uploader suggestions)
+      description: For each free-text experimental method field, the distinct values from public datasets and
+        the user's own, ignoring case, most used first. Values over 200 characters are left out, and at most 100
+        are returned per field. Without a valid session_id only public datasets are used.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                session_id:
+                  type: string
+      responses:
+        '200':
+          description: Method suggestions by field.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: integer
+                  methods:
+                    type: object
+                    properties:
+                      library_cons_method:
+                        type: array
+                        items:
+                          type: string
+                      rna_extraction_method:
+                        type: array
+                        items:
+                          type: string
+                      microarray_hybridization_protocol:
+                        type: array
+                        items:
+                          type: string
   /cgi/get_organism_list.cgi:
     post:
       operationId: cgiGetOrganismList
@@ -3861,6 +3948,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Cgi1PatternWeightedGenesError'
+  /cgi/get_pi_name_suggestions.cgi:
+    post:
+      operationId: cgiGetPiNameSuggestions
+      tags:
+      - Datasets
+      summary: List PI names already given for datasets (uploader suggestions)
+      description: Distinct pi_name values from public datasets and the user's own, ignoring case, each with the contact institute most often given with it. Without a valid session_id only public datasets are used.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                session_id:
+                  type: string
+      responses:
+        '200':
+          description: PI names.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: integer
+                  pi_names:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        institute:
+                          type: string
   /cgi/get_session_info.v2.cgi:
     post:
       operationId: cgiGetSessionInfoV2
@@ -4069,40 +4190,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Cgi1TagList'
-  /cgi/get_pi_names.cgi:
-    post:
-      operationId: cgiGetPiNames
-      tags:
-      - Datasets
-      summary: List PI names already given for datasets (uploader suggestions)
-      description: Distinct pi_name values from public datasets and the user's own, ignoring case, each with the contact institute most often given with it. Without a valid session_id only public datasets are used.
-      requestBody:
-        content:
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-              properties:
-                session_id:
-                  type: string
-      responses:
-        '200':
-          description: PI names.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: integer
-                  pi_names:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        name:
-                          type: string
-                        institute:
-                          type: string
   /cgi/get_unweighted_gene_cart_preview.cgi:
     post:
       operationId: cgiGetUnweightedGeneCartPreview
@@ -6699,7 +6786,7 @@ paths:
         and validated. Invalid fields, or a taxon that is not a gEAR organism, give `success: 0` and `errors`, and
         nothing is written. Otherwise creates `uploads/files/<session_id>/<share_uid>/`, writes the fields to
         metadata.json under their template names, and returns `warnings` for things the gEAR team follows up on
-        (reference annotation not loaded, device or assay root term), and reminders for the user only, such as
+        (reference annotation not loaded, device or assay root term, a device named without a term), and reminders for the user only, such as
         `experimental_methods` when the optional device or method fields are blank. Errors use HTTP 200 and `success: 0`.'
       requestBody:
         required: true
@@ -6759,6 +6846,10 @@ paths:
                 device:
                   type: string
                   description: OBI term ID, like OBI:0002630, or the device root term COB:0001300. Optional.
+                device_description:
+                  type: string
+                  description: Optional. Names of a device with no term, or of several devices, given with device
+                    COB:0001300. Passed to the curators as the device_not_listed curation flag.
                 assay:
                   type: string
                   description: OBI or EFO term ID, like EFO:0009922. Optional; when blank, gEAR fills it in

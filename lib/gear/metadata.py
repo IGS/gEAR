@@ -25,6 +25,7 @@ ONTOLOGY_TERM_FIELDS = ("cell_type", "tissue_type")
 CURATION_FLAG_FIELDS = {
     "annotation_not_loaded": "reference_annot_id",
     "device_root_term": "device",
+    "device_not_listed": "device",
     "assay_root_term": "assay",
 }
 
@@ -484,6 +485,8 @@ def find_curation_flags(values: dict, organism_id: int | None = None) -> dict:
     Returns a dict of flag -> message for the user. Flags are:
         annotation_not_loaded   reference annotation isn't (confirmed to be) loaded in gEAR
         device_root_term        the 'device' root term was given instead of a specific device
+        device_not_listed       the user named a device (or several) that has no term; replaces
+                                device_root_term, with the name they gave
         assay_root_term         the OBI 'assay' root term was given instead of a specific assay
     """
     flags = {}
@@ -502,6 +505,12 @@ def find_curation_flags(values: dict, organism_id: int | None = None) -> dict:
     for field in ('device', 'assay'):
         if field in warnings:
             flags[f'{field}_root_term'] = warnings[field]
+
+    device_description = mf.normalize_value('device_description', values.get('device_description'))
+    if device_description:
+        flags.pop('device_root_term', None)
+        flags['device_not_listed'] = (f'The device was given as "{device_description}". The curator team will '
+                                      "follow up to find a term for it.")
 
     return flags
 

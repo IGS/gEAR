@@ -178,6 +178,19 @@
       "filled_by_geo": false
     },
     {
+      "name": "device_description",
+      "instructions": "Optional. If no OBI term fits your device, or more than one device was used, name the device(s) here and give COB:0001300 as the device. The curator team will follow up to find the terms.",
+      "example": "Illumina NovaSeq 6000 and NextSeq 500",
+      "required": false,
+      "required_if": {},
+      "max_length": 255,
+      "pattern": null,
+      "pattern_hint": "",
+      "choices": [],
+      "column": null,
+      "filled_by_geo": false
+    },
+    {
       "name": "library_cons_method",
       "instructions": "Optional. Name of the kit/protocol used for cDNA library construction or, if a kit is not used, a link to protocols.io or a DOI for the methods description.",
       "example": "Nextera XT tagmentation and 96-barcode indexing (Illumina)",
@@ -280,5 +293,6 @@
   "max_keywords": 6,
   "max_keyword_length": 55,
   "annotation_release_max_length": 50,
-  "geo_id_max_length": 50
+  "geo_id_max_length": 50,
+  "device_root": "COB:0001300"
 }

@@ -191,10 +191,10 @@ def test_threetab_decompressed_plain_tar(staging, example_3tab_tar_gz):
 
 def test_threetab_ontology_names_added(staging, example_3tab_tar_gz, monkeypatch):
     """Ontology term IDs in the observations get a name column, and are listed in metadata.json (#422)."""
-    from gear import ontology
-    monkeypatch.setattr(ontology, "_read_cache", lambda term_ids: {})
-    monkeypatch.setattr(ontology, "_write_cache", lambda labels: None)
-    monkeypatch.setattr(ontology, "_fetch_from_ols", lambda term_ids: {"UBERON:0002227": "spiral organ of cochlea"})
+    from gear import ontology, ontology_terms
+    monkeypatch.setattr(ontology_terms, "_read_cache", lambda term_ids: {})
+    monkeypatch.setattr(ontology_terms, "_write_cache", lambda labels: None)
+    monkeypatch.setattr(ontology_terms, "_fetch_from_ols", lambda term_ids: {"UBERON:0002227": "spiral organ of cochlea"})
     monkeypatch.setattr(ontology, "get_recommended_obs_columns", lambda: ["tissue_ontology", "age_value"])
 
     with tarfile.open(example_3tab_tar_gz) as tf:

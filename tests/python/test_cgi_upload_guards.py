@@ -137,6 +137,15 @@ class TestStoreExpressionMetadata:
         assert "experimental_methods" in body["warnings"]
         assert (path / SHARE_UID / "metadata.json").exists()
 
+    def test_device_not_listed_is_passed_to_curators(self, upload_session):
+        session_id, path = upload_session
+        form = {**V2_FORM, "device": "COB:0001300", "device_description": "NovaSeq 6000 and NextSeq 500"}
+        body = self.run(session_id, SHARE_UID, dataset_uid="DS-1", **form).json()
+        assert body["success"] == 1, body
+        assert "device_not_listed" in body["warnings"]
+        saved = json.loads((path / SHARE_UID / "metadata.json").read_text())
+        assert saved["device_description"] == "NovaSeq 6000 and NextSeq 500"
+
     @pytest.mark.parametrize("share_uid", BAD_IDS)
     def test_odd_share_uid_is_refused(self, upload_session, share_uid):
         session_id, path = upload_session

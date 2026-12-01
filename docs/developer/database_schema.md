@@ -37,7 +37,7 @@ The schema predates the current UI wording. Code and tables use the old names:
 | `dataset_link` | Custom external URLs shown with a dataset (`resource`, `label`, `url`); no foreign key declared. `geardb.DatasetLink`. |
 | `dataset_tag` | Dataset <-> `tag` link. The metadata template's `keywords` are stored as tags. |
 | `dataset_ontology_term` | A dataset's tissue (`field = 'tissue_type'`, Uberon) and cell type (`'cell_type'`, CL) term IDs, rolled up from its sample metadata at upload (`gear.ontology`) for searching. |
-| `ontology_term` | Cache of ontology term names (`term_id` like `CL:0000601`, `label`) looked up from EBI OLS by `gear.ontology.lookup_terms()`. |
+| `ontology_term` | Cache of ontology term names (`term_id` like `CL:0000601`, `label`) looked up from EBI OLS by `gear.ontology_terms.lookup_terms()`. |
 | `note` | User notes attached to a dataset (`title`, `ldesc`, `is_public`). |
 | `dataset_epiviz` | Legacy Epiviz track metadata. No longer written by application code (Gosling replaced Epiviz; see `add_gosling_display_curation()` in `lib/geardb.py`). |
 | `supplemental_images` | Gene-level image URLs by `gene_symbol`/`ensembl_id`. Not referenced by current code. |

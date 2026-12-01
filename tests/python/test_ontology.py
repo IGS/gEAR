@@ -4,7 +4,7 @@ import anndata
 import pandas as pd
 import pytest
 import requests
-from gear import ontology
+from gear import ontology, ontology_terms
 
 LABELS = {
     "UBERON:0002227": "spiral organ of cochlea",
@@ -23,9 +23,9 @@ def fake_lookup(monkeypatch):
         asked.extend(term_ids)
         return {t: LABELS[t] for t in term_ids if t in LABELS}
 
-    monkeypatch.setattr(ontology, "_read_cache", lambda term_ids: {})
-    monkeypatch.setattr(ontology, "_write_cache", lambda labels: None)
-    monkeypatch.setattr(ontology, "_fetch_from_ols", fetch)
+    monkeypatch.setattr(ontology_terms, "_read_cache", lambda term_ids: {})
+    monkeypatch.setattr(ontology_terms, "_write_cache", lambda labels: None)
+    monkeypatch.setattr(ontology_terms, "_fetch_from_ols", fetch)
     return asked
 
 
@@ -37,16 +37,16 @@ def fake_lookup(monkeypatch):
     ("UBERON:", None),
 ])
 def test_normalize_term_id(value, expected):
-    assert ontology.normalize_term_id(value) == expected
+    assert ontology_terms.normalize_term_id(value) == expected
 
 
 def test_lookup_terms_uses_cache_first(monkeypatch):
-    monkeypatch.setattr(ontology, "_read_cache", lambda term_ids: {"CL:0000601": "cached name"})
+    monkeypatch.setattr(ontology_terms, "_read_cache", lambda term_ids: {"CL:0000601": "cached name"})
     written = []
-    monkeypatch.setattr(ontology, "_write_cache", written.append)
-    monkeypatch.setattr(ontology, "_fetch_from_ols", lambda term_ids: {t: "from OLS" for t in term_ids if t != "CL:9999999"})
+    monkeypatch.setattr(ontology_terms, "_write_cache", written.append)
+    monkeypatch.setattr(ontology_terms, "_fetch_from_ols", lambda term_ids: {t: "from OLS" for t in term_ids if t != "CL:9999999"})
 
-    labels = ontology.lookup_terms(["CL:0000601", "cl_0011113", "CL:9999999", "not a term"])
+    labels = ontology_terms.lookup_terms(["CL:0000601", "cl_0011113", "CL:9999999", "not a term"])
     assert labels == {"CL:0000601": "cached name", "CL:0011113": "from OLS", "CL:9999999": None}
     assert written == [{"CL:0011113": "from OLS"}]
 
@@ -70,8 +70,8 @@ def test_fetch_from_ols(monkeypatch):
         return FakeResponse(404)
 
     monkeypatch.setattr(requests.Session, "get", get)
-    assert ontology._fetch_from_ols(["CL:0000601", "CL:9999999"]) == {"CL:0000601": "cochlear outer hair cell"}
-    assert requested[0] == (f"{ontology.OLS_API_URL}/ontologies/cl/terms", "CL:0000601")
+    assert ontology_terms._fetch_from_ols(["CL:0000601", "CL:9999999"]) == {"CL:0000601": "cochlear outer hair cell"}
+    assert requested[0] == (f"{ontology_terms.OLS_API_URL}/ontologies/cl/terms", "CL:0000601")
 
 
 def test_fetch_from_ols_stops_when_unreachable(monkeypatch):
@@ -82,7 +82,7 @@ def test_fetch_from_ols_stops_when_unreachable(monkeypatch):
         raise requests.ConnectionError("no network")
 
     monkeypatch.setattr(requests.Session, "get", get)
-    assert ontology._fetch_from_ols(["CL:0000601", "CL:0011113"]) == {}
+    assert ontology_terms._fetch_from_ols(["CL:0000601", "CL:0011113"]) == {}
     assert calls == ["CL:0000601"]
 
 

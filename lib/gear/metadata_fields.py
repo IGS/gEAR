@@ -220,6 +220,12 @@ FIELDS = (
         pattern=rf"OBI:\d{{7}}|{DEVICE_ROOT}", pattern_hint=f"OBI: followed by the 7-digit term number, or {DEVICE_ROOT}",
     ),
     MetadataField(
+        name="device_description",
+        instructions=f"Optional. If no OBI term fits your device, or more than one device was used, name the device(s) here and give {DEVICE_ROOT} as the device. The curator team will follow up to find the terms.",
+        example="Illumina NovaSeq 6000 and NextSeq 500",
+        max_length=255,
+    ),
+    MetadataField(
         name="library_cons_method",
         instructions="Optional. Name of the kit/protocol used for cDNA library construction or, if a kit is not used, a link to protocols.io or a DOI for the methods description.",
         example="Nextera XT tagmentation and 96-barcode indexing (Illumina)",

@@ -286,6 +286,18 @@ def test_device_root_term_is_current():
     assert set(warnings) == {"device"}
 
 
+def test_device_description_is_an_optional_free_text_field():
+    """For a device with no OBI term, or several devices, the user names them here (#390)."""
+    field = mf.FIELDS_BY_NAME["device_description"]
+    assert not field.required
+    assert field.max_length == 255
+    assert field.column is None   # passed to the curators as a curation flag, not its own column
+    errors, warnings = MetadataValidator.validate_values(
+        {**VALID, "device": mf.DEVICE_ROOT, "device_description": "NovaSeq 6000 and NextSeq 500"})
+    assert errors == {}
+    assert "experimental_methods" not in warnings
+
+
 def test_obsolete_device_root_term_is_read_as_the_current_one():
     """Spreadsheets filled in from the earlier instructions give OBI:0000968."""
     assert mf.normalize_value("device", "OBI:0000968") == mf.DEVICE_ROOT
