@@ -151,6 +151,56 @@ def _raise_if_missing_inputs(extract_dir: str, platform: str, required: dict[str
     if missing:
         raise Exception("Required {} files not found in tarball: {}.".format(platform, ", ".join(missing)))
 
+def _csv_columns(csv_path: str, upload_name: str, encoding: str | None = None) -> list[str]:
+    """
+    Return the column names in a CSV file's header row. Pass the same encoding the file is read
+    with later, so the names match what that later read sees.
+
+    upload_name is the file's name in the tarball, for the error raised when the file is empty.
+    """
+    try:
+        return [str(column) for column in pd.read_csv(csv_path, nrows=0, encoding=encoding).columns]
+    except pd.errors.EmptyDataError:
+        raise Exception(f"{upload_name} in the tarball is empty.")
+
+# "utf-8-sig" drops the invisible byte-order mark that Excel's "CSV UTF-8" format puts before
+#  the first column name, which would otherwise read as "\ufeffBarcode"
+CLUSTERS_CSV_ENCODING = "utf-8-sig"
+
+def _raise_if_bad_clusters_csv(clustering_csv_path: str) -> None:
+    """
+    Raise a clear error unless clusters.csv has columns named exactly "Barcode" and "Cluster",
+    which is how the handlers read it later. Names the columns found, so a typo such as
+    "Clusters" is easy to spot.
+    """
+    columns = _csv_columns(clustering_csv_path, "clusters.csv", encoding=CLUSTERS_CSV_ENCODING)
+    if "Barcode" not in columns or "Cluster" not in columns:
+        raise Exception(
+            "clusters.csv must have columns named exactly 'Barcode' and 'Cluster' (found: {}).".format(", ".join(columns))
+        )
+
+def _raise_if_headerless_visium_positions(extract_dir: str) -> None:
+    """
+    Raise a clear error if spatial/tissue_positions.csv lacks the pixel coordinate header columns.
+
+    spatialdata-io reads tissue_positions.csv (Space Ranger 2) with a header row, but
+    tissue_positions_list.csv (Space Ranger 1) without one. A Space Ranger 1 file uploaded under
+    the Space Ranger 2 name otherwise fails deep inside spatialdata-io with a pandas KeyError.
+    The list file takes priority when both are present, so the check only applies without it.
+    """
+    spatial_dir = os.path.join(extract_dir, "spatial")
+    positions_path = os.path.join(spatial_dir, VisiumKeys.SPOTS_FILE_2)
+    if os.path.exists(os.path.join(spatial_dir, VisiumKeys.SPOTS_FILE_1)) or not os.path.exists(positions_path):
+        return
+    upload_name = f"spatial/{VisiumKeys.SPOTS_FILE_2}"
+    columns = _csv_columns(positions_path, upload_name)
+    if VisiumKeys.SPOTS_X not in columns or VisiumKeys.SPOTS_Y not in columns:
+        raise Exception(
+            f"{upload_name} has no '{VisiumKeys.SPOTS_Y}' and '{VisiumKeys.SPOTS_X}' header columns. "
+            f"Space Ranger 1 writes this file without a header row, named {VisiumKeys.SPOTS_FILE_1}. "
+            f"If your file has no header row, rename it to spatial/{VisiumKeys.SPOTS_FILE_1}."
+        )
+
 def _select_pyramid_level(img, max_dim: int = 4000):
     """
     Picks the smallest available pyramid level whose largest dimension is
@@ -1585,12 +1635,9 @@ class VisiumHandler(SpatialHandler):
             f"spatial/{VisiumKeys.SPOTS_FILE_1} or spatial/{VisiumKeys.SPOTS_FILE_2}": [f"spatial/{VisiumKeys.SPOTS_FILE_1}", f"spatial/{VisiumKeys.SPOTS_FILE_2}"],
         })
 
-        # If clustering file does not have "Barcode" and "Cluster" columns, raise an exception
         clustering_csv_path = "{}/clusters.csv".format(extract_dir)
-        with open(clustering_csv_path, 'r') as f:
-            first_line = f.readline()
-            if "Barcode" not in first_line or "Cluster" not in first_line:
-                raise Exception("clusters.csv file does not have 'Barcode' and 'Cluster' columns in clusters.csv file in tarball.")
+        _raise_if_bad_clusters_csv(clustering_csv_path)
+        _raise_if_headerless_visium_positions(extract_dir)
 
         try:
             sdata = sdio.visium(path=extract_dir, dataset_id=STANDARD_DATASET_ID)
@@ -1598,7 +1645,7 @@ class VisiumHandler(SpatialHandler):
             raise
 
         # add clustering information to the sdata.table.obs dataframe
-        clustering = pd.read_csv(clustering_csv_path)
+        clustering = pd.read_csv(clustering_csv_path, encoding=CLUSTERS_CSV_ENCODING)
         # make barcode as index
         clustering = clustering.set_index('Barcode')
         sdata.tables[self.NORMALIZED_TABLE_NAME].obs['clusters'] = clustering['Cluster'].astype('category')
@@ -1724,12 +1771,7 @@ class VisiumHDHandler(SpatialHandler):
         _raise_if_missing_inputs(extract_dir, "Visium HD", required)
 
         clustering_csv_path = "{}/clusters.csv".format(extract_dir)
-
-        # If clustering file does not have "Barcode" and "Cluster" columns, raise an exception
-        with open(clustering_csv_path, 'r') as f:
-            first_line = f.readline()
-            if "Barcode" not in first_line or "Cluster" not in first_line:
-                raise Exception("clusters.csv file does not have 'Barcode' and 'Cluster' columns in clusters.csv file in tarball.")
+        _raise_if_bad_clusters_csv(clustering_csv_path)
 
         # https://github.com/scverse/spatialdata-io/issues/212
 
@@ -1754,7 +1796,7 @@ class VisiumHDHandler(SpatialHandler):
             raise
 
         # add clustering information to the sdata.table.obs dataframe
-        clustering = pd.read_csv(clustering_csv_path)
+        clustering = pd.read_csv(clustering_csv_path, encoding=CLUSTERS_CSV_ENCODING)
         # make barcode as index
         clustering = clustering.set_index('Barcode')
         sdata.tables[self.table_name].obs['clusters'] = clustering['Cluster'].astype('category')
@@ -1899,12 +1941,7 @@ class XeniumHandler(SpatialHandler):
         })
 
         clustering_csv_path = "{}/clusters.csv".format(extract_dir)
-
-        # If clustering file does not have "Barcode" and "Cluster" columns, raise an exception
-        with open(clustering_csv_path, 'r') as f:
-            first_line = f.readline()
-            if "Barcode" not in first_line or "Cluster" not in first_line:
-                raise Exception("clusters.csv file does not have 'Barcode' and 'Cluster' columns in clusters.csv file in tarball.")
+        _raise_if_bad_clusters_csv(clustering_csv_path)
 
         try:
             sdata = sdio.xenium(extract_dir
@@ -1931,7 +1968,7 @@ class XeniumHandler(SpatialHandler):
         #)
 
         # add clustering information to the sdata.table.obs dataframe
-        clustering = pd.read_csv(clustering_csv_path)
+        clustering = pd.read_csv(clustering_csv_path, encoding=CLUSTERS_CSV_ENCODING)
         # make barcode as index
         clustering = clustering.set_index('Barcode')
         sdata.tables[self.NORMALIZED_TABLE_NAME].obs['clusters'] = clustering['Cluster'].astype('category')

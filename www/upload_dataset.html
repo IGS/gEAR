@@ -1319,11 +1319,11 @@ Currently Gosling only supports single-organism tracks">
 
       <ul>
           <li>(Required) 'filtered_feature_bc_matrix.h5': Counts and metadata file.</li>
-          <li>(Required) 'clusters.csv': Clustering information with both "Barcode" and "Cluster" columns.</li>
+          <li>(Required) 'clusters.csv': Clustering information with columns named exactly "Barcode" and "Cluster" (case-sensitive).</li>
           <li>(Required) 'spatial/tissue_hires_image.png': High resolution image.</li>
           <li>(Required) 'spatial/tissue_lowres_image.png': Low resolution image.</li>
           <li>(Required) 'spatial/scalefactors_json.json': Scalefactors file.</li>
-          <li>(Required) 'spatial/tissue_positions_list.csv' (SpaceRanger 1) or 'spatial/tissue_positions.csv' (SpaceRanger 2): Spots positions file.</li>
+          <li>(Required) 'spatial/tissue_positions_list.csv' (SpaceRanger 1, no header row) or 'spatial/tissue_positions.csv' (SpaceRanger 2, with a header row): Spots positions file. Keep the name that matches your file; a file without a header row must be named 'tissue_positions_list.csv'.</li>
       </ul>
       <br />
       Recommended tar command to create tarball:
@@ -1341,7 +1341,7 @@ Currently Gosling only supports single-organism tracks">
 
       <ul>
           <li>(Required) 'binned_outputs/square_008um/filtered_feature_bc_matrix.h5': Counts and metadata file.</li>
-          <li>(Required) 'clusters.csv': Clustering information with both "Barcode" and "Cluster" columns.</li>
+          <li>(Required) 'clusters.csv': Clustering information with columns named exactly "Barcode" and "Cluster" (case-sensitive).</li>
           <li>(Required) 'binned_outputs/feature_slice.h5': Feature slice file.</li>
           <li>(Required) 'binned_outputs/square_008um/spatial/scalefactors_json.json': Scalefactors file.</li>
           <li>(Required) 'binned_outputs/square_008um/spatial/tissue_positions.parquet': Spots positions file.</li>
@@ -1372,7 +1372,7 @@ Currently Gosling only supports single-organism tracks">
           <li>'cell_boundaries.parquet': Polygons of cell boundaries.</li>
           <li>'transcripts.parquet': File containing transcripts.</li>
           <li>'cells.zarr.zip': Zarr file containing cell and nucleus label data (NOT USING FOR NOW)</li>
-          <li>(Required) 'clusters.csv': Clustering information with both "Barcode" and "Cluster" columns.</li>
+          <li>(Required) 'clusters.csv': Clustering information with columns named exactly "Barcode" and "Cluster" (case-sensitive).</li>
       </ul>
       <br />
       More information on Xenium outputs can be found here: https://www.10xgenomics.com/support/software/xenium-ranger/latest/analysis/outputs/XR-output-overview

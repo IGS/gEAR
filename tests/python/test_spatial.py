@@ -431,6 +431,100 @@ def test_shared_folder_may_contain_a_folder_with_the_same_name(tmp_path, extract
     assert (files / "data" / "notes.txt").read_bytes() == b"kept"
 
 
+# ---------------------------------------------------------------------------
+# Column checks on clusters.csv and Visium's tissue_positions.csv
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("header, wrong_column", [
+    ("Barcode,Clusters", "Clusters"),
+    ("Barcodes,Cluster", "Barcodes"),
+    ("barcode,cluster", "barcode"),
+])
+@pytest.mark.parametrize("spatial_type", ["visium", "visium_hd", "xenium"])
+def test_clusters_csv_needs_exact_column_names(spatial_type, header, wrong_column, tmp_path, extract_dir):
+    """clusters.csv must have columns named exactly "Barcode" and "Cluster". A user's
+    "Clusters" column passed the old check and failed later with a bare KeyError: 'Cluster'."""
+    members = dict(PLATFORM_MEMBERS[spatial_type], **{"clusters.csv": f"{header}\nAAAC-1,1\n".encode()})
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    handler = SPATIALTYPE2CLASS[spatial_type]()
+    with pytest.raises(Exception, match="^clusters.csv") as excinfo:
+        handler.process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    # The message names the columns that were found, so the typo is easy to spot
+    assert wrong_column in str(excinfo.value)
+
+
+@pytest.mark.parametrize("contents", [
+    b'"Barcode","Cluster"\nAAAC-1,1\n',
+    # Excel's "CSV UTF-8" format starts the file with an invisible byte-order mark
+    b'\xef\xbb\xbfBarcode,Cluster\nAAAC-1,1\n',
+], ids=["quoted", "excel_bom"])
+@pytest.mark.parametrize("spatial_type", ["visium", "visium_hd", "xenium"])
+def test_clusters_csv_with_exact_columns_passes_check(spatial_type, contents, tmp_path, extract_dir):
+    members = dict(PLATFORM_MEMBERS[spatial_type], **{"clusters.csv": contents})
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    handler = SPATIALTYPE2CLASS[spatial_type]()
+    with pytest.raises(Exception) as excinfo:
+        handler.process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    # Fails later, on the fake data files
+    assert not str(excinfo.value).startswith("clusters.csv"), excinfo.value
+
+
+def test_empty_clusters_csv_gets_a_clear_error(tmp_path, extract_dir):
+    members = dict(PLATFORM_MEMBERS["visium"], **{"clusters.csv": b""})
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    with pytest.raises(Exception, match="^clusters.csv in the tarball is empty"):
+        SPATIALTYPE2CLASS["visium"]().process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+
+
+def test_clusters_csv_with_excel_bom_is_read_with_clean_column_names(tmp_path):
+    """The later read of clusters.csv sees "Barcode", not "\\ufeffBarcode", so set_index("Barcode") works."""
+    import gear.spatialhandler as spatialhandler
+    import pandas as pd
+
+    path = tmp_path / "clusters.csv"
+    path.write_bytes(b"\xef\xbb\xbfBarcode,Cluster\nAAAC-1,1\n")
+    clustering = pd.read_csv(path, encoding=spatialhandler.CLUSTERS_CSV_ENCODING)
+    assert list(clustering.columns) == ["Barcode", "Cluster"]
+
+
+def test_headerless_visium_positions_file_gets_a_clear_error(tmp_path, extract_dir):
+    """A Space Ranger 1 positions file (no header row) uploaded under the Space Ranger 2 name
+    tissue_positions.csv failed inside spatialdata-io with
+    "None of [Index(['pxl_col_in_fullres', 'pxl_row_in_fullres'], ...)] are in the [columns]"."""
+    members = dict(PLATFORM_MEMBERS["visium"], **{"spatial/tissue_positions.csv": b"AAAC-1,1,0,0,100,200\n"})
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    with pytest.raises(Exception, match="^spatial/tissue_positions.csv") as excinfo:
+        SPATIALTYPE2CLASS["visium"]().process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    assert "tissue_positions_list.csv" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("positions_name, contents", [
+    # Space Ranger 2: header row with the pixel columns
+    ("tissue_positions.csv",
+     b"barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\nAAAC-1,1,0,0,100,200\n"),
+    # Space Ranger 1: no header, and that is expected under this name
+    ("tissue_positions_list.csv", b"AAAC-1,1,0,0,100,200\n"),
+])
+def test_valid_visium_positions_files_pass_check(positions_name, contents, tmp_path, extract_dir):
+    members = {name: data for name, data in PLATFORM_MEMBERS["visium"].items() if "tissue_positions" not in name}
+    members[f"spatial/{positions_name}"] = contents
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    with pytest.raises(Exception) as excinfo:
+        SPATIALTYPE2CLASS["visium"]().process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    # Fails later, on the fake counts file
+    assert not str(excinfo.value).startswith("spatial/tissue_positions"), excinfo.value
+
+
 
 @pytest.mark.parametrize("extension, gzipped", [("tar.gz", True), ("tar", False)])
 def test_truncated_archive_is_reported_as_incomplete(spatial_staging, extension, gzipped):
