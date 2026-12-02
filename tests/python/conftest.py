@@ -32,6 +32,17 @@ CARTS_DIR = WWW_DIR / "carts"
 USER_TEMPLATES = WWW_DIR / "user_templates"
 
 
+@pytest.fixture(autouse=True)
+def no_obi_device_cache(tmp_path_factory, monkeypatch):
+    """
+    Point the OBI device cache (gear.device_search) at an empty directory, so in-process tests never
+    read the cache file a developer's own site has written under www/cache/ontology. Tests that need
+    a cache write their own.
+    """
+    from gear import device_search
+    monkeypatch.setattr(device_search, "OBI_DEVICE_CACHE", tmp_path_factory.mktemp("obi_cache") / "obi_devices.json")
+
+
 @pytest.fixture
 def example_mex_tar() -> Path:
     """The MEX example offered on the upload page (a plain, uncompressed tar)."""

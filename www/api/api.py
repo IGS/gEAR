@@ -52,7 +52,11 @@ from resources.available_display_types import (  # noqa: E402
     MGAvailableDisplayTypes,
 )
 from resources.dataset_display import DatasetDisplay  # noqa: E402
-from resources.dataset_processing import DatasetProcessingStatus, DatasetUploadReset # noqa: E402
+from resources.dataset_processing import (  # noqa: E402
+    DatasetProcessingStatus,
+    DatasetUploadMetadata,
+    DatasetUploadReset,
+)
 from resources.gene_symbols import GeneSymbols  # noqa: E402
 from resources.gosling_spec import GoslingSpec  # noqa: E402
 from resources.higlass import HiGlassGene
@@ -107,6 +111,7 @@ api.add_resource(GeneSymbols, '/h5ad/<dataset_id>/genes')
 api.add_resource(TrackHubCopy, '/import/trackhub/<share_uid>/copy')
 api.add_resource(DatasetProcessingStatus, '/import/dataset/<share_uid>/status')
 api.add_resource(DatasetUploadReset, '/import/dataset/<share_uid>/reset')
+api.add_resource(DatasetUploadMetadata, '/import/dataset/<share_uid>/metadata')
 
 # other routes
 api.add_resource(TopPCAGenes, '/analysis/plotTopGenesPCA')

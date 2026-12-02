@@ -57,10 +57,10 @@ jobs:
 
       - name: Run tests
         working-directory: tests/python
-        # No -m filter: tests for optional stacks (marked e.g. "spatial" in pytest.ini) skip
-        #  themselves because only requirements.txt is installed here, so new stacks need no
-        #  change to this job. The skips are listed in the test summary.
-        run: python -m pytest
+        # Tests for optional stacks (marked e.g. "spatial" in pytest.ini) skip themselves because
+        #  only requirements.txt is installed here, so new stacks need no change to this job. The
+        #  skips are listed in the test summary. Tests of one-off bin/ scripts are left out.
+        run: python -m pytest -m "not bin_script"
 
   spatial:
     name: Spatial handlers

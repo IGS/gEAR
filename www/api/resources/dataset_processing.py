@@ -1,10 +1,12 @@
 """
-dataset_processing.py - Report the processing status of a dataset upload, and clear a failed
-upload so a corrected file can be uploaded to the same submission.
+dataset_processing.py - Report the processing status of a dataset upload, clear a failed
+upload so a corrected file can be uploaded to the same submission, and return an upload's
+saved metadata so the metadata form can be filled in again.
 
 Serves, in www/api/api.py:
-  /import/dataset/<share_uid>/status   for expression, spatial, and track hub (Gosling) uploads
-  /import/dataset/<share_uid>/reset    after a failed upload or processing run (#1400)
+  /import/dataset/<share_uid>/status     for expression, spatial, and track hub (Gosling) uploads
+  /import/dataset/<share_uid>/reset      after a failed upload or processing run (#1400)
+  /import/dataset/<share_uid>/metadata   for "Back to metadata" in the uploader (#1400)
 """
 
 import json
@@ -18,6 +20,7 @@ from pathlib import Path
 import geardb
 from flask import request
 from flask_restful import Resource
+from gear import metadata_fields as mf
 from gear.utils.job_coordination import release_lock_file, try_acquire_lock_file
 
 user_upload_file_base = Path(__file__).resolve().parents[3] / 'www' / 'uploads' / 'files'
@@ -174,33 +177,48 @@ def _clear_previous_upload(staging_area: Path) -> None:
     metadata_file.write_text(json.dumps(metadata, indent=4))
 
 
+def _owned_upload(share_uid: str) -> tuple:
+    """
+    Finds the current user's upload in progress.
+
+    Returns:
+        (staging_area, metadata, None) for the user's own upload, or (None, None, problem) where
+        problem is the (body, status code) error response to return.
+    """
+    session_id = request.cookies.get('gear_session_id', "")
+
+    if not SAFE_PATH_COMPONENT.fullmatch(share_uid):
+        return None, None, _problem('Invalid share ID', 400)
+    if not SAFE_PATH_COMPONENT.fullmatch(session_id):
+        return None, None, _problem('Invalid session', 401)
+    user = geardb.get_user_from_session_id(session_id)
+    if not user:
+        return None, None, _problem('Invalid session', 401)
+
+    staging_area = user_upload_file_base / session_id / share_uid
+    metadata_file = staging_area / 'metadata.json'
+    if not metadata_file.is_file():
+        return None, None, _problem('Upload not found', 404)
+
+    try:
+        metadata = json.loads(metadata_file.read_text())
+    except (OSError, ValueError):
+        return None, None, _problem('The upload\'s metadata could not be read', 500)
+    if not isinstance(metadata, dict) or str(metadata.get('owner_id')) != str(user.id):
+        return None, None, _problem('This upload belongs to another user', 403)
+
+    return staging_area, metadata, None
+
+
 class DatasetUploadReset(Resource):
     """
     Clears a failed upload so the user can upload a corrected file (or another format) to the same
     submission, without entering the metadata again (#1400).
     """
     def post(self, share_uid):
-        session_id = request.cookies.get('gear_session_id', "")
-
-        if not SAFE_PATH_COMPONENT.fullmatch(share_uid):
-            return _problem('Invalid share ID', 400)
-        if not SAFE_PATH_COMPONENT.fullmatch(session_id):
-            return _problem('Invalid session', 401)
-        user = geardb.get_user_from_session_id(session_id)
-        if not user:
-            return _problem('Invalid session', 401)
-
-        staging_area = user_upload_file_base / session_id / share_uid
-        metadata_file = staging_area / 'metadata.json'
-        if not metadata_file.is_file():
-            return _problem('Upload not found', 404)
-
-        try:
-            metadata = json.loads(metadata_file.read_text())
-        except (OSError, ValueError):
-            return _problem('The upload\'s metadata could not be read', 500)
-        if str(metadata.get('owner_id')) != str(user.id):
-            return _problem('This upload belongs to another user', 403)
+        staging_area, _metadata, problem = _owned_upload(share_uid)
+        if problem:
+            return problem
 
         status_file = staging_area / 'status.json'
         if status_file.is_file():
@@ -225,3 +243,22 @@ class DatasetUploadReset(Resource):
             release_lock_file(lock, lock_path)
 
         return {'success': True, 'message': 'The previous upload was cleared. Upload a corrected file.'}, 200
+
+
+class DatasetUploadMetadata(Resource):
+    """
+    Returns the metadata saved for an upload in progress, so the uploader can fill in the metadata
+    form again ("Back to metadata", #1400). Only the metadata template's fields are returned, not
+    the owner or the uploader's own bookkeeping.
+    """
+    def get(self, share_uid):
+        _staging_area, metadata, problem = _owned_upload(share_uid)
+        if problem:
+            return problem
+
+        form_values = {f.name: metadata[f.name] for f in mf.FIELDS if f.name in metadata}
+        return {
+            'success': True,
+            'metadata': form_values,
+            'user_pii_affirmed': str(metadata.get('user_pii_affirmed', '')) == '1',
+        }, 200
