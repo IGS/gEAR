@@ -14,6 +14,7 @@ NEMO_LEGACY_SINGLE_CELL_DTYPES = [
     "scRNA-seq",
     "scRNAseq",
     "scRNA-seq (GRCm38/mm10)",
+    "scRNA-seq  (GRCm38/mm10)",  # two spaces; some datasets were saved this way
     "single cell rna-seq",
     "single-cell rna seq",
     "snRNA-seq",
