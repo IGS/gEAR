@@ -567,15 +567,21 @@ def generate_plot(
     if plot_type in ["strip", "box", "violin", "line"]:
         plotting_args.pop("color_continuous_scale", None)
 
-    # Bound the continuous colorscale if the user set a min and/or max.
-    # Plotly Express needs both ends, so fill a missing one from the data.
-    if (vmin is not None or vmax is not None) and "color_continuous_scale" in plotting_args \
+    # Give a continuous colorscale a fixed range: the user's min and/or max, with any missing end taken from the data.
+    # Even without user bounds the range must be fixed. With facets, each facet is its own trace on a shared
+    # coloraxis, and WebGL traces are colored one at a time against the range plotly.js has seen so far,
+    # so an earlier facet with a narrower range (e.g. all zeros) got the wrong colors (#1313).
+    if "color_continuous_scale" in plotting_args \
         and color_name and pd.api.types.is_numeric_dtype(df[color_name]):
         color_min = vmin if vmin is not None else float(df[color_name].min())
         color_max = vmax if vmax is not None else float(df[color_name].max())
-        if color_min >= color_max:
-            raise PlotError("Colorscale minimum value must be less than the maximum value ({}).".format(color_max))
-        plotting_args["range_color"] = [color_min, color_max]
+        if vmin is not None or vmax is not None:
+            if color_min >= color_max:
+                raise PlotError("Colorscale minimum value must be less than the maximum value ({}).".format(color_max))
+            plotting_args["range_color"] = [color_min, color_max]
+        elif color_min < color_max:
+            # If every value is the same there is no range to fix, so plotly's automatic range is left alone
+            plotting_args["range_color"] = [color_min, color_max]
 
     if plot_type in ["bar"]:
         plotting_args["error_y"] = "std" if "std" in df.columns else None
