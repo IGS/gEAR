@@ -218,6 +218,17 @@ class TestGetUploadsInProgress:
         (upload,) = run_cgi("get_uploads_in_progress.cgi", query={"session_id": session_id}).json()["uploads"]
         assert upload["status"] == "datafile uploaded" and upload["load_step"] == "process-dataset"
 
+    def test_failed_processing_is_listed_as_an_error(self, upload_session):
+        """#1400: resuming an upload whose processing failed lands on the error, where it can be retried."""
+        session_id, path = upload_session
+        share = path / "share5"
+        share.mkdir()
+        (share / "metadata.json").write_text(json.dumps({"dataset_uid": "DS-5", "dataset_type": "single-cell-rnaseq"}))
+        (share / "share5.rds").write_bytes(b"x")
+        (share / "status.json").write_text(json.dumps({"status": "error", "message": "Bad file"}))
+        (upload,) = run_cgi("get_uploads_in_progress.cgi", query={"session_id": session_id}).json()["uploads"]
+        assert upload["status"] == "error" and upload["load_step"] == "process-dataset"
+
     def test_no_upload_directory(self):
         body = run_cgi("get_uploads_in_progress.cgi", query={"session_id": "pytest-no-such-session"}).json()
         assert body == {"success": 1, "uploads": [], "message": ""}
