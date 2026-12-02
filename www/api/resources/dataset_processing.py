@@ -1,13 +1,16 @@
 """
-dataset_processing.py - Report the processing status of a dataset upload.
+dataset_processing.py - Report the processing status of a dataset upload, and clear a failed
+upload so a corrected file can be uploaded to the same submission.
 
-Serves /import/dataset/<share_uid>/status in www/api/api.py for expression,
-spatial, and track hub (Gosling) uploads.
+Serves, in www/api/api.py:
+  /import/dataset/<share_uid>/status   for expression, spatial, and track hub (Gosling) uploads
+  /import/dataset/<share_uid>/reset    after a failed upload or processing run (#1400)
 """
 
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +18,7 @@ from pathlib import Path
 import geardb
 from flask import request
 from flask_restful import Resource
+from gear.utils.job_coordination import release_lock_file, try_acquire_lock_file
 
 user_upload_file_base = Path(__file__).resolve().parents[3] / 'www' / 'uploads' / 'files'
 
@@ -131,3 +135,93 @@ class DatasetProcessingStatus(Resource):
                         return status_data, 400
 
         return status_data, 200
+
+
+# Statuses in which an upload can be cleared: processing failed, or a file was stored but its
+#  processing never started. Anything else is still being processed, or has been processed.
+RESETTABLE_STATUSES = {'error', 'uploaded'}
+
+# Kept by a reset; everything else in the staging folder belongs to the previous upload attempt
+KEPT_FILES = {'metadata.json'}
+JOB_LOCK_FILE = '.job.lock'
+
+# metadata.json keys written by processing, which a new processing run sets again. The last three
+#  are written by the #390 metadata changes.
+PROCESSING_METADATA_KEYS = (
+    'questionable_obs_columns', 'obs_dtype_reviewed',
+    'primary_variable_candidates', 'ontology_terms', 'sample_metadata_warnings',
+)
+
+
+def _problem(message: str, status_code: int) -> tuple:
+    return {'success': False, 'problem': message}, status_code
+
+
+def _clear_previous_upload(staging_area: Path) -> None:
+    """Remove the previous upload attempt from the staging folder, keeping the metadata."""
+    for entry in staging_area.iterdir():
+        if entry.name in KEPT_FILES or entry.name == JOB_LOCK_FILE:
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+    metadata_file = staging_area / 'metadata.json'
+    metadata = json.loads(metadata_file.read_text())
+    for key in PROCESSING_METADATA_KEYS:
+        metadata.pop(key, None)
+    metadata_file.write_text(json.dumps(metadata, indent=4))
+
+
+class DatasetUploadReset(Resource):
+    """
+    Clears a failed upload so the user can upload a corrected file (or another format) to the same
+    submission, without entering the metadata again (#1400).
+    """
+    def post(self, share_uid):
+        session_id = request.cookies.get('gear_session_id', "")
+
+        if not SAFE_PATH_COMPONENT.fullmatch(share_uid):
+            return _problem('Invalid share ID', 400)
+        if not SAFE_PATH_COMPONENT.fullmatch(session_id):
+            return _problem('Invalid session', 401)
+        user = geardb.get_user_from_session_id(session_id)
+        if not user:
+            return _problem('Invalid session', 401)
+
+        staging_area = user_upload_file_base / session_id / share_uid
+        metadata_file = staging_area / 'metadata.json'
+        if not metadata_file.is_file():
+            return _problem('Upload not found', 404)
+
+        try:
+            metadata = json.loads(metadata_file.read_text())
+        except (OSError, ValueError):
+            return _problem('The upload\'s metadata could not be read', 500)
+        if str(metadata.get('owner_id')) != str(user.id):
+            return _problem('This upload belongs to another user', 403)
+
+        status_file = staging_area / 'status.json'
+        if status_file.is_file():
+            try:
+                status = json.loads(status_file.read_text()).get('status', '')
+            except (OSError, ValueError, AttributeError):
+                status = ''
+            if status and status not in RESETTABLE_STATUSES:
+                return _problem(f'The upload can\'t be cleared while its status is "{status}"', 409)
+
+        # A worker holds this lock while it processes the upload, even if status.json lags behind
+        lock_path = staging_area / JOB_LOCK_FILE
+        lock = try_acquire_lock_file(lock_path)
+        if lock is None:
+            return _problem('The upload is still being processed', 409)
+        try:
+            _clear_previous_upload(staging_area)
+        except OSError as e:
+            print(f"Could not clear upload {share_uid}: {e}", file=sys.stderr)
+            return _problem('The previous upload could not be cleared', 500)
+        finally:
+            release_lock_file(lock, lock_path)
+
+        return {'success': True, 'message': 'The previous upload was cleared. Upload a corrected file.'}, 200

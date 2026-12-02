@@ -772,6 +772,64 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiUploadStatusError'
+  /api/import/dataset/{share_uid}/reset:
+    post:
+      operationId: resetDatasetUpload
+      tags:
+      - Import
+      summary: Clear a failed upload so a corrected file can be uploaded to the same submission (#1400).
+      description: Removes everything in the user's staging folder (www/uploads/files/<session_id>/<share_uid>/) except
+        metadata.json, which loses the keys processing writes (questionable_obs_columns, obs_dtype_reviewed,
+        primary_variable_candidates, ontology_terms, sample_metadata_warnings). Only for an upload whose status.json
+        is "error" or "uploaded" (or missing), whose metadata.json owner_id is the user, and that no worker is
+        processing (the job's .job.lock is free). Called by www/js/upload_dataset.js ("Upload a corrected file").
+      security:
+      - gearSessionCookie: []
+      parameters:
+      - name: share_uid
+        in: path
+        required: true
+        description: Upload share UID. Must contain only letters, digits, "_" and "-".
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The previous upload was cleared.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+        '400':
+          description: Invalid share ID.
+          content: &resetProblem
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  problem:
+                    type: string
+        '401':
+          description: Session cookie missing, malformed or unknown.
+          content: *resetProblem
+        '403':
+          description: The upload's metadata.json names another owner.
+          content: *resetProblem
+        '404':
+          description: No upload (metadata.json) with this share UID in the user's session.
+          content: *resetProblem
+        '409':
+          description: The upload is queued, processing or complete, or a worker holds its job lock.
+          content: *resetProblem
+        '500':
+          description: The metadata could not be read, or the files could not be removed.
+          content: *resetProblem
   /api/import/trackhub/{share_uid}/copy:
     post:
       operationId: copyTrackHub

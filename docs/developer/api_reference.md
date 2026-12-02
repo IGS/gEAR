@@ -92,6 +92,7 @@ All helpers normalize the `analysis` argument with `gear.analysis.normalize_anal
 | `/h5ad/<dataset_id>/genes` | GET | `GeneSymbols` | `resources/gene_symbols.py` |
 | `/import/trackhub/<share_uid>/copy` | POST | `TrackHubCopy` | `resources/track_hub.py` |
 | `/import/dataset/<share_uid>/status` | POST | `DatasetProcessingStatus` | `resources/dataset_processing.py` |
+| `/import/dataset/<share_uid>/reset` | POST | `DatasetUploadReset` | `resources/dataset_processing.py` |
 | `/analysis/plotTopGenesPCA` | POST | `TopPCAGenes` | `resources/top_pca_genes.py` |
 | `/displays/<display_id>` | GET | `DatasetDisplay` | `resources/dataset_display.py` |
 | `/search` | GET | `UnifiedSearch` | `resources/search.py` |
@@ -279,6 +280,10 @@ The handler writes `status.json` in the staging area, sets `dataset_format: "gos
 The single status-polling endpoint for expression, spatial and track hub uploads. The optional JSON body key is `dataset_format` (for example `expression`, `spatial` or `gosling`).
 
 The handler returns the staging `status.json` with HTTP 200 and sets `progress` to 100 when the status is complete. While the status is `processing` (and the format is not `gosling`), it checks that the recorded `job_id` exists, or else that the legacy `process_id` is still alive (`ps -p`). If both checks fail, it returns HTTP 400 with `status: "error"`. Other errors are returned as `{success: false, message, status: "error", progress: 0}` with HTTP 400 (`share_uid` with characters other than letters, digits, `_` and `-`), 401 (missing, malformed or unknown session) or 404 (no status file).
+
+### DatasetUploadReset: `POST /import/dataset/<share_uid>/reset`
+
+Clears a failed upload so the user can upload a corrected file, or the data in another format, to the same submission without entering the metadata again (#1400). It removes everything in the staging folder except `metadata.json`, and removes the keys processing writes from `metadata.json`. It only runs when `status.json` is `error` or `uploaded` (or missing), the user owns the upload (`owner_id` in `metadata.json`), and no worker holds the job's `.job.lock`. Responses: 200 `{success: true, message}`, or `{success: false, problem}` with 400 (invalid share ID), 401 (session), 403 (another user's upload), 404 (no upload), 409 (queued, processing, complete or locked) or 500.
 
 ## Other resources
 

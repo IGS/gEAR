@@ -1130,6 +1130,17 @@ Currently Gosling only supports single-organism tracks">
                       <ul id="track-status-list" class="ml-4"></ul>
                     </div>
                   </div>
+                  <!-- Shown when processing fails (#1400) -->
+                  <div id="dataset-processing-retry-c" class="notification is-warning is-light is-hidden" data-testid="processing-retry">
+                    <p>
+                      Your metadata is saved. You can upload a corrected file, or the same data in another format,
+                      without entering the metadata again.
+                    </p>
+                    <button class="button is-primary mt-3" id="dataset-processing-retry" data-testid="processing-retry-button">
+                      <span class="icon"><i class="mdi mdi-upload" aria-hidden="true"></i></span>
+                      <span>Upload a corrected file</span>
+                    </button>
+                  </div>
                   <div class="field">
                     <div class="control">
                       <button class="button is-primary" id="dataset-processing-submit" disabled>Continue</button>
