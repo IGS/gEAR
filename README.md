@@ -83,7 +83,7 @@ There are a few ways to get help with a gEAR Portal.
 
 We welcome contributions to the gEAR in any form (documentation, bug fixes, new features, etc.). See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report issues, set up a development environment and submit a pull request. Within the project, we follow this [branching model](https://nvie.com/posts/a-successful-git-branching-model/).
 
-Everyone taking part in the project is expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md). To report a security vulnerability, see [SECURITY.md](SECURITY.md).
+Everyone taking part in the project is expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Citing gEAR
 

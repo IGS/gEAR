@@ -26,7 +26,7 @@ Everyone who takes part in the project is expected to follow our [Code of Conduc
 
 You can also use the Contact form on any gEAR portal. It creates a GitHub issue for you. If your message involves private data, such as an unpublished dataset or your email address, tick the private box so it goes to a private tracker instead of the public one.
 
-**Security problems:** do not open a public issue. Follow the steps in [SECURITY.md](SECURITY.md).
+**Security problems:** do not post details of a security vulnerability in a public issue. Use the Contact form on any gEAR portal and tick the private box instead.
 
 ## Making a code change
 

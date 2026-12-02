@@ -12,7 +12,7 @@ DOCS = REPO_ROOT / "docs"
 # Historical material that is kept as-is
 SKIP_DIRS = {"posters", "ui-v2-design"}
 # Markdown files at the repository root (also listed in .github/workflows/python_tests.yml paths)
-ROOT_DOCS = ["README.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md"]
+ROOT_DOCS = ["README.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md"]
 
 
 def test_openapi_spec_is_valid():
