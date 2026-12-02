@@ -17,6 +17,7 @@ let trackContainer;
 
 let processingStatus = null;
 const processingStatusCheckInterval = 10; // seconds
+let processingStatusTimer = null;   // the interval polling the processing status, while on that step
 
 const requiredMetadataFields = ['metadata-title', 'metadata-summary', 'metadata-dataset-type',
     'metadata-contact-name', 'metadata-annotation-source', 'metadata-annotation-version',
@@ -63,6 +64,59 @@ const checkDatasetProcessingStatus = async () => {
     } else if (processingStatus === 'error') {
         document.getElementById('step-process-dataset-status-message').textContent = `Error during processing: ${message}`;
     }
+    // A failed upload can be replaced with a corrected file, keeping the metadata (#1400)
+    document.getElementById('dataset-processing-retry-c').classList.toggle('is-hidden', processingStatus !== 'error');
+}
+
+/**
+ * Clears a failed upload on the server (keeping its metadata) and returns to the "Upload dataset"
+ * step, so the user can upload a corrected file, or the data in another format (#1400).
+ *
+ * @async
+ * @function retryUpload
+ * @returns {Promise<void>} Resolves when the upload has been cleared, or the problem shown.
+ */
+const retryUpload = async () => {
+    const button = document.getElementById('dataset-processing-retry');
+    button.disabled = true;
+    button.classList.add('is-loading');
+    try {
+        await axios.post(`./api/import/dataset/${shareUid}/reset`);
+    } catch (error) {
+        const problem = error.response?.data?.problem ?? 'Unknown error occurred';
+        createToast(`Could not clear the failed upload: ${problem}`);
+        return;
+    } finally {
+        button.disabled = false;
+        button.classList.remove('is-loading');
+    }
+
+    resetUploadSteps();
+    stepTo('upload-dataset');
+}
+
+/**
+ * Returns the "Upload dataset" and "Dataset processing" steps to how they look before an upload.
+ * The chosen format stays selected, and can be changed.
+ */
+const resetUploadSteps = () => {
+    processingStatus = null;
+
+    document.getElementById('dataset-file-input').value = '';
+    document.getElementById('dataset-file-name').textContent = 'No file chosen';
+    document.getElementById('dataset-upload-submit').disabled = true;
+    document.getElementById('dataset-upload-progress').value = 0;
+    document.getElementById('dataset-upload-status-message').textContent = '';
+    document.getElementById('dataset-upload-status').classList.add('is-hidden');
+    if (datasetFormat) {
+        selectDatasetFormat(datasetFormat);
+    }
+
+    document.getElementById('step-process-dataset-status').textContent = 'Checking ...';
+    document.getElementById('step-process-dataset-status-message').textContent = '';
+    document.getElementById('dataset-processing-progress').value = 0;
+    document.getElementById('dataset-processing-submit').disabled = true;
+    document.getElementById('dataset-processing-retry-c').classList.add('is-hidden');
 }
 
 /**
@@ -550,7 +604,10 @@ const stepTo = (step) => {
         renderPostProcessingOptions();
     }
 
-    // Some steps require polling for status, so set that up if we're on one of those steps
+    // Some steps require polling for status, so set that up if we're on one of those steps.
+    //  Stop any earlier poller first, e.g. from a processing run that was retried (#1400).
+    clearInterval(processingStatusTimer);
+    processingStatusTimer = null;
     let pollingFn = null;
     if (step === 'process-dataset') {
         pollingFn = datasetFormat === 'gosling' ? checkTrackhubStatus : checkDatasetProcessingStatus;
@@ -567,7 +624,7 @@ const stepTo = (step) => {
         // Check the status immediately (to establish the initial UI state), then set an interval to keep doing it.
         pollingFn();
 
-        setInterval(() => {
+        processingStatusTimer = setInterval(() => {
             if (processingStatus !== 'complete' && processingStatus !== 'error') {
                 pollingFn();
             }
@@ -1385,6 +1442,11 @@ document.getElementById('new-submission-toggle').addEventListener('click', (even
 document.getElementById('dataset-processing-submit').addEventListener('click', (event) => {
     event.preventDefault();
     stepTo('post-process-dataset');
+});
+
+document.getElementById('dataset-processing-retry').addEventListener('click', (event) => {
+    event.preventDefault();
+    retryUpload();
 });
 
 document.getElementById('dataset-post-processing-submit').addEventListener('click', (event) => {

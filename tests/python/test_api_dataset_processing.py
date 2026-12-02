@@ -1,14 +1,17 @@
-"""POST /import/dataset/<share_uid>/status: auth, path safety and reading the upload's status.json."""
+"""
+POST /import/dataset/<share_uid>/status: auth, path safety and reading the upload's status.json.
+POST /import/dataset/<share_uid>/reset: clearing a failed upload so a corrected file can be uploaded (#1400).
+"""
 
 import json
 import subprocess
 import types
 
 import pytest
+import resources.dataset_processing as dataset_processing
 from flask import Flask
 from flask_restful import Api
-
-import resources.dataset_processing as dataset_processing
+from gear.utils.job_coordination import release_lock_file, try_acquire_lock_file
 
 SESSION = "SESS1"
 SHARE = "a1b2c3d4"     # guid('short') in www/js/common.v2.js: the first block of a UUID
@@ -33,7 +36,11 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "run", fake_run)
 
     app = Flask(__name__)
-    Api(app).add_resource(mod.DatasetProcessingStatus, "/import/dataset/<share_uid>/status")
+    api = Api(app)
+    api.add_resource(mod.DatasetProcessingStatus, "/import/dataset/<share_uid>/status")
+    # The reset endpoint (#1400); without it, its route answers 404
+    if hasattr(mod, "DatasetUploadReset"):
+        api.add_resource(mod.DatasetUploadReset, "/import/dataset/<share_uid>/reset")
     client = app.test_client()
     client.set_cookie("gear_session_id", SESSION)
     return types.SimpleNamespace(client=client, tmp=tmp_path, uploads=uploads, ps=ps, ps_calls=ps_calls,
@@ -177,3 +184,107 @@ def test_gosling_processing_skips_job_checks(env):
     assert body["status"] == "processing"
     assert body["completed_tracks"] == 1
     assert env.ps_calls == []
+
+
+# ---------------------------------------------------------------- /reset (#1400)
+
+
+def failed_upload(env, status="error", owner_id=1):
+    """A staging folder after a failed processing run: the metadata, the uploaded file, leftovers."""
+    staging = env.staging
+    staging.mkdir(parents=True, exist_ok=True)
+    (staging / "metadata.json").write_text(json.dumps({
+        "owner_id": owner_id, "dataset_uid": "DS-1", "title": "My dataset", "dataset_type": "single-cell-rnaseq",
+        "dataset_format": "rds", "perform_primary_analysis": True,
+        # written by the processors
+        "questionable_obs_columns": {"batch": "numeric"}, "obs_dtype_reviewed": False,
+        "primary_variable_candidates": ["cell_type"], "ontology_terms": {}, "sample_metadata_warnings": [],
+    }))
+    (staging / f"{SHARE}.rds").write_bytes(b"bad file")
+    (staging / f"tmp_{SHARE}.h5ad").write_bytes(b"half converted")
+    (staging / "extracted").mkdir()
+    (staging / "extracted" / "matrix.mtx").write_text("x")
+    (staging / ".attempt_count").write_text("2")
+    write_status(env, {"status": status, "message": "Bad file", "progress": 0, "job_id": "j1"})
+    return staging
+
+
+def reset(env, share=SHARE):
+    resp = env.client.post(f"/import/dataset/{share}/reset")
+    return resp.status_code, resp.get_json()
+
+
+def staged_files(staging):
+    return sorted(p.name for p in staging.iterdir() if p.name != ".job.lock")
+
+
+@pytest.mark.parametrize("status", ["error", "uploaded"])
+def test_failed_upload_is_cleared_for_a_new_file(env, status):
+    """The upload and everything processing left behind are removed; the metadata is kept."""
+    staging = failed_upload(env, status=status)
+    code, body = reset(env)
+
+    assert code == 200, body
+    assert body["success"] is True
+    assert staged_files(staging) == ["metadata.json"]
+    metadata = json.loads((staging / "metadata.json").read_text())
+    assert metadata["title"] == "My dataset" and metadata["dataset_uid"] == "DS-1" and metadata["owner_id"] == 1
+    # Keys a new processing run sets again
+    for key in ("questionable_obs_columns", "obs_dtype_reviewed", "primary_variable_candidates",
+                "ontology_terms", "sample_metadata_warnings"):
+        assert key not in metadata
+
+
+@pytest.mark.parametrize("status", ["queued", "processing", "complete"])
+def test_upload_being_or_already_processed_is_not_cleared(env, status):
+    staging = failed_upload(env, status=status)
+    before = staged_files(staging)
+    code, body = reset(env)
+    assert code == 409, body
+    assert body["success"] is False and body["problem"]
+    assert staged_files(staging) == before
+
+
+def test_upload_a_worker_is_processing_is_not_cleared(env):
+    """status.json can lag behind: a worker holding the job lock is still running."""
+    staging = failed_upload(env, status="error")
+    before = staged_files(staging)
+    lock = try_acquire_lock_file(staging / ".job.lock")
+    try:
+        code, body = reset(env)
+    finally:
+        release_lock_file(lock, staging / ".job.lock")
+    assert code == 409, body
+    assert staged_files(staging) == before
+
+
+def test_another_users_upload_is_not_cleared(env):
+    staging = failed_upload(env, owner_id=2)
+    before = staged_files(staging)
+    code, body = reset(env)
+    assert code == 403, body
+    assert staged_files(staging) == before
+
+
+def test_reset_needs_a_valid_session(env):
+    staging = failed_upload(env)
+    before = staged_files(staging)
+    env.client.set_cookie("gear_session_id", "NOT-A-SESSION")
+    code, body = reset(env)
+    assert code == 401, body
+    assert staged_files(staging) == before
+
+
+@pytest.mark.parametrize("share", ["..", "a.b", "x y"])
+def test_reset_refuses_odd_share_ids(env, share):
+    staging = failed_upload(env)
+    before = staged_files(staging)
+    code, body = reset(env, share=share)
+    assert code in (400, 404), body   # some never reach the resource (Flask routing)
+    assert staged_files(staging) == before
+
+
+def test_reset_of_a_missing_upload(env):
+    code, body = reset(env, share="nosuchshare")
+    assert code == 404
+    assert body["success"] is False

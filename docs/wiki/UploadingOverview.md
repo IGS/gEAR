@@ -47,7 +47,9 @@ Uploads are saved as you go. When you return to the uploader, any unfinished upl
 
 ### If processing fails
 
-If the "Dataset processing" step stops with an error, the message says what went wrong. The most common problem is an archive (`.tar`, `.tar.gz` or `.zip`) that can't be extracted:
+If the "Dataset processing" step stops with an error, the message says what went wrong. Once you've fixed the file, click "Upload a corrected file" below the message: you go back to the "Upload dataset" step with your metadata kept, and can upload the corrected file, or the same data in another format (for example H5AD instead of RDS). A failed upload is also listed as "error" under "Submissions in progress", and "View / resume" takes you back to that button.
+
+The most common problem is an archive (`.tar`, `.tar.gz` or `.zip`) that can't be extracted:
 
 - **"The uploaded archive appears to be incomplete"**: the file ends before all of its contents. This usually happens when the archive was still being written, or a copy or download was interrupted, before you uploaded it. The file on your computer may look the right size and still be cut short.
 - **"The uploaded archive could not be read"**: the file is damaged or isn't really an archive (for example, a file renamed to `.tar.gz`).
@@ -59,7 +61,7 @@ tar -tf my_dataset.tar.gz     # for .tar or .tar.gz; lists every file, with no e
 unzip -t my_dataset.zip       # for .zip; should finish with "No errors detected"
 ```
 
-If the check reports an error (for example "Unexpected EOF in archive" on Linux, or "Truncated input file" or "truncated gzip input" on macOS), re-create the archive from the original files, for example with `tar -czf my_dataset.tar.gz expression.tab genes.tab observations.tab`, and check it again. Then delete the failed submission under "Submissions in progress" and upload the new archive. If the archive checks out but processing still fails, [contact us](https://umgear.org/contact.html) with the share ID shown in the uploader.
+If the check reports an error (for example "Unexpected EOF in archive" on Linux, or "Truncated input file" or "truncated gzip input" on macOS), re-create the archive from the original files, for example with `tar -czf my_dataset.tar.gz expression.tab genes.tab observations.tab`, and check it again. Then click "Upload a corrected file" and upload the new archive. If the archive checks out but processing still fails, [contact us](https://umgear.org/contact.html) with the share ID shown in the uploader.
 
 For an RDS / Seurat upload, the most common problem is a message saying the object **has no normalized expression layer named "data"**. See [Preparing a Seurat object](#preparing-a-seurat-object) for how to check and fix the object before uploading it again.
 
