@@ -93,6 +93,7 @@ All helpers normalize the `analysis` argument with `gear.analysis.normalize_anal
 | `/import/trackhub/<share_uid>/copy` | POST | `TrackHubCopy` | `resources/track_hub.py` |
 | `/import/dataset/<share_uid>/status` | POST | `DatasetProcessingStatus` | `resources/dataset_processing.py` |
 | `/import/dataset/<share_uid>/reset` | POST | `DatasetUploadReset` | `resources/dataset_processing.py` |
+| `/import/dataset/<share_uid>/metadata` | GET | `DatasetUploadMetadata` | `resources/dataset_processing.py` |
 | `/analysis/plotTopGenesPCA` | POST | `TopPCAGenes` | `resources/top_pca_genes.py` |
 | `/displays/<display_id>` | GET | `DatasetDisplay` | `resources/dataset_display.py` |
 | `/search` | GET | `UnifiedSearch` | `resources/search.py` |
@@ -285,6 +286,10 @@ The handler returns the staging `status.json` with HTTP 200 and sets `progress` 
 
 Clears a failed upload so the user can upload a corrected file, or the data in another format, to the same submission without entering the metadata again (#1400). It removes everything in the staging folder except `metadata.json`, and removes the keys processing writes from `metadata.json`. It only runs when `status.json` is `error` or `uploaded` (or missing), the user owns the upload (`owner_id` in `metadata.json`), and no worker holds the job's `.job.lock`. Responses: 200 `{success: true, message}`, or `{success: false, problem}` with 400 (invalid share ID), 401 (session), 403 (another user's upload), 404 (no upload), 409 (queued, processing, complete or locked) or 500.
 
+### DatasetUploadMetadata: `GET /import/dataset/<share_uid>/metadata`
+
+Returns the metadata saved for an upload in progress, so the uploader can fill in the metadata form again ("Back to metadata", #1400). The response is `{success: true, metadata, user_pii_affirmed}`, where `metadata` holds only the metadata template's fields (`lib/gear/metadata_fields.py`) found in `metadata.json`, not the owner or the uploader's bookkeeping. Only the upload's owner gets it. Errors are `{success: false, problem}` with 400 (invalid share ID), 401 (session), 403 (another user's upload), 404 (no upload) or 500 (unreadable metadata).
+
 ## Other resources
 
 ### TopPCAGenes: `POST /analysis/plotTopGenesPCA`
@@ -447,7 +452,7 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 | `get_uploads_in_progress.cgi` | List the user's incomplete uploads | session_id |
 | `process_uploaded_expression_dataset.cgi` | Queue an uploaded expression dataset for processing via RabbitMQ | session_id, share_uid, dataset_uid, dataset_format, spatial_format, dataset_type |
 | `store_expression_dataset.cgi` | Save the uploaded expression data file for processing | session_id, share_uid, dataset_format, spatial_format, expected_size |
-| `store_expression_metadata.cgi` | Save uploader metadata form to metadata.json | session_id, share_uid, dataset_uid, title, summary, dataset_type, taxon_id, organism, contact_*, geo_id, pubmed_id, ... |
+| `store_expression_metadata.cgi` | Save uploader metadata form to metadata.json; refused once the upload is queued, processing or complete | session_id, share_uid, dataset_uid, title, summary, dataset_type, taxon_id, organism, contact_*, geo_id, pubmed_id, ... |
 | `upload_expression_metadata.cgi` | Parse an uploaded metadata file and return it as JSON | session_id, metadata-dataset-id, metadata-file-input |
 
 ### Projection

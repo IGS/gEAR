@@ -227,7 +227,7 @@ FIELDS = (
     MetadataField(
         name="device",
         instructions=f"Optional. Term ID from the Ontology for Biomedical Investigations (OBI) for the device used to generate the primary data, e.g. Illumina NovaSeq 6000 OBI:0002630, Illumina HiSeq 2500 OBI:0002002. For sequencing-based spatial data such as Visium, give the sequencer. Xenium and CosMx datasets left blank get the Experimental Factor Ontology (EFO) instrument term (10x Xenium EFO:0022615, CosMx SMI EFO:0920059). If you can't find the term you need, use the device root term {DEVICE_ROOT} and the curator team will follow up with you.",
-        example="OBI:0002048",
+        example="OBI:0002630",   # Illumina NovaSeq 6000
         column="device",
         pattern=rf"(OBI|EFO):\d{{7}}|{DEVICE_ROOT}", pattern_hint=f"OBI: or EFO: followed by the 7-digit term number, or {DEVICE_ROOT}",
     ),

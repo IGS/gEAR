@@ -113,6 +113,35 @@ class TestStoreExpressionMetadata:
         assert saved["metadata_version"] == "2"
         assert result.writes() == []
 
+    @pytest.mark.parametrize("status", ["queued", "processing", "complete"])
+    def test_metadata_is_not_replaced_once_processing_has_started(self, upload_session, status):
+        """"Back to metadata" (#1400) can't change the metadata a processing run is using or has used."""
+        session_id, path = upload_session
+        share = path / SHARE_UID
+        share.mkdir()
+        before = json.dumps({"owner_id": 1, "title": "Old title", "questionable_obs_columns": {"batch": "numeric"}})
+        (share / "metadata.json").write_text(before)
+        (share / "status.json").write_text(json.dumps({"status": status}))
+
+        body = self.run(session_id, SHARE_UID, dataset_uid="DS-1", **V2_FORM).json()
+
+        assert body["success"] == 0 and body["error"]
+        assert (share / "metadata.json").read_text() == before
+
+    @pytest.mark.parametrize("status", ["uploaded", "error"])
+    def test_metadata_can_be_changed_before_processing(self, upload_session, status):
+        """Going back to the metadata step from the upload step (#1400) saves the changed metadata."""
+        session_id, path = upload_session
+        share = path / SHARE_UID
+        share.mkdir()
+        (share / "metadata.json").write_text(json.dumps({"owner_id": 1, "title": "Old title"}))
+        (share / "status.json").write_text(json.dumps({"status": status}))
+
+        body = self.run(session_id, SHARE_UID, dataset_uid="DS-1", **{**V2_FORM, "title": "New title"}).json()
+
+        assert body["success"] == 1, body
+        assert json.loads((share / "metadata.json").read_text())["title"] == "New title"
+
     def test_invalid_metadata_is_not_saved(self, upload_session):
         session_id, path = upload_session
         form = {**V2_FORM, "device": "HiSeq", "contact_email": ""}

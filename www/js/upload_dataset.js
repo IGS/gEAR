@@ -356,6 +356,7 @@ const resetUploadSteps = () => {
     document.getElementById('dataset-file-input').value = '';
     document.getElementById('dataset-file-name').textContent = 'No file chosen';
     document.getElementById('dataset-upload-submit').disabled = true;
+    document.getElementById('dataset-upload-back').disabled = false;
     document.getElementById('dataset-upload-progress').value = 0;
     document.getElementById('dataset-upload-status-message').textContent = '';
     document.getElementById('dataset-upload-status').classList.add('is-hidden');
@@ -530,6 +531,50 @@ const showMetadataUploadStatus = (message, succeeded) => {
 }
 
 /**
+ * Fills the metadata form, then updates what depends on the values: the device search box, and
+ * the fields shown for the dataset type.
+ *
+ * @param {Object} values - Template field name -> value.
+ * @param {Object} [options]
+ * @param {boolean} [options.skipBlanks=false] - Leave a field as it is when its value is missing or blank.
+ *   Otherwise a missing value clears the field.
+ */
+const fillMetadataForm = (values, {skipBlanks = false} = {}) => {
+    for (const field of metadataFields) {
+        const value = values[field.name];
+        const isBlank = value === undefined || value === null || value === '';
+        if (isBlank && skipBlanks) continue;
+        setMetadataValue(field.name, isBlank ? '' : value);
+    }
+    showDeviceInSearchBox();
+
+    // Fire the change listener so spatial gets auto-checked/enabled same as a manual selection
+    metadataElement('dataset_type').dispatchEvent(new Event('change'));
+}
+
+/**
+ * Goes back to the metadata step from the upload step ("Back to metadata", #1400), with the form
+ * filled in from the metadata saved for this upload. The saved copy is used even when the form is
+ * still filled in, because after "View / resume" in the submissions list the form starts empty.
+ * Submitting the form again saves the changes and returns to the upload step.
+ */
+const backToMetadata = async () => {
+    const button = document.getElementById('dataset-upload-back');
+    button.classList.add('is-loading');
+    try {
+        const {data} = await axios.get(`./api/import/dataset/${shareUid}/metadata`);
+        fillMetadataForm(data.metadata);
+        document.getElementById('metadata-no-pii').checked = data.user_pii_affirmed;
+        stepTo('enter-metadata');
+    } catch (error) {
+        const problem = error.response?.data?.problem || error.message;
+        createToast(`Could not load the saved metadata: ${problem}`, 'is-warning');
+    } finally {
+        button.classList.remove('is-loading');
+    }
+}
+
+/**
  * Asynchronously populates the metadata form fields with values parsed from an uploaded metadata file.
  * Utilizes the `apiCallsMixin.parseMetadataFile` method to extract metadata from the uploaded file,
  * and fills the corresponding form fields if parsing is successful. Handles both success and error states,
@@ -546,17 +591,11 @@ const populateMetadataFormFromFile = async () => {
 
     // Fill out the form with the data
     if (data.success) {
-        for (const field of metadataFields) {
-            const value = data.metadata[field.name]?.value;
-            // Leave fields the spreadsheet doesn't have (or has blank) as they are
-            if (value === undefined || value === null || value === '') continue;
-            setMetadataValue(field.name, value);
-        }
-        showDeviceInSearchBox();
-
-        const datasetTypeSelect = metadataElement('dataset_type');
-        // Fire the change listener so spatial gets auto-checked/enabled same as a manual selection
-        datasetTypeSelect.dispatchEvent(new Event('change'));
+        const values = Object.fromEntries(
+            Object.entries(data.metadata).map(([name, cell]) => [name, cell?.value])
+        );
+        // Leave fields the spreadsheet doesn't have (or has blank) as they are
+        fillMetadataForm(values, {skipBlanks: true});
 
         showMetadataUploadStatus("Form populated with uploaded metadata", true);
         button.disabled = false;
@@ -1215,15 +1254,19 @@ const uploadDataset = () => {
         }
         showDatasetUploadStatus(response.message, 'error');
         document.getElementById('dataset-upload-submit').disabled = false;
+        document.getElementById('dataset-upload-back').disabled = false;
     };
 
     xhr.onerror = () => {
         document.getElementById('dataset-upload-submit').classList.remove('is-loading');
         document.getElementById('dataset-upload-submit').disabled = false;
+        document.getElementById('dataset-upload-back').disabled = false;
         showDatasetUploadStatus('The upload was interrupted. Please check your connection and try again.', 'error');
     };
 
     document.getElementById('dataset-upload-progress').value = 0;
+    // The metadata can't be changed while its file is on the way
+    document.getElementById('dataset-upload-back').disabled = true;
     showDatasetUploadStatus(`Uploading ${datasetFile.name} ...`, 'uploading');
     xhr.send(formData);
 }
@@ -1938,6 +1981,11 @@ document.getElementById('ambiguous-cols-review-c').addEventListener('change', re
 document.getElementById('dataset-processing-retry').addEventListener('click', (event) => {
     event.preventDefault();
     retryUpload();
+});
+
+document.getElementById('dataset-upload-back').addEventListener('click', (event) => {
+    event.preventDefault();
+    backToMetadata();
 });
 
 document.getElementById('dataset-post-processing-submit').addEventListener('click', (event) => {

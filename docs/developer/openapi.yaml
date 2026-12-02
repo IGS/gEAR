@@ -830,6 +830,57 @@ paths:
         '500':
           description: The metadata could not be read, or the files could not be removed.
           content: *resetProblem
+  /api/import/dataset/{share_uid}/metadata:
+    get:
+      operationId: getDatasetUploadMetadata
+      tags:
+      - Import
+      summary: Return the metadata saved for an upload in progress, to fill in the metadata form again (#1400).
+      description: Reads metadata.json in the user's staging folder (www/uploads/files/<session_id>/<share_uid>/) and
+        returns the metadata template's fields (lib/gear/metadata_fields.py) as saved by store_expression_metadata.cgi,
+        plus whether the PII statement was affirmed. The owner and the uploader's bookkeeping (dataset_uid,
+        dataset_format, perform_primary_analysis, keys written by processing, ...) are left out. Only for the upload's
+        owner (owner_id in metadata.json). Called by www/js/upload_dataset.js ("Back to metadata").
+      security:
+      - gearSessionCookie: []
+      parameters:
+      - name: share_uid
+        in: path
+        required: true
+        description: Upload share UID. Must contain only letters, digits, "_" and "-".
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The saved metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  metadata:
+                    type: object
+                    description: Template field name -> saved value. Fields missing from metadata.json are left out.
+                    additionalProperties: true
+                  user_pii_affirmed:
+                    type: boolean
+        '400':
+          description: Invalid share ID.
+          content: *resetProblem
+        '401':
+          description: Session cookie missing, malformed or unknown.
+          content: *resetProblem
+        '403':
+          description: The upload's metadata.json names another owner.
+          content: *resetProblem
+        '404':
+          description: No upload (metadata.json) with this share UID in the user's session.
+          content: *resetProblem
+        '500':
+          description: The metadata could not be read.
+          content: *resetProblem
   /api/import/trackhub/{share_uid}/copy:
     post:
       operationId: copyTrackHub

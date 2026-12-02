@@ -32,6 +32,9 @@ EXAMPLE_OVERRIDES = {
     "contact_name": "Jane Doe",
     "contact_email": "demo@email.com",
     "contact_institute": "Institute for Genome Sciences",
+    # The example device has an OBI term, so it needs no description (the template's example column
+    #  still shows how to name devices that don't)
+    "device_description": None,
 }
 
 

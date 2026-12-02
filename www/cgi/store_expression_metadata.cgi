@@ -19,6 +19,22 @@ from gear.metadata import CURATION_FLAG_FIELDS, find_curation_flags
 from gear.metadatavalidator import MetadataValidator
 from werkzeug.utils import secure_filename
 
+# Upload statuses (status.json) after which the saved metadata belongs to the processing run
+LOCKED_STATUSES = {'queued', 'processing', 'complete'}
+
+
+def read_processing_status(upload_dir):
+    """The upload's status from status.json, or '' if there is none (nothing uploaded yet)."""
+    status_file = os.path.join(upload_dir, 'status.json')
+    if not os.path.isfile(status_file):
+        return ''
+    try:
+        with open(status_file) as f:
+            return json.load(f).get('status', '')
+    except (OSError, ValueError, AttributeError):
+        return ''
+
+
 def main():
     print('Content-Type: application/json\n\n')
     form = cgi.FieldStorage()
@@ -55,6 +71,15 @@ def main():
         os.makedirs(user_upload_file_base)
 
     result = {'success': 0, 'error': None, 'errors': {}, 'warnings': {}}
+
+    # The metadata can be changed again ("Back to metadata", #1400), but not once processing has
+    #  started: the processing run reads it and adds its own keys to it.
+    processing_status = read_processing_status(user_upload_file_base)
+    if processing_status in LOCKED_STATUSES:
+        result['error'] = (f'The metadata can\'t be changed while the upload is "{processing_status}". '
+                           'Delete the submission and start over to change it.')
+        print(json.dumps(result))
+        return
 
     # Fields of the metadata template (see lib/gear/metadata_fields.py), stored in their canonical form
     values = {f.name: mf.normalize_value(f.name, form.getfirst(f.name)) for f in mf.FIELDS}

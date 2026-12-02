@@ -45,6 +45,10 @@ Epigenome uploads have an extra "Build track hub" step; see [Epigenetic data (Go
 
 Uploads are saved as you go. When you return to the uploader, any unfinished uploads are listed under "Submissions in progress" with their share ID, status, dataset type and title. Click "View / resume" to continue where you left off, or "Delete" to discard the upload. To begin a different upload, click "Start" under "Or start a new submission".
 
+### Changing the metadata before you upload
+
+On the "Upload dataset" step, "Back to metadata" takes you back to the metadata form with what you entered filled in, including after you resume a submission from "Submissions in progress". Submit the form again to save your changes and return to the upload step. Once your file is being processed, the metadata can't be changed; if processing fails, click "Upload a corrected file" first, then "Back to metadata".
+
 ### If processing fails
 
 If the "Dataset processing" step stops with an error, the message says what went wrong. Once you've fixed the file, click "Upload a corrected file" below the message: you go back to the "Upload dataset" step with your metadata kept, and can upload the corrected file, or the same data in another format (for example H5AD instead of RDS). A failed upload is also listed as "error" under "Submissions in progress", and "View / resume" takes you back to that button.

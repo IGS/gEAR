@@ -1,6 +1,7 @@
 """
 POST /import/dataset/<share_uid>/status: auth, path safety and reading the upload's status.json.
 POST /import/dataset/<share_uid>/reset: clearing a failed upload so a corrected file can be uploaded (#1400).
+GET /import/dataset/<share_uid>/metadata: the saved metadata, to fill in the form again ("Back to metadata", #1400).
 """
 
 import json
@@ -41,6 +42,9 @@ def env(monkeypatch, tmp_path):
     # The reset endpoint (#1400); without it, its route answers 404
     if hasattr(mod, "DatasetUploadReset"):
         api.add_resource(mod.DatasetUploadReset, "/import/dataset/<share_uid>/reset")
+    # The saved-metadata endpoint ("Back to metadata", #1400); without it, its route answers 404
+    if hasattr(mod, "DatasetUploadMetadata"):
+        api.add_resource(mod.DatasetUploadMetadata, "/import/dataset/<share_uid>/metadata")
     client = app.test_client()
     client.set_cookie("gear_session_id", SESSION)
     return types.SimpleNamespace(client=client, tmp=tmp_path, uploads=uploads, ps=ps, ps_calls=ps_calls,
@@ -286,5 +290,80 @@ def test_reset_refuses_odd_share_ids(env, share):
 
 def test_reset_of_a_missing_upload(env):
     code, body = reset(env, share="nosuchshare")
+    assert code == 404
+    assert body["success"] is False
+
+
+# ---------------------------------------------------------------- /metadata ("Back to metadata", #1400)
+
+
+def saved_metadata(env, owner_id=1):
+    """A staging folder holding the metadata saved from the form, before any file is uploaded."""
+    env.staging.mkdir(parents=True, exist_ok=True)
+    (env.staging / "metadata.json").write_text(json.dumps({
+        # template fields, as store_expression_metadata.cgi saves them
+        "title": "My dataset", "summary": "What was done", "dataset_type": "microarray",
+        "contact_name": "Jane Doe", "sample_taxid": "NCBI:txid10090", "device": "OBI:0002630",
+        "device_description": "", "microarray_hybridization_protocol": "Protocol A",
+        # stored alongside them
+        "owner_id": owner_id, "dataset_uid": "DS-1", "share_uid": SHARE, "user_pii_affirmed": "1",
+        "metadata_version": "2", "perform_primary_analysis": False, "dataset_format": "",
+    }))
+    return env.staging
+
+
+def get_metadata(env, share=SHARE):
+    resp = env.client.get(f"/import/dataset/{share}/metadata")
+    return resp.status_code, resp.get_json()
+
+
+def test_saved_metadata_is_returned_for_the_form(env):
+    saved_metadata(env)
+    code, body = get_metadata(env)
+
+    assert code == 200, body
+    assert body["success"] is True
+    assert body["metadata"]["title"] == "My dataset"
+    assert body["metadata"]["dataset_type"] == "microarray"
+    assert body["metadata"]["device"] == "OBI:0002630"
+    assert body["metadata"]["microarray_hybridization_protocol"] == "Protocol A"
+    assert body["user_pii_affirmed"] is True
+
+
+def test_only_form_fields_are_returned(env):
+    """The owner and the uploader's own bookkeeping are not form fields."""
+    saved_metadata(env)
+    code, body = get_metadata(env)
+    assert code == 200, body
+    for key in ("owner_id", "dataset_uid", "share_uid", "metadata_version", "perform_primary_analysis",
+                "dataset_format"):
+        assert key not in body["metadata"]
+
+
+def test_another_users_metadata_is_not_returned(env):
+    saved_metadata(env, owner_id=2)
+    code, body = get_metadata(env)
+    assert code == 403, body
+    assert body["success"] is False and "metadata" not in body
+
+
+def test_metadata_needs_a_valid_session(env):
+    saved_metadata(env)
+    env.client.set_cookie("gear_session_id", "NOT-A-SESSION")
+    code, body = get_metadata(env)
+    assert code == 401, body
+    assert "metadata" not in body
+
+
+@pytest.mark.parametrize("share", ["..", "a.b", "x y"])
+def test_metadata_refuses_odd_share_ids(env, share):
+    saved_metadata(env)
+    code, body = get_metadata(env, share=share)
+    assert code in (400, 404), body   # some never reach the resource (Flask routing)
+    assert not body or "metadata" not in body
+
+
+def test_metadata_of_a_missing_upload(env):
+    code, body = get_metadata(env, share="nosuchshare")
     assert code == 404
     assert body["success"] is False
