@@ -1173,7 +1173,11 @@ paths:
       - Plots
       summary: Build a multi-gene Plotly figure (dotplot, heatmap, mg_violin, volcano, quadrant).
       description: Builds a multi-gene Plotly figure using gear.mg_plotting. Wrapped in @catch_memory_error, so
-        a MemoryError returns HTTP 500. Called by apiCallsMixin.fetchMgPlotlyData in www/js/common.v2.js.
+        a MemoryError returns HTTP 500. Called by apiCallsMixin.fetchMgPlotlyData in www/js/common.v2.js. Expression
+        is plotted on the dataset's stored log scale (dataset.log_transformation; the old hardcoded log10 list
+        only when that is NULL) and unlogged values are log2(x+1)-transformed; titles name the scale. Volcano and
+        quadrant tests convert logged values to natural log for diffxpy, so their log2 fold changes are correct
+        (#1385).
       security:
       - gearSessionCookie: []
       parameters:

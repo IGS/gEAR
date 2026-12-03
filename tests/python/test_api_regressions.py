@@ -30,7 +30,7 @@ from resources import (
     tsne_data,
 )
 
-SINGLE_CELL = types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq")
+SINGLE_CELL = types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq", log_transformation=None)
 SPATIAL = types.SimpleNamespace(id="SP1", dtype="spatial")
 
 
@@ -836,3 +836,160 @@ class TestCuratorOptionMismatches:
             colorize_by="score", expression_palette=None, skip_gene_plot=True,
         )
         assert result["success"] == 1, result
+
+
+# ---------------------------------------------------------------- stored log transformation (#1385)
+
+# dataset.log_transformation values for logged data, with the log base each one means and the
+#  name of that scale in plot labels
+LOGGED_DATASETS = [
+    ("natural log transformation", np.e, "ln"),
+    ("log2 transformation", 2, "log2"),
+    ("log10 transformation", 10, "log10"),
+]
+# A dataset in the hardcoded LOG10_TRANSFORMED_DATASETS list, which predates the stored value
+LISTED_LOG10_DATASET = "320ca057-0119-4f32-8397-7761ea084ed1"
+
+
+def build_de_adata():
+    """6 cells, two in each of the conditions x, y and z, for the differential expression plots."""
+    obs = pd.DataFrame({"condition": pd.Categorical(["x", "x", "y", "y", "z", "z"])},
+                       index=[f"c{i}" for i in range(6)])
+    var = pd.DataFrame({"gene_symbol": ["G1", "G2"]}, index=pd.Index(["E1", "E2"], name="ensembl_id"))
+    X = np.array([[1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [11, 12]], dtype=np.float32)
+    return anndata.AnnData(X=X, obs=obs, var=var)
+
+
+class FakeDiffxpyTests:
+    """Stands in for diffxpy.api.test, recording the matrix and is_logged flag each test is given."""
+
+    def __init__(self):
+        self.calls = []
+
+    def t_test(self, data, grouping, gene_names, is_logged):
+        X = data.X.toarray() if hasattr(data.X, "toarray") else np.asarray(data.X)
+        self.calls.append({"X": X.astype(float), "is_logged": is_logged})
+        n = data.n_vars
+        summary = pd.DataFrame({"gene": list(gene_names), "pval": [0.5] * n, "qval": [0.5] * n, "log2fc": [0.0] * n})
+        return types.SimpleNamespace(summary=lambda: summary)
+
+    rank_test = t_test
+
+
+class TestIssue1385MultigeneStoredLogTransformation:
+    """The multigene plots read dataset.log_transformation instead of only the hardcoded log10 list."""
+
+    @pytest.fixture
+    def client_for(self, mg_plotly_data, monkeypatch):
+        """Returns a function that makes a client whose dataset has the given stored log_transformation."""
+        def make(log_transformation, adata_builder=build_mg_adata):
+            dataset = types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq", log_transformation=log_transformation)
+            monkeypatch.setattr(mg_plotly_data.geardb, "get_dataset_by_id", lambda *a, **k: dataset)
+            monkeypatch.setattr(mg_plotly_data, "get_adata_from_analysis", lambda *a, **k: adata_builder())
+            return make_client(mg_plotly_data.MGPlotlyData, "/plot/<dataset_id>/mg_plotly")
+        return make
+
+    @pytest.fixture
+    def fake_de(self, mg_plotly_data, monkeypatch):
+        """Replace diffxpy and the DE figures, keeping the real prep_volcano/quadrant_dataframe."""
+        import plotly.graph_objects as go
+        fake = FakeDiffxpyTests()
+        mg = mg_plotly_data.mg
+        monkeypatch.setattr(mg, "de", types.SimpleNamespace(test=fake), raising=False)
+        monkeypatch.setattr(mg, "create_volcano_plot", lambda *a, **k: go.Figure())
+        monkeypatch.setattr(mg, "create_quadrant_plot", lambda *a, **k: go.Figure())
+        return fake
+
+    @staticmethod
+    def colorbar_title(result, trace_type):
+        (trace,) = [t for t in result["plot_json"]["data"] if t["type"] == trace_type and (
+            "colorbar" in t or "colorbar" in t.get("marker", {}))]
+        colorbar = trace.get("colorbar") or trace["marker"]["colorbar"]
+        return colorbar["title"]["text"]
+
+    @pytest.mark.parametrize("stored, _base, _name", LOGGED_DATASETS)
+    def test_heatmap_plots_logged_values_as_stored(self, client_for, stored, _base, _name):
+        """Regression for #1385: a heatmap of an already-logged dataset shows its values as stored, not log2(x+1) of them."""
+        result = mg_plot(client_for(stored), matrixplot=False)
+        assert result["success"] == 1, result["message"]
+        assert sorted(heatmap_z(result)[0]) == pytest.approx([1, 3, 5, 7])
+
+    @pytest.mark.parametrize("stored, _base, _name", LOGGED_DATASETS)
+    def test_dotplot_plots_logged_means_as_stored(self, client_for, stored, _base, _name):
+        """Regression for #1385: dot plot colors of an already-logged dataset are the group means as stored."""
+        result = mg_plot(client_for(stored), plot_type="dotplot")
+        assert result["success"] == 1, result["message"]
+        # The expression trace is the one with the colorbar (the others are the dot size legend)
+        (trace,) = [t for t in result["plot_json"]["data"] if t["type"] == "scatter" and "colorbar" in t.get("marker", {})]
+        # Means per cluster: G1 a = 2, b = 6; G2 a = 3, b = 7
+        assert sorted(decode(trace["marker"]["color"])) == pytest.approx([2, 3, 6, 7])
+
+    @pytest.mark.parametrize("stored, _base, name", LOGGED_DATASETS)
+    @pytest.mark.parametrize("plot_type, trace_type", [("heatmap", "heatmap"), ("dotplot", "scatter")])
+    def test_colorbar_names_the_stored_scale(self, client_for, stored, _base, name, plot_type, trace_type):
+        """Regression for #1385: the colorbar names the scale the values are on (ln, log2 or log10)."""
+        result = mg_plot(client_for(stored), plot_type=plot_type)
+        assert result["success"] == 1, result["message"]
+        title = self.colorbar_title(result, trace_type).lower()
+        assert name in title, title
+
+    @pytest.mark.parametrize("stored, _base, name", LOGGED_DATASETS)
+    def test_violin_axis_names_the_stored_scale(self, client_for, stored, _base, name):
+        """Regression for #1385: the violin plot's expression axis names the scale the values are on."""
+        result = mg_plot(client_for(stored), plot_type="mg_violin")
+        assert result["success"] == 1, result["message"]
+        titles = [axis["title"]["text"] for key, axis in result["plot_json"]["layout"].items()
+                  if key.startswith("yaxis") and axis.get("title", {}).get("text")]
+        assert titles and all(name in t.lower() for t in titles), titles
+
+    @pytest.mark.parametrize("stored", [None, "No Transformation"])
+    def test_unlogged_or_unknown_is_still_log2_transformed(self, client_for, stored):
+        """Regression for #1385: NULL (unknown) and "No Transformation" keep the log2(x+1) transformation."""
+        result = mg_plot(client_for(stored), matrixplot=False)
+        assert result["success"] == 1, result["message"]
+        assert sorted(heatmap_z(result)[0]) == pytest.approx(np.log2([2, 4, 6, 8]))
+
+    def test_stored_value_overrides_hardcoded_log10_list(self, client_for):
+        """Regression for #1385: a stored log_transformation wins over the old hardcoded log10 list."""
+        client = client_for("No Transformation")
+        result = ok_json(client.post(f"/plot/{LISTED_LOG10_DATASET}/mg_plotly", json={
+            "gene_symbols": ["G1", "G2"], "plot_type": "heatmap", "primary_col": "cluster", "matrixplot": False}))
+        assert result["success"] == 1, result["message"]
+        assert sorted(heatmap_z(result)[0]) == pytest.approx(np.log2([2, 4, 6, 8]))
+
+    def test_hardcoded_log10_list_still_applies_when_unknown(self, client_for):
+        """Regression for #1385: until it is backfilled, a listed dataset with no stored value is still treated as log10."""
+        client = client_for(None)
+        result = ok_json(client.post(f"/plot/{LISTED_LOG10_DATASET}/mg_plotly", json={
+            "gene_symbols": ["G1", "G2"], "plot_type": "heatmap", "primary_col": "cluster", "matrixplot": False}))
+        assert result["success"] == 1, result["message"]
+        assert sorted(heatmap_z(result)[0]) == pytest.approx([1, 3, 5, 7])
+
+    DE_PLOTS = [
+        {"plot_type": "volcano", "query_condition": "condition;-;y", "ref_condition": "condition;-;x"},
+        {"plot_type": "quadrant", "ref_condition": "condition;-;x",
+         "compare1_condition": "condition;-;y", "compare2_condition": "condition;-;z"},
+    ]
+
+    @pytest.mark.parametrize("stored, base, _name", LOGGED_DATASETS)
+    @pytest.mark.parametrize("body", DE_PLOTS, ids=["volcano", "quadrant"])
+    def test_de_tests_get_logged_values_in_natural_log(self, client_for, fake_de, stored, base, _name, body):
+        """Regression for #1385: diffxpy takes logged values as natural logs, so log2/log10 values are converted to ln (x * ln(base)) for correct log2 fold changes."""
+        result = mg_plot(client_for(stored, build_de_adata), **body)
+        # 2 is a warning that searched genes aren't annotated, since the figure is a stand-in
+        assert result["success"] in (1, 2), result.get("message")
+        assert fake_de.calls
+        for call in fake_de.calls:
+            assert call["is_logged"] is True
+        # The first test compares the reference condition x (cells c0, c1) with condition y (c2, c3)
+        expected = np.array([[1, 2], [3, 4], [5, 6], [7, 8]]) * np.log(base)
+        assert fake_de.calls[0]["X"] == pytest.approx(expected)
+
+    @pytest.mark.parametrize("stored", [None, "No Transformation"])
+    @pytest.mark.parametrize("body", DE_PLOTS, ids=["volcano", "quadrant"])
+    def test_de_tests_on_unlogged_values_are_unchanged(self, client_for, fake_de, stored, body):
+        """Regression for #1385: unlogged and unknown data still go to diffxpy as x + 1 with is_logged False."""
+        result = mg_plot(client_for(stored, build_de_adata), **body)
+        assert result["success"] in (1, 2), result.get("message")
+        assert fake_de.calls[0]["is_logged"] is False
+        assert fake_de.calls[0]["X"] == pytest.approx(np.array([[1, 2], [3, 4], [5, 6], [7, 8]]) + 1)

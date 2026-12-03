@@ -9,6 +9,7 @@ import base64
 import json
 import sys  # for debug prints
 
+import gear.metadata_fields as mf
 import gear.mg_plotting as mg
 import geardb
 import numpy as np
@@ -32,6 +33,8 @@ from .common import (
 
 # SAdkins - 2/15/21 - This is a list of datasets already log10-transformed where if selected will use log10 as the default dropdown option
 # This is meant to be a short-term solution until more people specify their data is transformed via the metadata
+# Since #390 the transformation is stored in dataset.log_transformation; this list is only used for
+#  datasets that don't have it yet (NULL), and goes away once those are backfilled (#1385).
 LOG10_TRANSFORMED_DATASETS = [
 "320ca057-0119-4f32-8397-7761ea084ed1"
 , "df726e89-b7ac-d798-83bf-2bd69d7f3b52"
@@ -238,11 +241,19 @@ class MGPlotlyData(Resource):
                 "message": "There are no categorical-datatype conditions found in this dataset."
             }
 
-        # Ensure datasets are not doubly log-transformed
-        # In the case of projection inputs, we don't want to log-transform either
-        is_log10 = False
-        if dataset_id in LOG10_TRANSFORMED_DATASETS or projection_id:
-            is_log10 = True
+        # Ensure datasets are not doubly log-transformed (#1385). log_base is the log scale the values
+        #  are already on ("e", "2" or "10"), or None for unlogged values, which the plots log2(x+1)-transform.
+        log_base = mf.LOG_BASE_NAMES.get(ds.log_transformation)
+        if ds.log_transformation is None and dataset_id in LOG10_TRANSFORMED_DATASETS:
+            log_base = "10"
+        de_log_base = log_base
+
+        # Projected pattern weights aren't expression values, so they are never transformed. They keep
+        #  their earlier treatment: labeled as log10 in the plots, and passed to the differential
+        #  expression tests as they are ("e" needs no conversion to natural log).
+        if projection_id:
+            log_base = "10"
+            de_log_base = "e"
 
         success = 1
         message = ""
@@ -442,7 +453,7 @@ class MGPlotlyData(Resource):
                     , query_val
                     , ref_val
                     , de_test_algo
-                    , is_log10
+                    , de_log_base
                     , use_adj_pvals
                     , pval_threshold
                     , [lower_logfc_threshold, upper_logfc_threshold]
@@ -492,7 +503,7 @@ class MGPlotlyData(Resource):
                         , fc_cutoff
                         , fdr_cutoff
                         , include_zero_fc
-                        , is_log10
+                        , de_log_base
                         )
             except PlotError as pe:
                 return {
@@ -565,7 +576,7 @@ class MGPlotlyData(Resource):
                 colorscale = CONTINUOUS_CMAP
 
             try:
-                fig = mg.create_dot_plot(df, groupby_filters, is_log10, title, colorscale, reverse_colorscale,
+                fig = mg.create_dot_plot(df, groupby_filters, log_base, title, colorscale, reverse_colorscale,
                                          non_interactive=return_image, vmin=vmin, vmax=vmax)
             except PlotError as pe:
                 return {
@@ -666,7 +677,7 @@ class MGPlotlyData(Resource):
                 fig = mg.create_heatmap(df
                     , groupby_filters
                     , clusterbar_fields
-                    , is_log10
+                    , log_base
                     , cluster_obs
                     , cluster_genes
                     , flip_axes
@@ -730,7 +741,7 @@ class MGPlotlyData(Resource):
 
             fig = violin_func(df
                 , groupby_filters
-                , is_log10
+                , log_base
                 , colorscale
                 , reverse_colorscale
                 , non_interactive=return_image
