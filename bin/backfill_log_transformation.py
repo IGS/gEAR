@@ -6,7 +6,7 @@ gEAR asked for it (#390, #1385).
 
 The comparison tool and the multigene plots read dataset.log_transformation so they don't log a
 dataset's values a second time. Datasets uploaded before #390 have NULL there. This script works
-out the value for each of them from three kinds of evidence:
+out the value for each of them from four kinds of evidence:
 
   1. The expression values, from a sample of cells read from the dataset's .h5ad file:
        - whole numbers are raw counts (No Transformation)
@@ -16,9 +16,12 @@ out the value for each of them from three kinds of evidence:
          log1p and Seurat's NormalizeData do
   2. Words in the title and description, such as "log2", "LogNormalize" or "RMA"
   3. The old hardcoded list of log10 datasets (gear.legacy_log10_datasets)
+  4. dataset.math_default, which held the transformation before #390. Uploads always wrote 'raw'
+     there, so 'log2' or 'log10' was set on purpose and is taken at its word.
 
-A value is filled in only when the evidence agrees: the values alone are decisive, or the text or
-the list names a log base and the values look logged (small, positive and not whole numbers).
+A value is filled in only when the evidence agrees: the values alone are decisive, math_default
+names a log base, or the text or the list names a log base and the values look logged (small,
+positive and not whole numbers).
 Everything else is left for a curator, with the reason, in a CSV report. Epigenome (Gosling)
 datasets are skipped, since they aren't an expression matrix. Spatial datasets are skipped for now.
 
@@ -79,6 +82,9 @@ TEXT_PATTERNS = {
 }
 # Fold changes ("log2 fold change", "log2FC", "logFC") say nothing about the expression values
 FOLD_CHANGE_PATTERN = r"\blog[\s_-]*(?:2|10|e)?[\s_-]*(?:fold[\s-]*changes?|fc)\b"
+
+# dataset.math_default values that name a transformation. 'raw' was written for every upload, so it says nothing.
+MATH_DEFAULTS = {"log2": LOG2, "log10": LOG10}
 
 # Dataset types that aren't an expression matrix, and the ones this script can't read yet
 NOT_EXPRESSION_TYPES = {"gosling", "epiviz"}
@@ -163,13 +169,22 @@ def infer_from_text(*texts) -> tuple[str | None, list]:
     return None, matches
 
 
-def decide(data: DataGuess, text_value: str | None, listed: bool) -> tuple[str | None, str]:
+def from_math_default(math_default: str | None) -> str | None:
+    """The transformation a dataset.math_default value names, or None ('raw' or empty)."""
+    return MATH_DEFAULTS.get((math_default or "").strip().lower())
+
+
+def decide(data: DataGuess, text_value: str | None, listed: bool,
+           math_default: str | None = None) -> tuple[str | None, str]:
     """
-    Combine the evidence. Returns (value, reason); value is None if a curator should decide.
+    Combine the evidence. math_default is the transformation dataset.math_default names (see
+    from_math_default). Returns (value, reason); value is None if a curator should decide.
     """
     claims = {}
     if data.value:
         claims["the values"] = data.value
+    if math_default:
+        claims["math_default"] = math_default
     if text_value:
         claims["the title/description"] = text_value
     if listed:
@@ -185,6 +200,13 @@ def decide(data: DataGuess, text_value: str | None, listed: bool) -> tuple[str |
 
     if not claims:
         return None, f"No evidence: {data.reason}"
+
+    # Set on purpose, so it needs no confirmation from the values (log2 without a pseudocount, for
+    #  example, has negative values)
+    if math_default:
+        others = [source for source in claims if source != "math_default"]
+        confirmed = f", confirmed by {' and '.join(others)}" if others else ""
+        return math_default, f"math_default says {math_default}{confirmed} ({data.reason})"
 
     sources = " and ".join(claims)
     value = next(iter(claims.values()))
@@ -211,14 +233,14 @@ def read_sample(dataset_id: str, n_cells: int = DEFAULT_CELLS):
 def plan(cursor, sample_of=read_sample) -> list:
     """Work out the log transformation of every dataset that has none. Returns a PlanRow per dataset."""
     cursor.execute("""
-        SELECT id, title, ldesc, dtype
+        SELECT id, title, ldesc, dtype, math_default
           FROM dataset
          WHERE log_transformation IS NULL
            AND marked_for_removal = 0
          ORDER BY id
     """)
     rows = []
-    for dataset_id, title, ldesc, dtype in cursor.fetchall():
+    for dataset_id, title, ldesc, dtype, math_default in cursor.fetchall():
         def row(action, value, reason):
             return PlanRow(dataset_id, title, dtype, action, value, reason)
 
@@ -234,7 +256,8 @@ def plan(cursor, sample_of=read_sample) -> list:
             continue
 
         text_value, _words = infer_from_text(title, ldesc)
-        value, reason = decide(infer_from_values(sample), text_value, dataset_id in LOG10_TRANSFORMED_DATASETS)
+        value, reason = decide(infer_from_values(sample), text_value, dataset_id in LOG10_TRANSFORMED_DATASETS,
+                               from_math_default(math_default))
         rows.append(row("apply" if value else "review", value, reason))
     return rows
 

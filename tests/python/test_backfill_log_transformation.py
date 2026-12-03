@@ -165,6 +165,43 @@ def test_text_or_list_without_logged_looking_values_needs_review(backfill, text_
     assert value is None
 
 
+# dataset.math_default held the transformation before #390. Uploads always wrote 'raw', so 'log2' or
+#  'log10' there was set on purpose.
+
+def test_math_default_is_applied_even_if_values_are_unclear(backfill):
+    """Negative values (log2 without a pseudocount) don't stop a deliberately set math_default."""
+    value, reason = backfill.decide(guess(backfill, None, looks_logged=False), text_value=None, listed=False,
+                                    math_default=LOG2)
+    assert value == LOG2
+    assert "math_default" in reason
+
+
+def test_math_default_agreeing_with_values_is_applied(backfill):
+    value, _reason = backfill.decide(guess(backfill, LOG10), text_value=None, listed=True, math_default=LOG10)
+    assert value == LOG10
+
+
+@pytest.mark.parametrize("data_value, text_value, listed", [
+    (NONE, None, False),      # whole-number counts
+    (None, LOG10, False),     # the text names another base
+    (None, None, True),       # the old log10 list
+])
+def test_math_default_disagreeing_with_other_evidence_needs_review(backfill, data_value, text_value, listed):
+    value, reason = backfill.decide(guess(backfill, data_value), text_value=text_value, listed=listed,
+                                    math_default=LOG2)
+    assert value is None
+    assert "disagree" in reason
+
+
+@pytest.mark.parametrize("math_default, expected", [
+    ("log2", LOG2), ("LOG10", LOG10), (" log10 ", LOG10),
+    # 'raw' was written for every upload, so it says nothing
+    ("raw", None), (None, None), ("", None),
+])
+def test_math_default_values(backfill, math_default, expected):
+    assert backfill.from_math_default(math_default) == expected
+
+
 def test_no_evidence_needs_review(backfill):
     value, reason = backfill.decide(guess(backfill, None), text_value=None, listed=False)
     assert value is None
@@ -192,16 +229,17 @@ class FakeCursor:
 
 LISTED_ID = "320ca057-0119-4f32-8397-7761ea084ed1"
 
-# (id, title, ldesc, dtype)
+# (id, title, ldesc, dtype, math_default)
 ROWS = [
-    ("D1", "Cochlea atlas", "Seurat LogNormalize output", "single-cell-rnaseq"),
-    ("D2", "Raw counts", None, "single-cell-rnaseq"),
-    ("D3", "Microarray study", "Normalized with RMA", "microarray"),
-    ("D4", "Scaled data", "log2 values", "bulk-rnaseq"),
-    ("D5", "Epigenome tracks", None, "gosling"),
-    ("D6", "Spatial study", None, "spatial"),
-    ("D7", "Missing file", None, "single-cell-rnaseq"),
-    (LISTED_ID, "Listed dataset", None, "bulk-rnaseq"),
+    ("D1", "Cochlea atlas", "Seurat LogNormalize output", "single-cell-rnaseq", "raw"),
+    ("D2", "Raw counts", None, "single-cell-rnaseq", "raw"),
+    ("D3", "Microarray study", "Normalized with RMA", "microarray", "raw"),
+    ("D4", "Scaled data", "log2 values", "bulk-rnaseq", "raw"),
+    ("D5", "Epigenome tracks", None, "gosling", "raw"),
+    ("D6", "Spatial study", None, "spatial", "raw"),
+    ("D7", "Missing file", None, "single-cell-rnaseq", "raw"),
+    (LISTED_ID, "Listed dataset", None, "bulk-rnaseq", "raw"),
+    ("D8", "Bulk study", None, "bulk-rnaseq", "log2"),
 ]
 
 
@@ -214,6 +252,8 @@ def fake_samples():
         "D2": counts(),
         "D3": np.vstack([rng.permutation(rma) for _ in range(6)]),
         "D4": scaled,
+        # log2 without a pseudocount: values below 1 become negative
+        "D8": np.log2(rng.uniform(0.1, 1000, size=(5, 40))),
         LISTED_ID: np.vstack([rng.permutation(rma) for _ in range(3)]) / 3,
     }
 
@@ -231,6 +271,8 @@ def test_plan(backfill):
     assert rows["D6"].action == "skip" and "spatial" in rows["D6"].reason.lower()
     assert rows["D7"].action == "skip" and "file" in rows["D7"].reason.lower()
     assert (rows[LISTED_ID].action, rows[LISTED_ID].log_transformation) == ("apply", LOG10)
+    # Negative values alone would need review, but math_default was set to log2 on purpose
+    assert (rows["D8"].action, rows["D8"].log_transformation) == ("apply", LOG2)
 
 
 def test_plan_only_reads_datasets_without_a_value(backfill):
