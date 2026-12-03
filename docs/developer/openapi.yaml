@@ -3185,7 +3185,9 @@ paths:
         then applies std-dev/fold-change cutoffs and optional log transform. Errors return HTTP 200 with success
         0 and the text in both `error` and `message` (for example an unknown dataset, invalid JSON, an unknown column,
         or conditions that match no observations). Genes dropped by the log transform are removed from every per-gene
-        list, so all lists stay aligned.
+        list, so all lists stay aligned. If the dataset's stored `log_transformation` says its values are already
+        logged, `log_transformation` in the request is ignored, the means are returned as stored, and each fold change
+        is base ** |mean_x - mean_y| (#1385). Fold changes are always on the linear scale, larger over smaller.
       requestBody:
         required: true
         content:
@@ -3221,7 +3223,7 @@ paths:
                   enum:
                   - '2'
                   - '10'
-                  description: Log base; anything else means none
+                  description: Log base; anything else means none. Ignored for datasets whose values are already logged.
                 statistical_test:
                   type: string
                   enum:
@@ -3292,6 +3294,16 @@ paths:
                     type: array
                     items:
                       type: string
+                  data_log_base:
+                    type: string
+                    nullable: true
+                    enum:
+                    - e
+                    - '2'
+                    - '10'
+                    - null
+                    description: Log base the dataset's values were stored in (from dataset.log_transformation); null
+                      when they aren't logged or it is unknown
   /cgi/get_dataset_display.cgi:
     post:
       operationId: cgiGetDatasetDisplay

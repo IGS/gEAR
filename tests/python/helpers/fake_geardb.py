@@ -162,7 +162,8 @@ class Dataset(types.SimpleNamespace):
         spec = next((d for d in _SPEC.get("datasets", []) if d.get("id") == kwargs.get("id")), {})
         defaults = {"is_downloadable": 1, "is_public": 1, "dtype": "single-cell-rnaseq", "title": "A dataset",
                     "ldesc": None, "pubmed_id": None, "geo_id": None, "organism_id": 1, "owner_id": None,
-                    "share_id": None, "schematic_image": None, "load_status": "completed"}
+                    "share_id": None, "schematic_image": None, "load_status": "completed",
+                    "log_transformation": None}
         merged = {**defaults, **spec, **kwargs}
         super().__init__(**merged)
 

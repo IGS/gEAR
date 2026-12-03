@@ -6,7 +6,12 @@ get_dataset_comparison.cgi - Compare expression between two conditions of a data
 Input: dataset_id, compare_key, condition_x, condition_y, obs_filters (JSON dict of lists),
        fold_change_cutoff, std_dev_num_cutoff, log_transformation ("2"/"10"), statistical_test.
 Output: JSON {success, x, y, values, fold_changes, gene_ids, symbols, pvals_adj,
-        fold_change_std_dev, compare_key, condition_x, condition_y} or {success: 0, error}.
+        fold_change_std_dev, compare_key, condition_x, condition_y, data_log_base} or {success: 0, error}.
+
+If the dataset's stored log_transformation says its values are already logged, data_log_base names
+that base ("e", "2" or "10"; otherwise null). The means are then returned as stored, ignoring the
+requested log_transformation, and each fold change is base ** |mean_x - mean_y| (#1385).
+Fold changes are always on the linear scale, larger over smaller.
 """
 
 import cgi
@@ -22,6 +27,7 @@ import scanpy as sc
 
 lib_path = os.path.abspath(os.path.join('..', '..', 'lib'))
 sys.path.append(lib_path)
+import gear.metadata_fields as mf
 import geardb
 from gear.analysis import get_analysis
 
@@ -53,6 +59,11 @@ def main():
         # Previously returned a dict that was never printed, so the response body was empty
         return_error_response("No dataset found with that ID")
     is_spatial = ds.dtype == "spatial"
+
+    # Values that were logged before upload stay on that log scale: they aren't logged again,
+    #  and fold changes come from the difference of the logged means (#1385)
+    data_log_base = mf.LOG_BASE_NAMES.get(ds.log_transformation)
+    data_base = mf.LOG_BASES.get(data_log_base)
 
     if not x_compare or not y_compare:
         msg = "Please select a condition for both the X and Y axis"
@@ -174,7 +185,10 @@ def main():
     # There's too much data to show it all, else plotting fails.  So let's filter
     #  and skip those whose differences fall within N standard deviations of the mean.
     for index, row in df_x.iterrows():
-        result['fold_changes'].append(fold_change(row['e1_raw'], row['e2_raw']))
+        try:
+            result['fold_changes'].append(fold_change(row['e1_raw'], row['e2_raw'], data_base))
+        except OverflowError:
+            return_error_response(f"A fold change is too large to compute. Check this dataset's log transformation setting ('{ds.log_transformation}').")
         result['values'].append([row['e1_raw'], row['e2_raw']])
         result['x'].append(row['e1_raw'])
         result['y'].append(row['e2_raw'])
@@ -201,13 +215,13 @@ def main():
         idx = 0
 
         for (e1_raw, e2_raw) in result['values']:
-            if fold_change(e1_raw, e2_raw) > cutoff_diff:
+            if fold_change(e1_raw, e2_raw, data_base) > cutoff_diff:
                 filtered_values.append([e1_raw, e2_raw])
                 filtered_x.append(e1_raw)
                 filtered_y.append(e2_raw)
                 filtered_gene_ids.append(result['gene_ids'][idx])
                 filtered_symbols.append(result['symbols'][idx])
-                filtered_fold_changes.append(fold_change(e1_raw, e2_raw))
+                filtered_fold_changes.append(fold_change(e1_raw, e2_raw, data_base))
 
                 if perform_ranking:
                     filtered_pvals_adj.append(result['pvals_adj'][idx])
@@ -233,13 +247,13 @@ def main():
         idx = 0
 
         for (e1_raw, e2_raw) in result['values']:
-            if fold_change(e1_raw, e2_raw) >= fold_change_cutoff:
+            if fold_change(e1_raw, e2_raw, data_base) >= fold_change_cutoff:
                 filtered_values.append([e1_raw, e2_raw])
                 filtered_x.append(e1_raw)
                 filtered_y.append(e2_raw)
                 filtered_gene_ids.append(result['gene_ids'][idx])
                 filtered_symbols.append(result['symbols'][idx])
-                filtered_fold_changes.append(fold_change(e1_raw, e2_raw))
+                filtered_fold_changes.append(fold_change(e1_raw, e2_raw, data_base))
 
                 if perform_ranking:
                     filtered_pvals_adj.append(result['pvals_adj'][idx])
@@ -257,12 +271,13 @@ def main():
         filtered_x = list()
         filtered_y = list()
 
-    # Is there a transformation to apply?
+    # Is there a transformation to apply? Values that are already logged are left as they are.
     log_base = None
-    if log_transformation == "2":
-        log_base = 2
-    elif log_transformation == "10":
-        log_base = 10
+    if not data_log_base:
+        if log_transformation == "2":
+            log_base = 2
+        elif log_transformation == "10":
+            log_base = 10
 
     if log_base:
         # Genes whose log is undefined (negative values) are dropped, so every
@@ -289,18 +304,22 @@ def main():
 
     result['fold_change_std_dev'] = "{0:.2f}".format(fold_change_std_dev)
     result["compare_key"] = compare_key
+    result["data_log_base"] = data_log_base
     result['condition_x'] = x_compare
     result['condition_y'] = y_compare
     sys.stdout = original_stdout
     print('Content-Type: application/json\n\n')
     print(json.dumps(result))
 
-def fold_change(x, y):
+def fold_change(x, y, log_base=None):
     """
     Compute the fold change between two values (larger over smaller).
 
-    If the smaller value is zero, the larger value is returned instead.
+    If log_base is given, x and y are already logged in that base, so the fold change is
+    log_base ** |x - y|. Otherwise, if the smaller value is zero, the larger value is returned instead.
     """
+    if log_base:
+        return log_base ** abs(x - y)
     if x >= y:
         if y == 0:
             return x

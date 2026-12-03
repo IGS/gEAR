@@ -132,7 +132,7 @@ def get_dataset_by_id(d_id=None, include_shape=None) -> "Dataset | None":
     qry = """
          SELECT id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc, date_added,
                 dtype, schematic_image, share_id, math_default, marked_for_removal, load_status,
-                has_h5ad
+                has_h5ad, log_transformation
            FROM dataset
           WHERE id = %s
     """
@@ -159,6 +159,7 @@ def get_dataset_by_id(d_id=None, include_shape=None) -> "Dataset | None":
             marked_for_removal,
             load_status,
             has_h5ad,
+            log_transformation,
         ) = row
         dataset = Dataset(
             id=d_id,
@@ -178,6 +179,7 @@ def get_dataset_by_id(d_id=None, include_shape=None) -> "Dataset | None":
             marked_for_removal=marked_for_removal,
             load_status=load_status,
             has_h5ad=has_h5ad,
+            log_transformation=log_transformation,
         )
 
     if include_shape == "1" and dataset:
@@ -203,7 +205,7 @@ def get_dataset_by_share_id(share_id=None, include_shape=None) -> "Dataset | Non
     qry = """
          SELECT id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc, date_added,
                 dtype, schematic_image, share_id, math_default, marked_for_removal, load_status,
-                has_h5ad
+                has_h5ad, log_transformation
            FROM dataset
           WHERE share_id = %s
     """
@@ -230,6 +232,7 @@ def get_dataset_by_share_id(share_id=None, include_shape=None) -> "Dataset | Non
             marked_for_removal,
             load_status,
             has_h5ad,
+            log_transformation,
         ) = row
         dataset = Dataset(
             id=d_id,
@@ -249,6 +252,7 @@ def get_dataset_by_share_id(share_id=None, include_shape=None) -> "Dataset | Non
             marked_for_removal=marked_for_removal,
             load_status=load_status,
             has_h5ad=has_h5ad,
+            log_transformation=log_transformation,
         )
 
     if include_shape == "1" and dataset:
@@ -3020,7 +3024,7 @@ class DatasetCollection:
         qry = """
               SELECT id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc,
                      date_added, dtype, schematic_image, share_id, math_default, marked_for_removal,
-                     load_status, has_h5ad
+                     load_status, has_h5ad, log_transformation
                 FROM dataset d
                WHERE d.is_public = 1
                  AND d.marked_for_removal = 0
@@ -3067,6 +3071,7 @@ class DatasetCollection:
                 marked_for_removal=r["marked_for_removal"],
                 load_status=r["load_status"],
                 has_h5ad=r["has_h5ad"],
+                log_transformation=r["log_transformation"],
             )
             self.datasets.append(dataset)
 
@@ -3099,7 +3104,7 @@ class DatasetCollection:
         qry = """
               SELECT d.id, d.owner_id, d.title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc,
                      date_added, dtype, schematic_image, share_id, math_default, marked_for_removal,
-                     load_status, has_h5ad
+                     load_status, has_h5ad, log_transformation
                 FROM dataset d
                WHERE d.owner_id = %s
                  AND d.marked_for_removal = 0
@@ -3140,6 +3145,7 @@ class DatasetCollection:
                 marked_for_removal=r["marked_for_removal"],
                 load_status=r["load_status"],
                 has_h5ad=r["has_h5ad"],
+                log_transformation=r["log_transformation"],
             )
             self.datasets.append(dataset)
 
@@ -3172,7 +3178,7 @@ class DatasetCollection:
         qry = """
               SELECT d.id, d.owner_id, d.title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc,
                      date_added, dtype, schematic_image, share_id, math_default, marked_for_removal,
-                     load_status, has_h5ad
+                     load_status, has_h5ad, log_transformation
                 FROM dataset d
                      JOIN dataset_shares ds ON d.id=ds.dataset_id
                WHERE ds.user_id = %s
@@ -3214,6 +3220,7 @@ class DatasetCollection:
                 marked_for_removal=r["marked_for_removal"],
                 load_status=r["load_status"],
                 has_h5ad=r["has_h5ad"],
+                log_transformation=r["log_transformation"],
             )
             self.datasets.append(dataset)
 

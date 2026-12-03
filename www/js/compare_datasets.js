@@ -55,6 +55,14 @@ let facetWidget;	// stores aggregation data
 let datasetId;
 let organismId;	// Used for saving as gene cart
 let compareData;;
+
+// dataset.log_transformation values for data that was logged before upload, and the log base
+// each one means. Those values are compared as stored instead of being logged again (#1385).
+const STORED_LOG_BASES = {
+	"natural log transformation": "e",
+	"log2 transformation": "2",
+	"log10 transformation": "10",
+};
 let selectedGeneData;
 
 // imported from gene-collection-selector.js
@@ -78,6 +86,7 @@ const datasetTree = new DatasetTree({
 
         const newDatasetId = e.node.data.dataset_id;
         organismId = e.node.data.organism_id;
+        applyStoredLogTransformation(e.node.data.log_transformation);
 
         // We don't want to needless run this if the same dataset was clicked
         if (newDatasetId === datasetId) {
@@ -182,23 +191,67 @@ const activateDatasetFromParam = async (urlParams, paramName, fetchInfoFn) => {
 
 
 /**
- * Adjusts the labels in the gene fold change table based on the selected log base.
- * Clears the existing content of the table header and updates it with a new label
- * and an icon indicating numeric sorting. If the log base is "raw", the label is
- * set to "Fold Change". Otherwise, it includes the log base in the label.
+ * Returns the label for a log base: "ln" for "e", otherwise "log2" or "log10".
  *
- * Dependencies:
- * - Assumes the presence of an element with ID "tbl-gene-foldchanges" for the table header.
- * - Assumes the presence of an element with ID "log-base" whose value determines the log base.
+ * @param {string} base - "e", "2" or "10".
+ * @returns {string}
+ */
+const logScaleName = (base) => base === "e" ? "ln" : `log${base}`;
+
+/**
+ * Describes the scale the plotted x/y values of a comparison are on, for the settings summary.
  *
- * Example:
- * If the log base is "2", the label will be "Log2 Fold Change".
- * If the log base is "raw", the label will be "Fold Change".
+ * @param {Object} data - The comparison response, with plottedLogBase set by getComparisons.
+ * @returns {string} For example "log2", "ln (as stored)" or "raw".
+ */
+const describePlottedScale = (data) => {
+	if (data?.data_log_base) return `${logScaleName(data.data_log_base)} (as stored)`;
+	return data?.plottedLogBase ? logScaleName(data.plottedLogBase) : "raw";
+}
+
+/**
+ * Returns " (log2)", " (ln)", etc. to append to an axis title, or "" for unlogged values.
+ *
+ * @param {Object} data - The comparison response, with plottedLogBase set by getComparisons.
+ * @returns {string}
+ */
+const axisScaleSuffix = (data) => data?.plottedLogBase ? ` (${logScaleName(data.plottedLogBase)})` : "";
+
+/**
+ * Sets the "Report output as" option for the chosen dataset. If its values were logged before
+ * upload, they are plotted as stored, so the option is locked to raw values and a note says why.
+ *
+ * @param {string|null} logTransformation - The dataset's stored log_transformation.
+ */
+const applyStoredLogTransformation = (logTransformation) => {
+	const logBaseElt = document.getElementById("log-base");
+	const noteElt = document.getElementById("log-base-note");
+	const storedBase = STORED_LOG_BASES[logTransformation];
+
+	if (storedBase) {
+		logBaseElt.value = "raw";
+		logBaseElt.disabled = true;
+		noteElt.textContent = `This dataset's values are already ${logScaleName(storedBase)}-transformed, so they are plotted as stored.`;
+		noteElt.classList.remove("is-hidden");
+		return;
+	}
+
+	// Only restore the default if the previous dataset had locked the option
+	if (logBaseElt.disabled) {
+		logBaseElt.disabled = false;
+		logBaseElt.value = "2";
+	}
+	noteElt.textContent = "";
+	noteElt.classList.add("is-hidden");
+}
+
+/**
+ * Sets the header of the fold change column in the selected genes table, with a numeric sort icon.
+ * Fold changes are always on the linear scale (larger over smaller), whatever scale the plot uses.
  */
 const adjustGeneTableLabels = () => {
     const geneFoldchanges = document.getElementById("tbl-gene-foldchanges");
 	geneFoldchanges.replaceChildren();
-	const logBase = document.getElementById("log-base").value;
 
 	const spanIcon = document.createElement("span");
 	spanIcon.classList.add("icon");
@@ -207,12 +260,7 @@ const adjustGeneTableLabels = () => {
 	i.setAttribute("aria-hidden", "true");
 	spanIcon.appendChild(i);
 	geneFoldchanges.appendChild(spanIcon);
-
-	if (logBase === "raw") {
-		geneFoldchanges.prepend("Fold Change ");
-		return;
-	}
-	geneFoldchanges.prepend(`Log${logBase} Fold Change `);
+	geneFoldchanges.prepend("Fold Change ");
 }
 
 const appendGeneTagButton = (geneTagElt) => {
@@ -400,16 +448,12 @@ const downloadSelectedGenes = (event) => {
 	const xLabel = JSON.stringify([...document.querySelectorAll("#compare-x input:checked")].map((elt) => elt.value));
 	const yLabel = JSON.stringify([...document.querySelectorAll("#compare-y input:checked")].map((elt) => elt.value));
 
-	const logBase = document.getElementById("log-base").value;
+	const scaleSuffix = axisScaleSuffix(compareData);
 
 	let fileContents =
-		logBase === "raw"
-		? "gene_symbol\tEnsembl ID\tp-value\traw fold change\t"
-		+ xLabel + "\t"
-		+ yLabel + "\n"
-		: "gene_symbol\tEnsembl ID\tp-value\traw fold change\t"
-		+ xLabel + " (log" + logBase +")\t"
-		+ yLabel + " (log" + logBase +")\n";
+		"gene_symbol\tEnsembl ID\tp-value\traw fold change\t"
+		+ xLabel + scaleSuffix + "\t"
+		+ yLabel + scaleSuffix + "\n";
 
 
 	selectedGeneData.forEach((gene) => {
@@ -484,6 +528,8 @@ const getComparisons = async (event) => {
 			throw new Error(data?.message || "Could not fetch dataset comparison. Please contact the gEAR team.");
 		}
 		compareData = data;
+		// The stored log base wins: the CGI doesn't log already-logged values again
+		compareData.plottedLogBase = data.data_log_base ?? (logTransformation === "raw" ? null : logTransformation);
 		plotDataToGraph(compareData);
 
 		// If any genes selected, update plot annotations (since plot was previously purged)
@@ -509,8 +555,8 @@ const getComparisons = async (event) => {
 		let value = document.getElementById(elt).disabled ? "N/A" : document.getElementById(elt).value || "None"
 
 		// Append extra flavor text
-		if (elt == "log-base" && !(value === "raw" )) {
-			value = `log${value}`
+		if (elt == "log-base") {
+			value = describePlottedScale(compareData);
 		}
 
 		if (elt == "standard-deviation" && !(value === "0" )) {
@@ -571,7 +617,7 @@ const loadDatasetTree = async (shareId) => {
             // User has some profiles
             for (const item of datasetData.user.datasets) {
                 if (item) {
-                    userDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id });
+                    userDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id, log_transformation: item.log_transformation });
                 }
             };
         }
@@ -579,7 +625,7 @@ const loadDatasetTree = async (shareId) => {
         if (datasetData.shared_with_user.datasets.length > 0) {
             for (const item of datasetData.shared_with_user.datasets) {
                 if (item) {
-                    sharedDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id });
+                    sharedDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id, log_transformation: item.log_transformation });
                 }
             };
         }
@@ -587,7 +633,7 @@ const loadDatasetTree = async (shareId) => {
         if (datasetData.public.datasets.length > 0) {
             for (const item of datasetData.public.datasets) {
                 if (item) {
-                    domainDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id });
+                    domainDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id, log_transformation: item.log_transformation });
                 }
             };
         }
@@ -736,10 +782,10 @@ const plotDataToGraph = (data) => {
 	const layout = {
 		title: titleText || "Dataset Comparison",
 		xaxis: {
-			title: xaxisText || data.condition_x.join(", "),
+			title: xaxisText || data.condition_x.join(", ") + axisScaleSuffix(data),
 		},
 		yaxis: {
-			title: yaxisText || data.condition_y.join(", "),
+			title: yaxisText || data.condition_y.join(", ") + axisScaleSuffix(data),
 		},
 		annotations: [],
 		hovermode: "closest",

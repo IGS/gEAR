@@ -11,6 +11,7 @@ It is used by:
 Fields that gEAR fills in itself (cell_type, tissue_type, file_format) are not listed here.
 """
 
+import math
 import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
@@ -31,6 +32,16 @@ TEMPLATE_DATASET_TYPES = tuple(DATASET_TYPE_LABELS.get(t, t) for t in DATASET_TY
 
 # Natural log covers scanpy's sc.pp.log1p and Seurat's NormalizeData, which both use ln(x+1)
 LOG_TRANSFORMATIONS = ("No Transformation", "natural log transformation", "log2 transformation", "log10 transformation")
+
+# The log base of each logged LOG_TRANSFORMATIONS choice, as named in API responses ("e", "2", "10").
+#  "No Transformation" and NULL (unknown, from before #390) aren't listed: gEAR treats that data as
+#  unlogged. Used by tools that must not log a dataset's values a second time (#1385).
+LOG_BASE_NAMES = {
+    "natural log transformation": "e",
+    "log2 transformation": "2",
+    "log10 transformation": "10",
+}
+LOG_BASES = {"e": math.e, "2": 2.0, "10": 10.0}
 
 # Other ways people write a log transformation, keyed in lowercase without spaces. A pseudocount
 #  (x+1) doesn't change the choice.
