@@ -196,7 +196,7 @@ def test_invalid_values_are_errors(field, value):
 
 def test_missing_required_fields():
     errors, _ = MetadataValidator.validate_values({})
-    assert set(errors) == {f.name for f in mf.FIELDS if f.required}
+    assert set(errors) == {f.name for f in mf.FIELDS if f.is_required({})}
     assert all(message == "This field is required." for message in errors.values())
 
 
@@ -233,6 +233,29 @@ def test_microarray_hybridization_protocol_is_optional_with_a_warning():
 def test_fields_that_change_how_data_is_shown_stay_required(name):
     errors, _ = MetadataValidator.validate_values({k: v for k, v in VALID.items() if k != name})
     assert set(errors) == {name}
+
+
+# ---------------------------------------------------------------- log transformation of epigenome data (#390)
+# Epigenome (Gosling) datasets are genome tracks, not an expression matrix, so no tool reads their
+#  log transformation. Asking for one would force uploaders to pick a meaningless value.
+
+@pytest.mark.parametrize("dataset_type", ["gosling", "epigenome"])
+def test_log_transformation_is_optional_for_epigenome_datasets(dataset_type):
+    values = {k: v for k, v in VALID.items() if k != "log_transformation"}
+    errors, _ = MetadataValidator.validate_values({**values, "dataset_type": dataset_type})
+    assert errors == {}
+
+
+@pytest.mark.parametrize("dataset_type", [t for t in mf.DATASET_TYPES + mf.GEAR_ONLY_DATASET_TYPES if t != "gosling"])
+def test_log_transformation_is_required_for_expression_datasets(dataset_type):
+    field = mf.FIELDS_BY_NAME["log_transformation"]
+    assert field.is_required({"dataset_type": dataset_type})
+    # Required too while the dataset type is still blank
+    assert field.is_required({})
+
+
+def test_log_transformation_is_not_required_for_gosling():
+    assert not mf.FIELDS_BY_NAME["log_transformation"].is_required({"dataset_type": "gosling"})
 
 
 # ---------------------------------------------------------------- assay filled in by gEAR (#390)

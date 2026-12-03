@@ -19,7 +19,8 @@ class MetadataValidator:
     along with the expression data file
     """
     def __init__( self ):
-        self.required_atts = [f.name for f in mf.FIELDS if f.required]
+        # Fields required before anything else is known (a required_unless field counts)
+        self.required_atts = [f.name for f in mf.FIELDS if f.is_required({})]
 
     @staticmethod
     def validate_values(values: dict) -> tuple[dict, dict]:

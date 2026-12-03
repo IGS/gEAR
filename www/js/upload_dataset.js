@@ -98,7 +98,24 @@ const setMetadataValue = (fieldName, value) => {
  */
 const isMetadataFieldRequired = (field) => {
     if (field.required) return true;
+    if (Object.keys(field.required_unless ?? {}).length) {
+        return !Object.entries(field.required_unless).some(([other, unwanted]) => getMetadataValue(other) === unwanted);
+    }
     return Object.entries(field.required_if).some(([other, wanted]) => getMetadataValue(other) === wanted);
+}
+
+/**
+ * Shows the required marker (*) of a field that is only sometimes required, such as the log
+ * transformation (not asked for with epigenome datasets), only while the field is required.
+ */
+const updateConditionalRequiredMarkers = () => {
+    for (const field of metadataFields) {
+        const isConditional = Object.keys(field.required_if).length || Object.keys(field.required_unless ?? {}).length;
+        if (field.required || !isConditional) continue;
+
+        const label = document.querySelector(`label[for="${metadataElement(field.name).id}"]`);
+        label?.querySelector('.js-required-marker')?.classList.toggle('is-hidden', !isMetadataFieldRequired(field));
+    }
 }
 
 /**
@@ -112,6 +129,7 @@ const loadMetadataFields = async () => {
     annotationReleaseMaxLength = data.annotation_release_max_length;
     geoIdMaxLength = data.geo_id_max_length;
     deviceRoot = data.device_root;
+    updateConditionalRequiredMarkers();
 
     // Stop typing past the database column widths (GitHub #1323). Values filled in from a
     // spreadsheet can still be longer, and validateMetadataForm reports those.
@@ -2200,6 +2218,7 @@ document.getElementById('metadata-pi-name-use-contact').addEventListener('click'
 
 metadataElement('dataset_type').addEventListener('change', (e) => {
     toggleMicroarrayFields();
+    updateConditionalRequiredMarkers();
     document.getElementById("btn-spatial-format-selector").disabled = true;
     if (e.target.value === 'spatial') {
         document.getElementById("btn-spatial-format-selector").disabled = false;

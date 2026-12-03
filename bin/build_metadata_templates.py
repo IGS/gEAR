@@ -41,6 +41,10 @@ EXAMPLE_OVERRIDES = {
 def requirement_label(f: mf.MetadataField) -> str:
     if f.required:
         return "Y"
+    if f.required_unless:
+        # Dataset types are shown by their user-facing labels (gosling as epigenome)
+        return "Y unless " + ", ".join(f"{other} is '{mf.DATASET_TYPE_LABELS.get(value, value)}'"
+                                       for other, value in f.required_unless.items())
     if f.required_if:
         return "Y if " + ", ".join(f"{other} is '{value}'" for other, value in f.required_if.items()) + ", N if not"
     return "N"

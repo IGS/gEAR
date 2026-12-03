@@ -139,6 +139,8 @@ class MetadataField:
     required: bool = False
     # Required only when another field has the given value, e.g. {"dataset_type": "microarray"}
     required_if: dict = field(default_factory=dict)
+    # Required unless another field has the given value, e.g. {"dataset_type": "gosling"}
+    required_unless: dict = field(default_factory=dict)
     max_length: int | None = None
     # Regex the (normalized) value must match in full
     pattern: str | None = None
@@ -154,7 +156,14 @@ class MetadataField:
         """Return True if this field is required, given the other submitted values."""
         if self.required:
             return True
-        return any(values.get(other) == wanted for other, wanted in self.required_if.items())
+
+        # Compare canonical values, so a dataset type given by its label ("epigenome") still matches
+        def other_value(other):
+            return normalize_value(other, values.get(other))
+
+        if self.required_unless:
+            return not any(other_value(other) == unwanted for other, unwanted in self.required_unless.items())
+        return any(other_value(other) == wanted for other, wanted in self.required_if.items())
 
     def to_json(self) -> dict:
         """Serializable form of this field, for the uploader form."""
@@ -283,7 +292,8 @@ FIELDS = (
         name="log_transformation",
         instructions="Log transformation applied to the values. A log of x+1 counts as that log: scanpy's sc.pp.log1p and Seurat's NormalizeData use the natural log. No Transformation means the values are not logged; say in normalization_method whether they are raw counts or normalized.",
         example="No Transformation",
-        required=True, choices=LOG_TRANSFORMATIONS, column="log_transformation",
+        # Epigenome (Gosling) tracks aren't an expression matrix, so no tool reads their log transformation
+        required_unless={"dataset_type": "gosling"}, choices=LOG_TRANSFORMATIONS, column="log_transformation",
     ),
     MetadataField(
         name="primary_analysis_completed",
