@@ -14,6 +14,7 @@ import scanpy as sc
 import scipy.sparse
 from flask import request
 from flask_restful import Resource
+from gear.expression_scale import expression_scale
 from gear.plotting import PlotError
 
 from .common import clip_expression_values, create_projection_adata, parse_color_bounds
@@ -215,5 +216,8 @@ class SvgData(Resource):
             "success": success,
             "message": message,
             "scores": scores,
+            # Scale of the expression values, for the color legend's title (#1406).
+            #  Projected pattern weights are not expression, so they have no scale.
+            "expression_scale": None if projection_id else expression_scale(dataset.log_transformation),
             **df.to_dict()
         }

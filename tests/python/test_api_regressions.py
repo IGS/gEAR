@@ -28,6 +28,7 @@ from resources import (
     h5ad,
     plotly_data,
     spatial_scanpy_data,
+    svg_data,
     tsne_data,
 )
 
@@ -1271,3 +1272,43 @@ class TestIssue1406MultigeneExpressionScale:
         result = plot(self.LOG2, projection=True)
         assert self.colorbar_title(result, "heatmap") == "Expr."
         assert result["expression_scale"] is None
+
+
+# ---------------------------------------------------------------- #1406: expression scale on SVG plots
+
+class TestIssue1406SvgExpressionScale:
+    """The SVG endpoint reports the scale of its expression values, for the color legend's title."""
+
+    LOG2 = mf.LOG_TRANSFORMATIONS[2]
+
+    def get(self, tmp_path, monkeypatch, stored, projection=False):
+        h5_path = tmp_path / "DS1.h5ad"
+        obs = pd.DataFrame({"cell_type": pd.Categorical(["a", "a", "b"])}, index=["t1", "t2", "t3"])
+        var = pd.DataFrame({"gene_symbol": ["G1", "G2"]}, index=["E1", "E2"])
+        X = np.array([[1, 10], [3, 20], [5, 30]], dtype=np.float32)
+        anndata.AnnData(X=X, obs=obs, var=var).write_h5ad(h5_path)
+
+        dataset = types.SimpleNamespace(id="DS1", log_transformation=stored, get_file_path=lambda: str(h5_path))
+        monkeypatch.setattr(svg_data.geardb, "get_dataset_by_id", lambda *a, **k: dataset)
+        query = "gene=G1"
+        if projection:
+            monkeypatch.setattr(svg_data, "create_projection_adata", lambda adata, *a, **k: adata)
+            query += "&projection_id=P1"
+        client = make_client(svg_data.SvgData, "/plot/<dataset_id>/svg")
+        result = ok_json(client.get(f"/plot/DS1/svg?{query}"))
+        assert result["success"] == 1, result["message"]
+        return result
+
+    def test_logged_dataset_reports_stored_scale(self, tmp_path, monkeypatch):
+        """Regression for #1406: an SVG of a logged dataset reports its stored scale for the legend."""
+        result = self.get(tmp_path, monkeypatch, self.LOG2)
+        assert result["expression_scale"] == {"log_base": "2", "label": "log2", "source": "stored"}
+
+    @pytest.mark.parametrize("stored", ["No Transformation", None])
+    def test_unlogged_or_unknown_reports_no_scale(self, tmp_path, monkeypatch, stored):
+        """Regression for #1406: raw and not-yet-backfilled datasets report no scale."""
+        assert self.get(tmp_path, monkeypatch, stored)["expression_scale"] is None
+
+    def test_projection_reports_no_scale(self, tmp_path, monkeypatch):
+        """Regression for #1406: projected pattern weights are not expression, so they have no scale."""
+        assert self.get(tmp_path, monkeypatch, self.LOG2, projection=True)["expression_scale"] is None

@@ -354,7 +354,7 @@ def write_svg_h5ad(path, with_cell_type=True, symbols=("G1", "G2")):
 @pytest.fixture
 def svg_client(tmp_path, monkeypatch):
     h5_path = tmp_path / "DS1.h5ad"
-    dataset = types.SimpleNamespace(id="DS1", get_file_path=lambda: str(h5_path))
+    dataset = types.SimpleNamespace(id="DS1", log_transformation=None, get_file_path=lambda: str(h5_path))
     monkeypatch.setattr(svg_data.geardb, "get_dataset_by_id", lambda dataset_id: dataset if dataset_id == "DS1" else None)
     client = make_client(svg_data.SvgData, "/plot/<dataset_id>/svg")
     client.h5_path = h5_path

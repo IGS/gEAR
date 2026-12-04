@@ -8170,6 +8170,12 @@ components:
               type: object
               description: '{min, max} from vmin/vmax; present only when either is given non-empty.'
               additionalProperties: true
+        expression_scale:
+          allOf:
+          - $ref: '#/components/schemas/ApiExpressionScale'
+          nullable: true
+          description: Scale of the expression values, appended to the color legend title, e.g. "Gene-level
+            expression (log2)". Null for projections and unknown or raw scales (#1406).
         data:
           type: object
           additionalProperties:
