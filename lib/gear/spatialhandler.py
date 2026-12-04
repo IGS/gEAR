@@ -21,6 +21,7 @@ import pandas as pd
 import spatialdata as sd
 import spatialdata_io as sdio
 import xarray
+from gear.metadata_fields import SPATIAL_NORMALIZATION_METHOD
 from gear.utils.gene_mapping import update_var_with_ensembl_ids
 from gear.utils.job_coordination import raise_if_upload_deleted
 from spatialdata.transformations import (
@@ -262,7 +263,7 @@ class SpatialHandler(ABC):
     """
 
     NORMALIZED_TABLE_NAME = "table"
-    NORMALIZATION_METHOD = "Total-count normalization to the median cell total (scanpy normalize_total)"
+    NORMALIZATION_METHOD = SPATIAL_NORMALIZATION_METHOD
 
     def __init__(self):
         self._adata = None

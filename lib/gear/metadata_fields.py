@@ -43,6 +43,10 @@ LOG_BASE_NAMES = {
 }
 LOG_BASES = {"e": math.e, "2": 2.0, "10": 10.0}
 
+# The normalization_method of a spatial dataset whose raw counts gEAR normalized and natural-logged
+#  at upload (scanpy normalize_total, then log1p; #1407)
+SPATIAL_NORMALIZATION_METHOD = "Total-count normalization to the median cell total (scanpy normalize_total)"
+
 # Other ways people write a log transformation, keyed in lowercase without spaces. A pseudocount
 #  (x+1) doesn't change the choice.
 LOG_TRANSFORMATION_SHORTCUTS = {

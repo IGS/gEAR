@@ -2,7 +2,7 @@
 
 """
 backfill_log_transformation.py - Fill in the log transformation of datasets uploaded before
-gEAR asked for it (#390, #1385).
+gEAR asked for it (#390, #1385), and for spatial datasets also the normalization method (#1407).
 
 The comparison tool and the multigene plots read dataset.log_transformation so they don't log a
 dataset's values a second time. Datasets uploaded before #390 have NULL there. This script works
@@ -23,7 +23,12 @@ A value is filled in only when the evidence agrees: the values alone are decisiv
 names a log base, or the text or the list names a log base and the values look logged (small,
 positive and not whole numbers).
 Everything else is left for a curator, with the reason, in a CSV report. Epigenome (Gosling)
-datasets are skipped, since they aren't an expression matrix. Spatial datasets are skipped for now.
+datasets are skipped, since they aren't an expression matrix.
+
+Spatial datasets are read from the table in their .zarr store (www/datasets/spatial/<id>.zarr).
+Until #1407, every spatial upload without a UMAP was normalized and natural-logged by gEAR, and the
+platform files hold raw counts, so a spatial dataset found to be natural-logged was normalized by
+gEAR. Those also get gEAR's normalization method, where normalization_method is empty.
 
 Without --apply it only writes the report (a dry run). With --apply it also updates the datasets
 it is confident about, in one transaction, setting metadata_source to 'backfill' where it is empty.
@@ -86,9 +91,8 @@ FOLD_CHANGE_PATTERN = r"\blog[\s_-]*(?:2|10|e)?[\s_-]*(?:fold[\s-]*changes?|fc)\
 # dataset.math_default values that name a transformation. 'raw' was written for every upload, so it says nothing.
 MATH_DEFAULTS = {"log2": LOG2, "log10": LOG10}
 
-# Dataset types that aren't an expression matrix, and the ones this script can't read yet
+# Dataset types that aren't an expression matrix
 NOT_EXPRESSION_TYPES = {"gosling", "epiviz"}
-UNSUPPORTED_TYPES = {"spatial"}
 
 
 @dataclass
@@ -109,6 +113,8 @@ class PlanRow:
     action: str
     log_transformation: str | None
     reason: str
+    # Set only for spatial datasets gEAR normalized; written only where normalization_method is empty
+    normalization_method: str | None = None
 
 
 def infer_from_values(X) -> DataGuess:
@@ -215,19 +221,45 @@ def decide(data: DataGuess, text_value: str | None, listed: bool,
     return None, f"{sources} say {value}, but the values don't confirm it ({data.reason})"
 
 
+def sample_rows(n_obs: int, n_cells: int):
+    """Indexes of up to n_cells evenly spaced cells out of n_obs."""
+    return np.unique(np.linspace(0, n_obs - 1, min(n_cells, n_obs)).astype(int))
+
+
 def read_sample(dataset_id: str, n_cells: int = DEFAULT_CELLS):
-    """Evenly spaced cells from a dataset's .h5ad file (keeping sparse data sparse), or None if there is no file."""
+    """
+    Evenly spaced cells from a dataset's expression values (keeping sparse data sparse), or None if
+    there is no file. Reads the .h5ad file, or for spatial datasets the table in the .zarr store.
+    """
     import anndata
 
     path = DATASETS_DIR / f"{dataset_id}.h5ad"
     if not path.exists():
-        return None
+        return read_spatial_sample(dataset_id, n_cells)
     adata = anndata.read_h5ad(path, backed="r")
     try:
-        rows = np.unique(np.linspace(0, adata.n_obs - 1, min(n_cells, adata.n_obs)).astype(int))
-        return adata.X[rows]
+        return adata.X[sample_rows(adata.n_obs, n_cells)]
     finally:
         adata.file.close()
+
+
+def read_spatial_sample(dataset_id: str, n_cells: int = DEFAULT_CELLS):
+    """
+    Evenly spaced cells from the table of a spatial dataset's .zarr store, or None if there is none.
+    Only the sampled rows of X are read, not the whole table.
+    """
+    import zarr
+    from anndata.io import sparse_dataset
+
+    path = DATASETS_DIR / "spatial" / f"{dataset_id}.zarr" / "tables" / "table"
+    if not path.exists():
+        return None
+    X = zarr.open_group(path, mode="r")["X"]
+    if isinstance(X, zarr.Group):
+        # Sparse matrices are stored as a group (data, indices, indptr)
+        X = sparse_dataset(X)
+        return X[sample_rows(X.shape[0], n_cells)]
+    return X.oindex[sample_rows(X.shape[0], n_cells), :]
 
 
 def plan(cursor, sample_of=read_sample) -> list:
@@ -247,30 +279,42 @@ def plan(cursor, sample_of=read_sample) -> list:
         if dtype in NOT_EXPRESSION_TYPES:
             rows.append(row("skip", None, "Epigenome tracks aren't an expression matrix"))
             continue
-        if dtype in UNSUPPORTED_TYPES:
-            rows.append(row("skip", None, f"{dtype.capitalize()} datasets aren't checked by this script yet"))
-            continue
         sample = sample_of(dataset_id)
         if sample is None:
-            rows.append(row("skip", None, "No expression file (.h5ad) found"))
+            store = ".zarr store" if dtype == "spatial" else ".h5ad"
+            rows.append(row("skip", None, f"No expression file ({store}) found"))
             continue
 
         text_value, _words = infer_from_text(title, ldesc)
         value, reason = decide(infer_from_values(sample), text_value, dataset_id in LOG10_TRANSFORMED_DATASETS,
                                from_math_default(math_default))
-        rows.append(row("apply" if value else "review", value, reason))
+        planned = row("apply" if value else "review", value, reason)
+        if dtype == "spatial" and value == LN:
+            planned.normalization_method = mf.SPATIAL_NORMALIZATION_METHOD
+        rows.append(planned)
     return rows
 
 
 def backfill(cursor, apply: bool = False, sample_of=read_sample) -> list:
     """
     Plan, and with apply=True fill in the confident values. A dataset that got a value in the
-    meantime is left as it is. The caller commits.
+    meantime is left as it is, and so is a normalization method someone already entered. The caller
+    commits.
     """
     rows = plan(cursor, sample_of)
     if apply:
         for row in rows:
-            if row.action == "apply":
+            if row.action != "apply":
+                continue
+            if row.normalization_method:
+                cursor.execute("""
+                    UPDATE dataset
+                       SET log_transformation = %s,
+                           normalization_method = COALESCE(NULLIF(normalization_method, ''), %s),
+                           metadata_source = COALESCE(metadata_source, 'backfill')
+                     WHERE log_transformation IS NULL AND id = %s
+                """, (row.log_transformation, row.normalization_method, row.dataset_id))
+            else:
                 cursor.execute("""
                     UPDATE dataset
                        SET log_transformation = %s, metadata_source = COALESCE(metadata_source, 'backfill')
@@ -283,9 +327,11 @@ def write_report(rows: list, path) -> None:
     """Write every planned dataset, with its action and reason, to a CSV file for curators."""
     with open(path, "w", newline="") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["dataset_id", "title", "dtype", "action", "log_transformation", "reason"])
+        writer.writerow(["dataset_id", "title", "dtype", "action", "log_transformation", "normalization_method",
+                         "reason"])
         for row in rows:
-            writer.writerow([row.dataset_id, row.title, row.dtype, row.action, row.log_transformation, row.reason])
+            writer.writerow([row.dataset_id, row.title, row.dtype, row.action, row.log_transformation,
+                             row.normalization_method, row.reason])
 
 
 def main():
@@ -319,6 +365,9 @@ def main():
     for (action, value), count in sorted(counts.items(), key=lambda item: (item[0][0], str(item[0][1]))):
         if action == "apply":
             print(f"{verb} '{value}' on {count} dataset(s)")
+    normalized = sum(1 for row in rows if row.action == "apply" and row.normalization_method)
+    if normalized:
+        print(f"{verb} gEAR's normalization method on {normalized} spatial dataset(s), where it is empty")
     for action, label in (("review", "Left for a curator to review"), ("skip", "Skipped")):
         total = sum(count for (a, _v), count in counts.items() if a == action)
         if total:

@@ -16,6 +16,7 @@ NONE = "No Transformation"
 LN = "natural log transformation"
 LOG2 = "log2 transformation"
 LOG10 = "log10 transformation"
+SPATIAL_METHOD = "Total-count normalization to the median cell total (scanpy normalize_total)"
 
 
 @pytest.fixture(scope="module")
@@ -237,6 +238,7 @@ ROWS = [
     ("D4", "Scaled data", "log2 values", "bulk-rnaseq", "raw"),
     ("D5", "Epigenome tracks", None, "gosling", "raw"),
     ("D6", "Spatial study", None, "spatial", "raw"),
+    ("D9", "Spatial study with a UMAP", None, "spatial", "raw"),
     ("D7", "Missing file", None, "single-cell-rnaseq", "raw"),
     (LISTED_ID, "Listed dataset", None, "bulk-rnaseq", "raw"),
     ("D8", "Bulk study", None, "bulk-rnaseq", "log2"),
@@ -249,6 +251,10 @@ def fake_samples():
     scaled = rng.normal(size=(5, 40))
     return {
         "D1": np.log1p(normalized(counts())),
+        # Spatial upload logged by gEAR: normalize_total to the median cell total, then log1p
+        "D6": np.log1p(normalized(counts(), target_sum=np.median(counts().sum(axis=1)))),
+        # Spatial upload that came with a UMAP, which gEAR left as raw counts
+        "D9": counts(),
         "D2": counts(),
         "D3": np.vstack([rng.permutation(rma) for _ in range(6)]),
         "D4": scaled,
@@ -268,7 +274,12 @@ def test_plan(backfill):
     # Negative values: the text says log2, but the values may have been scaled since
     assert rows["D4"].action == "review"
     assert rows["D5"].action == "skip" and "epigenome" in rows["D5"].reason.lower()
-    assert rows["D6"].action == "skip" and "spatial" in rows["D6"].reason.lower()
+    # Regression for #1407: spatial datasets are checked like the others
+    assert (rows["D6"].action, rows["D6"].log_transformation) == ("apply", LN)
+    assert (rows["D9"].action, rows["D9"].log_transformation) == ("apply", NONE)
+    # Only the spatial dataset gEAR normalized gets gEAR's normalization method
+    assert rows["D6"].normalization_method == SPATIAL_METHOD
+    assert rows["D9"].normalization_method is None and rows["D1"].normalization_method is None
     assert rows["D7"].action == "skip" and "file" in rows["D7"].reason.lower()
     assert (rows[LISTED_ID].action, rows[LISTED_ID].log_transformation) == ("apply", LOG10)
     # Negative values alone would need review, but math_default was set to log2 on purpose
@@ -301,6 +312,17 @@ def test_apply_updates_only_confident_rows_that_are_still_empty(backfill):
         assert "COALESCE(metadata_source" in query
 
 
+def test_apply_fills_only_an_empty_normalization_method(backfill):
+    """Regression for #1407: a spatial dataset gEAR normalized gets its normalization method only where it is empty."""
+    cursor = FakeCursor(ROWS)
+    backfill.backfill(cursor, apply=True, sample_of=fake_samples().get)
+    with_method = [(query, params) for query, params in cursor.updates() if "normalization_method" in query]
+    assert [params for _query, params in with_method] == [(LN, SPATIAL_METHOD, "D6")]
+    (query, _params) = with_method[0]
+    assert "normalization_method = COALESCE(NULLIF(normalization_method, ''), %s)" in query
+    assert "log_transformation IS NULL" in query
+
+
 def test_report_lists_every_dataset(backfill, tmp_path):
     rows = backfill.plan(FakeCursor(ROWS), sample_of=fake_samples().get)
     path = tmp_path / "report.csv"
@@ -309,7 +331,8 @@ def test_report_lists_every_dataset(backfill, tmp_path):
     with open(path, newline="") as fh:
         report = list(csv.DictReader(fh))
     assert [r["dataset_id"] for r in report] == [row.dataset_id for row in rows]
-    assert {"dataset_id", "title", "dtype", "action", "log_transformation", "reason"} <= set(report[0])
+    assert {"dataset_id", "title", "dtype", "action", "log_transformation", "normalization_method",
+            "reason"} <= set(report[0])
 
 
 @pytest.mark.parametrize("sparse", [False, True], ids=["dense", "sparse"])
@@ -325,3 +348,25 @@ def test_read_sample_reads_evenly_spaced_cells(backfill, tmp_path, monkeypatch, 
     assert scipy.sparse.issparse(sample) == sparse
     assert backfill.infer_from_values(sample).value == LN
     assert backfill.read_sample("MISSING") is None
+
+
+@pytest.mark.parametrize("sparse", [False, True], ids=["dense", "sparse"])
+def test_read_sample_reads_a_spatial_table(backfill, tmp_path, monkeypatch, sparse):
+    """Regression for #1407: a spatial dataset's values are read from the table in its .zarr store."""
+    import anndata
+    X = np.log1p(normalized(counts(n_cells=30)))
+    adata = anndata.AnnData(X=scipy.sparse.csr_matrix(X) if sparse else X)
+    adata.write_zarr(tmp_path / "spatial" / "SP1.zarr" / "tables" / "table")
+    monkeypatch.setattr(backfill, "DATASETS_DIR", tmp_path)
+
+    sample = backfill.read_sample("SP1", n_cells=10)
+    assert sample.shape == (10, X.shape[1])
+    assert scipy.sparse.issparse(sample) == sparse
+    assert backfill.infer_from_values(sample).value == LN
+
+
+def test_spatial_dataset_without_a_store_is_skipped(backfill, tmp_path, monkeypatch):
+    """Regression for #1407: a spatial dataset whose .zarr store is missing is skipped, not an error."""
+    monkeypatch.setattr(backfill, "DATASETS_DIR", tmp_path)
+    (row,) = backfill.plan(FakeCursor([("SP2", "Spatial study", None, "spatial", "raw")]))
+    assert row.action == "skip" and "file" in row.reason.lower()
