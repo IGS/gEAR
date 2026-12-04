@@ -169,7 +169,8 @@ const axisScaleSuffix = (data) => data?.expression_scale ? ` (${data.expression_
 
 /**
  * Sets the "Report output as" option for the chosen dataset. If its values were logged before
- * upload, they are plotted as stored, so the option is locked to raw values and a note says why.
+ * upload, they are plotted as stored, so the option is locked to an "As stored (<scale>)" choice
+ * that is shown only then, and a note says why.
  *
  * @param {string|null} logTransformation - The dataset's stored log_transformation.
  */
@@ -178,8 +179,17 @@ const applyStoredLogTransformation = (logTransformation) => {
 	const noteElt = document.getElementById("log-base-note");
 	const storedLabel = STORED_SCALE_LABELS[logTransformation];
 
+	// Remove the "As stored" choice left by a previously chosen logged dataset
+	const wasLocked = logBaseElt.disabled;
+	document.getElementById("log-base-stored")?.remove();
+
 	if (storedLabel) {
-		logBaseElt.value = "raw";
+		// The CGI ignores the requested log for logged data, so this value only labels the menu
+		const storedOption = new Option(`As stored (${storedLabel})`, "stored", true, true);
+		storedOption.id = "log-base-stored";
+		storedOption.dataset.testid = "log-base-stored-option";
+		logBaseElt.prepend(storedOption);
+		logBaseElt.value = "stored";
 		logBaseElt.disabled = true;
 		noteElt.textContent = `This dataset's values are already ${storedLabel}-transformed, so they are plotted as stored.`;
 		noteElt.classList.remove("is-hidden");
@@ -187,7 +197,7 @@ const applyStoredLogTransformation = (logTransformation) => {
 	}
 
 	// Only restore the default if the previous dataset had locked the option
-	if (logBaseElt.disabled) {
+	if (wasLocked) {
 		logBaseElt.disabled = false;
 		logBaseElt.value = "2";
 	}
@@ -727,13 +737,14 @@ const plotDataToGraph = (data) => {
 		plotData.push(dataObj);
 	}
 
+	// Plotly.js 3 ignores a plain string title, so each title is given as {text}
 	const layout = {
-		title: titleText || "Dataset Comparison",
+		title: { text: titleText || "Dataset Comparison" },
 		xaxis: {
-			title: xaxisText || data.condition_x.join(", ") + axisScaleSuffix(data),
+			title: { text: xaxisText || data.condition_x.join(", ") + axisScaleSuffix(data) },
 		},
 		yaxis: {
-			title: yaxisText || data.condition_y.join(", ") + axisScaleSuffix(data),
+			title: { text: yaxisText || data.condition_y.join(", ") + axisScaleSuffix(data) },
 		},
 		annotations: [],
 		hovermode: "closest",

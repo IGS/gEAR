@@ -360,6 +360,19 @@ class TestH5adDatasetListShareId:
         assert self.ids(result.json()) == {"user": [], "public": ["PUB"], "shared_with_user": []}
 
 
+class TestIssue1385DatasetListLogTransformation:
+    DB = {"sessions": SESSIONS, "datasets": [
+        {"id": "LOG10", "owner_id": 1, "dtype": "bulk-rnaseq", "log_transformation": "log10 transformation"},
+        {"id": "UNKNOWN", "owner_id": 1, "dtype": "bulk-rnaseq"},
+    ]}
+
+    def test_datasets_carry_their_log_transformation(self):
+        """Regression for #1385: the comparison page locks "Report output as" from each listed dataset's log_transformation."""
+        body = run_cgi("get_h5ad_dataset_list.cgi", db=self.DB, query={"session_id": "owner", "tool": "compare-tool"}).json()
+        listed = {d["id"]: d["log_transformation"] for d in body["user"]["datasets"]}
+        assert listed == {"LOG10": "log10 transformation", "UNKNOWN": None}
+
+
 class TestH5adDatasetListTypes:
     """Each tool passes its name so only the dataset types it supports are listed (lib/gear/analysis_tools.py)."""
     DB = {"sessions": SESSIONS, "datasets": [

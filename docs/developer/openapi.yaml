@@ -3230,6 +3230,7 @@ paths:
                   - '2'
                   - '10'
                   description: Log base; anything else means none. Ignored for datasets whose values are already logged.
+                    The page sends "raw" for none, and "stored" for an already-logged dataset, whose option it locks.
                 statistical_test:
                   type: string
                   enum:

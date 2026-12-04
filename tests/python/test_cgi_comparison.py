@@ -165,7 +165,8 @@ class TestStoredLogTransformation:
     """The comparison reads dataset.log_transformation instead of assuming unlogged values."""
 
     @pytest.mark.parametrize("stored, _base, _label", LOGGED_DATASETS)
-    @pytest.mark.parametrize("requested", ["2", "10"])
+    # "stored" is what the page sends once it locks the option to "As stored"
+    @pytest.mark.parametrize("requested", ["2", "10", "stored"])
     def test_logged_dataset_is_not_logged_again(self, stored, _base, _label, requested):
         """Regression for #1385: means of an already-logged dataset are plotted as stored, whatever log base the page asks for."""
         body = compare(db=db_with_log_transformation(stored), log_transformation=requested)
