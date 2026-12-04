@@ -20,6 +20,7 @@ from flask import request
 from flask_restful import Resource
 from gear import plot_types
 from gear.colorblind import CONTINUOUS_CMAP, categorical_colors
+from gear.expression_scale import expression_scale
 from gear.plotting import PlotError, generate_plot, plotly_color_map
 from plotly.utils import PlotlyJSONEncoder
 
@@ -528,13 +529,18 @@ class PlotlyData(Resource):
                 kwargs['traces']['marker']['size'] = int(markersize)
 
 
+        # Scale of the plotted expression values, named in the default titles (#1406).
+        # Projections plot pattern weights, not expression, so they have no expression scale.
+        scale = None if projection_id else expression_scale(ds.log_transformation)
+        scale_suffix = f" ({scale['label']})" if scale else ""
+
         x_title = x_title if x_title else x_axis
 
         # Modification to y_axis title if title not provided
         if not y_title:
             y_title = y_axis
             if y_axis == "raw_value":
-                y_title = "expression of {}".format(gene_symbol)
+                y_title = "expression of {}{}".format(gene_symbol, scale_suffix)
                 if projection_id is not None:
                     y_title = "relative " + y_title
 
@@ -542,9 +548,14 @@ class PlotlyData(Resource):
         if plot_type == "scatter3d" and not z_title:
             z_title = z_axis
             if z_axis == "raw_value":
-                z_title = "expression of {}".format(gene_symbol)
+                z_title = "expression of {}{}".format(gene_symbol, scale_suffix)
                 if projection_id is not None:
                     z_title = "relative " + z_title
+
+        # Coloring by expression: title the colorbar with the gene and scale instead of "raw_value"
+        if color_name == "raw_value" and projection_id is None:
+            colorbar = kwargs["coloraxes"].setdefault("colorbar", {})
+            colorbar.setdefault("title", {"text": gene_symbol + scale_suffix})
 
         # Create plot
         try:
@@ -651,4 +662,5 @@ class PlotlyData(Resource):
             "reverse_palette":reverse_palette,
             "obs_filters": filters,
             "plot_order": order_res,
+            "expression_scale": scale,
         }

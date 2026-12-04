@@ -1251,14 +1251,14 @@ paths:
               $ref: '#/components/schemas/ApiMgTsneDataRequest'
       responses:
         '200':
-          description: '{success, message, image, image_format} as for /tsne. Errors (including an unknown plot_type,
+          description: '{success, message, image, image_format, expression_scale} as for /tsne. Errors (including an unknown plot_type,
             and a stale order or obs_filters key, whose message ends in "Please update curation.") return HTTP 200 with
             success -1.'
           content:
             application/json:
               schema:
                 oneOf:
-                - $ref: '#/components/schemas/ApiImageResponse'
+                - $ref: '#/components/schemas/ApiTsneImageResponse'
                 - $ref: '#/components/schemas/ApiErrorResponse'
         '400':
           description: reqparse type validation failure (bundle_errors).
@@ -1569,7 +1569,7 @@ paths:
               $ref: '#/components/schemas/ApiTsneDataRequest'
       responses:
         '200':
-          description: '{success, message, image, image_format}. image_format is "webp", "png" when the figure exceeds
+          description: '{success, message, image, image_format, expression_scale}. image_format is "webp", "png" when the figure exceeds
             the 16383 px WebP limit, or "pdf" when high_dpi is true. success is 2 when duplicate genes were deduplicated.
             Errors return HTTP 200 with success -1 (no gene symbol, dataset not found, analysis unavailable, cannot
             load AnnData, projection PlotError, missing gene_symbol column, gene/axis validation failure, unknown
@@ -1580,7 +1580,7 @@ paths:
             application/json:
               schema:
                 oneOf:
-                - $ref: '#/components/schemas/ApiImageResponse'
+                - $ref: '#/components/schemas/ApiTsneImageResponse'
                 - $ref: '#/components/schemas/ApiErrorResponse'
         '400':
           description: reqparse type validation failure (bundle_errors).
@@ -7500,6 +7500,39 @@ components:
         type: array
         items:
           type: string
+    ApiExpressionScale:
+      type: object
+      nullable: true
+      description: Log scale of the plotted expression values, from dataset.log_transformation (#1406). Null when
+        the data are unlogged, the dataset has no stored value yet, or the plot is a projection.
+      properties:
+        log_base:
+          type: string
+          enum:
+          - e
+          - '2'
+          - '10'
+        label:
+          type: string
+          enum:
+          - natural log
+          - log2
+          - log10
+        source:
+          type: string
+          enum:
+          - stored
+          - applied
+          description: '"stored": logged before upload. "applied": logged by the plotting tool.'
+    ApiTsneImageResponse:
+      description: ApiImageResponse plus the expression scale. When set, each expression colorbar is labeled with
+        its label, as a title above the bar.
+      allOf:
+      - $ref: '#/components/schemas/ApiImageResponse'
+      - type: object
+        properties:
+          expression_scale:
+            $ref: '#/components/schemas/ApiExpressionScale'
     ApiImageResponse:
       type: object
       description: Base64-encoded image response.
@@ -7723,7 +7756,7 @@ components:
         y_title:
           type: string
           nullable: true
-          description: Null when the auto-generated "expression of <gene>" title was used.
+          description: Null when the auto-generated "expression of <gene>" title (with any scale suffix) was used.
         vlines:
           type: array
           items:
@@ -7778,6 +7811,12 @@ components:
             items:
               type: string
           description: Category order for x_axis, color, facet columns.
+        expression_scale:
+          allOf:
+          - $ref: '#/components/schemas/ApiExpressionScale'
+          nullable: true
+          description: When set, the default y/z titles end in "(<label>)", and a colorbar for raw_value is titled
+            "<gene> (<label>)".
     ApiMgPlotlyDataRequest:
       type: object
       properties:
