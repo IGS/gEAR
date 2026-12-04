@@ -11,6 +11,7 @@ import shutil
 from pathlib import Path
 
 import geardb
+from gear import metadata_fields as mf
 from gear.anndata_processor import write_status
 from gear.metadata_fields import parse_taxon_id
 from gear.ontology import annotate_upload_obs
@@ -101,6 +102,25 @@ def process_spatial_synchronously(
             # Includes a truncated .tar.gz, which fails with EOFError rather than tarfile.ReadError
             raise ArchiveReadError(archive_error_message(e, filepath.name)) from e
 
+    def _compute_qc_and_embeddings():
+        """
+        Normalize and log the counts unless the uploader says they are already logged, then
+        record what gEAR applied in metadata.json, which the finalize step saves to the dataset (#1407).
+        """
+        with open(metadata_file, 'r') as f:
+            upload_metadata = json.load(f)
+
+        already_logged = upload_metadata.get("log_transformation") in mf.LOG_BASE_NAMES
+        spatial_obj.compute_qc_and_embeddings(already_logged=already_logged)
+        if not spatial_obj.applied_normalize_and_log1p:
+            return
+
+        # The dataset's fields describe the stored values, so they replace the uploader's answers
+        upload_metadata["log_transformation"] = "natural log transformation"
+        upload_metadata["normalization_method"] = spatial_obj.NORMALIZATION_METHOD
+        with open(metadata_file, 'w') as f:
+            json.dump(upload_metadata, f, indent=4)
+
     def _write_zarr():
         # Remove existing Zarr store if present; a safeguard in case a prior
         # attempt failed after the store was partially written.
@@ -135,7 +155,7 @@ def process_spatial_synchronously(
         (
             "Computing QC metrics and embeddings...",
             "computing QC metrics and embeddings",
-            spatial_obj.compute_qc_and_embeddings,
+            _compute_qc_and_embeddings,
         ),
         (
             "Flagging ambiguous observation types...",

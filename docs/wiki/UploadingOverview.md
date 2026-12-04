@@ -234,6 +234,8 @@ The [sample metadata template](https://umgear.org/user_templates/sample_metadata
 
 Spatial transcriptomic data from various platforms can be uploaded to gEAR. Set the "Dataset type" to "Spatial" in the metadata step. Then, in the upload step, choose "Spatial (in tar format)" and select your platform from the dropdown so gEAR knows what type of data to expect. Uploads are a tarball, either plain (".tar", as made by the `tar cvf` commands shown in the requirements) or gzipped (".tar.gz"); after selecting a platform, click "Show requirements" to see the files the tarball must contain and how they must be named. The files can sit at the top of the tarball or inside folders that every file shares (for example a tarball made with the full path to your data folder): gEAR removes those shared folders before checking for the required files.
 
+Spatial platforms export raw counts, so for most uploads choose "No transformation" as the log transformation. gEAR then normalizes each cell or spot to the median total count and takes the natural log (log of x+1), and records those as the dataset's normalization method and log transformation, in place of what you entered. If your data are already logged, choose that log instead: gEAR keeps your values as they are and does not log them again.
+
 Currently supported platforms:
 
 - CosMx SMI

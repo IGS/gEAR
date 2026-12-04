@@ -150,6 +150,15 @@ const toggleMicroarrayFields = () => {
 }
 
 /**
+ * Spatial uploads of raw counts are normalized and logged by gEAR (#1407), so the log
+ * transformation field explains that when the dataset type is spatial.
+ */
+const toggleSpatialLogHelp = () => {
+    const isSpatial = metadataElement('dataset_type').value === 'spatial';
+    document.getElementById('metadata-log-transformation-spatial-help').classList.toggle('is-hidden', !isSpatial);
+}
+
+/**
  * Fills the principal investigator suggestions with PI names already in gEAR, so a PI is chosen
  * instead of typed again with a different spelling. Each is shown with its institute, to tell
  * apart PIs who share a name. The field still takes a new name.
@@ -1967,6 +1976,7 @@ await initCommonUI();
 await initPage();
 await loadMetadataFields();
 toggleMicroarrayFields();
+toggleSpatialLogHelp();
 loadPiNameOptions();   // not awaited; the form doesn't need the suggestions to load
 loadMethodOptions();
 loadDeviceOptions();
@@ -2218,6 +2228,7 @@ document.getElementById('metadata-pi-name-use-contact').addEventListener('click'
 
 metadataElement('dataset_type').addEventListener('change', (e) => {
     toggleMicroarrayFields();
+    toggleSpatialLogHelp();
     updateConditionalRequiredMarkers();
     document.getElementById("btn-spatial-format-selector").disabled = true;
     if (e.target.value === 'spatial') {
