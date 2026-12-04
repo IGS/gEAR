@@ -12,12 +12,13 @@ let datasetId;
 let organismId;	// Used for saving as gene cart
 let compareData;;
 
-// dataset.log_transformation values for data that was logged before upload, and the log base
-// each one means. Those values are compared as stored instead of being logged again (#1385).
-const STORED_LOG_BASES = {
-	"natural log transformation": "e",
-	"log2 transformation": "2",
-	"log10 transformation": "10",
+// dataset.log_transformation values for data that was logged before upload, and the name of each
+// scale, as in gear.expression_scale. Those values are compared as stored instead of being logged
+// again (#1385).
+const STORED_SCALE_LABELS = {
+	"natural log transformation": "natural log",
+	"log2 transformation": "log2",
+	"log10 transformation": "log10",
 };
 let selectedGeneData;
 
@@ -147,31 +148,24 @@ const activateDatasetFromParam = async (urlParams, paramName, fetchInfoFn) => {
 
 
 /**
- * Returns the label for a log base: "ln" for "e", otherwise "log2" or "log10".
- *
- * @param {string} base - "e", "2" or "10".
- * @returns {string}
- */
-const logScaleName = (base) => base === "e" ? "ln" : `log${base}`;
-
-/**
  * Describes the scale the plotted x/y values of a comparison are on, for the settings summary.
  *
- * @param {Object} data - The comparison response, with plottedLogBase set by getComparisons.
- * @returns {string} For example "log2", "ln (as stored)" or "raw".
+ * @param {Object} data - The comparison response, whose expression_scale names the scale (#1406).
+ * @returns {string} For example "log2", "natural log (as stored)" or "raw".
  */
 const describePlottedScale = (data) => {
-	if (data?.data_log_base) return `${logScaleName(data.data_log_base)} (as stored)`;
-	return data?.plottedLogBase ? logScaleName(data.plottedLogBase) : "raw";
+	const scale = data?.expression_scale;
+	if (!scale) return "raw";
+	return scale.source === "stored" ? `${scale.label} (as stored)` : scale.label;
 }
 
 /**
- * Returns " (log2)", " (ln)", etc. to append to an axis title, or "" for unlogged values.
+ * Returns " (log2)", " (natural log)", etc. to append to an axis title, or "" for raw values.
  *
- * @param {Object} data - The comparison response, with plottedLogBase set by getComparisons.
+ * @param {Object} data - The comparison response, whose expression_scale names the scale (#1406).
  * @returns {string}
  */
-const axisScaleSuffix = (data) => data?.plottedLogBase ? ` (${logScaleName(data.plottedLogBase)})` : "";
+const axisScaleSuffix = (data) => data?.expression_scale ? ` (${data.expression_scale.label})` : "";
 
 /**
  * Sets the "Report output as" option for the chosen dataset. If its values were logged before
@@ -182,12 +176,12 @@ const axisScaleSuffix = (data) => data?.plottedLogBase ? ` (${logScaleName(data.
 const applyStoredLogTransformation = (logTransformation) => {
 	const logBaseElt = document.getElementById("log-base");
 	const noteElt = document.getElementById("log-base-note");
-	const storedBase = STORED_LOG_BASES[logTransformation];
+	const storedLabel = STORED_SCALE_LABELS[logTransformation];
 
-	if (storedBase) {
+	if (storedLabel) {
 		logBaseElt.value = "raw";
 		logBaseElt.disabled = true;
-		noteElt.textContent = `This dataset's values are already ${logScaleName(storedBase)}-transformed, so they are plotted as stored.`;
+		noteElt.textContent = `This dataset's values are already ${storedLabel}-transformed, so they are plotted as stored.`;
 		noteElt.classList.remove("is-hidden");
 		return;
 	}
@@ -484,8 +478,6 @@ const getComparisons = async (event) => {
 			throw new Error(data?.message || "Could not fetch dataset comparison. Please contact the gEAR team.");
 		}
 		compareData = data;
-		// The stored log base wins: the CGI doesn't log already-logged values again
-		compareData.plottedLogBase = data.data_log_base ?? (logTransformation === "raw" ? null : logTransformation);
 		plotDataToGraph(compareData);
 
 		// If any genes selected, update plot annotations (since plot was previously purged)

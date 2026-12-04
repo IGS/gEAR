@@ -6,12 +6,16 @@ get_dataset_comparison.cgi - Compare expression between two conditions of a data
 Input: dataset_id, compare_key, condition_x, condition_y, obs_filters (JSON dict of lists),
        fold_change_cutoff, std_dev_num_cutoff, log_transformation ("2"/"10"), statistical_test.
 Output: JSON {success, x, y, values, fold_changes, gene_ids, symbols, pvals_adj,
-        fold_change_std_dev, compare_key, condition_x, condition_y, data_log_base} or {success: 0, error}.
+        fold_change_std_dev, compare_key, condition_x, condition_y, data_log_base, expression_scale}
+        or {success: 0, error}.
 
 If the dataset's stored log_transformation says its values are already logged, data_log_base names
 that base ("e", "2" or "10"; otherwise null). The means are then returned as stored, ignoring the
 requested log_transformation, and each fold change is base ** |mean_x - mean_y| (#1385).
 Fold changes are always on the linear scale, larger over smaller.
+
+expression_scale (gear.expression_scale) is the scale of the returned x/y means: the stored log, or
+the requested log applied here, or null for raw values (#1406).
 """
 
 import cgi
@@ -30,6 +34,7 @@ sys.path.append(lib_path)
 import gear.metadata_fields as mf
 import geardb
 from gear.analysis import get_analysis
+from gear.expression_scale import expression_scale
 
 # This has a huge dependency stack of libraries. Occasionally, one of them has methods
 #  which prints debugging information on STDOUT, killing this CGI.  So here we redirect
@@ -305,6 +310,10 @@ def main():
     result['fold_change_std_dev'] = "{0:.2f}".format(fold_change_std_dev)
     result["compare_key"] = compare_key
     result["data_log_base"] = data_log_base
+    # Scale of the plotted means, for the page's axis labels (#1406): the stored log, else the log applied here
+    result["expression_scale"] = expression_scale(
+        ds.log_transformation, applied_log_base=str(log_base) if log_base else None
+    )
     result['condition_x'] = x_compare
     result['condition_y'] = y_compare
     sys.stdout = original_stdout

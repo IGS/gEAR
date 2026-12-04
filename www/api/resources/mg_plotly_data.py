@@ -18,6 +18,7 @@ import scipy.sparse
 from flask import request
 from flask_restful import Resource
 from gear.colorblind import CONTINUOUS_CMAP
+from gear.expression_scale import expression_scale
 from gear.legacy_log10_datasets import LOG10_TRANSFORMED_DATASETS
 from gear.mg_plotting import PlotError
 from gear.utils.resource_limits import catch_memory_error
@@ -198,17 +199,26 @@ class MGPlotlyData(Resource):
 
         # Ensure datasets are not doubly log-transformed (#1385). log_base is the log scale the values
         #  are already on ("e", "2" or "10"), or None for unlogged values, which the plots log2(x+1)-transform.
-        log_base = mf.LOG_BASE_NAMES.get(ds.log_transformation)
-        if ds.log_transformation is None and dataset_id in LOG10_TRANSFORMED_DATASETS:
-            log_base = "10"
+        stored_log_transformation = ds.log_transformation
+        if stored_log_transformation is None and dataset_id in LOG10_TRANSFORMED_DATASETS:
+            stored_log_transformation = "log10 transformation"
+        log_base = mf.LOG_BASE_NAMES.get(stored_log_transformation)
         de_log_base = log_base
 
-        # Projected pattern weights aren't expression values, so they are never transformed. They keep
-        #  their earlier treatment: labeled as log10 in the plots, and passed to the differential
+        # Scale of the plotted expression values, named in the dot plot, heatmap and violin labels (#1406).
+        #  Unlogged values are log2(x+1)-transformed by those plots, so their scale is an applied log2.
+        #  Volcano and quadrant plots show fold changes instead, so they report no scale.
+        scale = None
+        if plot_type in ["dotplot", "heatmap", "mg_violin"]:
+            scale = expression_scale(stored_log_transformation, applied_log_base="2")
+
+        # Projected pattern weights aren't expression values, so they are never transformed ("10" only
+        #  skips the log2 step), have no expression scale to label, and go to the differential
         #  expression tests as they are ("e" needs no conversion to natural log).
         if projection_id:
             log_base = "10"
             de_log_base = "e"
+            scale = None
 
         success = 1
         message = ""
@@ -532,7 +542,7 @@ class MGPlotlyData(Resource):
 
             try:
                 fig = mg.create_dot_plot(df, groupby_filters, log_base, title, colorscale, reverse_colorscale,
-                                         non_interactive=return_image, vmin=vmin, vmax=vmax)
+                                         non_interactive=return_image, vmin=vmin, vmax=vmax, expression_scale=scale)
             except PlotError as pe:
                 return {
                     'success': -1,
@@ -647,6 +657,7 @@ class MGPlotlyData(Resource):
                     , colorblind=bool(colorblind_mode)
                     , vmin=vmin
                     , vmax=vmax
+                    , expression_scale=scale
                     )
             except PlotError as pe:
                 return {
@@ -700,6 +711,7 @@ class MGPlotlyData(Resource):
                 , colorscale
                 , reverse_colorscale
                 , non_interactive=return_image
+                , expression_scale=scale
                 )
 
             # Add jitter-based args (to make beeswarm plot)
@@ -790,6 +802,7 @@ class MGPlotlyData(Resource):
                 , "message": message
                 , "image": img_b64
                 , "image_format": image_format
+                , "expression_scale": scale
             }
 
 
@@ -800,4 +813,5 @@ class MGPlotlyData(Resource):
             "success": success
             , "message": message
             , 'plot_json': json.loads(plot_json)
+            , "expression_scale": scale
         }

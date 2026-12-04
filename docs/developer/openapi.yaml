@@ -1195,8 +1195,10 @@ paths:
               $ref: '#/components/schemas/ApiMgPlotlyDataRequest'
       responses:
         '200':
-          description: '{success, message, plot_json}, or {success, message, image, image_format: "pdf"} when return_image
-            is set. success is 1, or 2 when a warning is in message (duplicate Ensembl IDs, quadrant genes filtered
+          description: '{success, message, plot_json, expression_scale}, or {success, message, image, image_format: "pdf",
+            expression_scale} when return_image is set. expression_scale (ApiExpressionScale) names the scale of a
+            dotplot, heatmap or mg_violin and is null for volcano, quadrant and projections; unlogged values are
+            log2(x+1)-transformed by those plots, so their scale is an applied log2 (#1406). success is 1, or 2 when a warning is in message (duplicate Ensembl IDs, quadrant genes filtered
             out). Quirk: when some requested genes are not found, gear.mg_plotting.create_dataframe_gene_mask sets
             `success = 2,` (a tuple), so success serializes as [2]. Errors return HTTP 200 with success -1: no JSON
             body, dataset/file not found, no categorical obs columns, no genes for dotplot/heatmap/mg_violin, fewer
@@ -1214,7 +1216,7 @@ paths:
             application/json:
               schema:
                 oneOf:
-                - $ref: '#/components/schemas/ApiPlotJsonResponse'
+                - $ref: '#/components/schemas/ApiMgPlotlyDataResponse'
                 - $ref: '#/components/schemas/ApiImageResponse'
                 - $ref: '#/components/schemas/ApiErrorResponse'
         '500':
@@ -3308,6 +3310,8 @@ paths:
                     - null
                     description: Log base the dataset's values were stored in (from dataset.log_transformation); null
                       when they aren't logged or it is unknown
+                  expression_scale:
+                    $ref: '#/components/schemas/ApiExpressionScale'
   /cgi/get_dataset_display.cgi:
     post:
       operationId: cgiGetDatasetDisplay
@@ -7554,6 +7558,14 @@ components:
           - webp
           - png
           description: Image format.
+    ApiMgPlotlyDataResponse:
+      description: ApiPlotJsonResponse plus the expression scale named in the plot labels (#1406).
+      allOf:
+      - $ref: '#/components/schemas/ApiPlotJsonResponse'
+      - type: object
+        properties:
+          expression_scale:
+            $ref: '#/components/schemas/ApiExpressionScale'
     ApiPlotJsonResponse:
       type: object
       properties:

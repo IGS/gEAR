@@ -844,7 +844,7 @@ class TestCuratorOptionMismatches:
 # dataset.log_transformation values for logged data, with the log base each one means and the
 #  name of that scale in plot labels
 LOGGED_DATASETS = [
-    ("natural log transformation", np.e, "ln"),
+    ("natural log transformation", np.e, "natural log"),
     ("log2 transformation", 2, "log2"),
     ("log10 transformation", 10, "log10"),
 ]
@@ -1195,3 +1195,79 @@ class TestIssue1406EmbeddingExpressionScale:
         client = make_client(getattr(tsne_data, resource), route)
         ok_json(client.post(route.replace("<dataset_id>", "DS1"), json=body))
         assert received.get("expression_scale") == self.LOG2_SCALE
+
+
+# ---------------------------------------------------------------- #1406: expression scale on multigene plots
+
+class TestIssue1406MultigeneExpressionScale:
+    """Multigene expression plots name the scale after the title ("Expression (log2)"), and report it."""
+
+    NATURAL, LOG2, LOG10 = mf.LOG_TRANSFORMATIONS[1:]
+    LOGGED = [(NATURAL, "e", "natural log"), (LOG2, "2", "log2"), (LOG10, "10", "log10")]
+    APPLIED_LOG2 = {"log_base": "2", "label": "log2", "source": "applied"}
+
+    @pytest.fixture
+    def plot(self, mg_plotly_data, monkeypatch):
+        """Returns a function that plots a dataset with the given stored log_transformation."""
+        def run(stored, dataset_id="DS1", projection=False, **body):
+            dataset = types.SimpleNamespace(id=dataset_id, dtype="single-cell-rnaseq", log_transformation=stored)
+            monkeypatch.setattr(mg_plotly_data.geardb, "get_dataset_by_id", lambda *a, **k: dataset)
+            monkeypatch.setattr(mg_plotly_data, "get_adata_from_analysis", lambda *a, **k: build_mg_adata())
+            if projection:
+                monkeypatch.setattr(mg_plotly_data, "create_projection_adata", lambda adata, *a, **k: adata)
+                body["projection_id"] = "P1"
+            client = make_client(mg_plotly_data.MGPlotlyData, "/plot/<dataset_id>/mg_plotly")
+            result = ok_json(client.post(f"/plot/{dataset_id}/mg_plotly", json={
+                "gene_symbols": ["G1", "G2"], "plot_type": "heatmap", "primary_col": "cluster", **body}))
+            assert result["success"] == 1, result["message"]
+            return result
+        return run
+
+    colorbar_title = staticmethod(TestIssue1385MultigeneStoredLogTransformation.colorbar_title)
+
+    @staticmethod
+    def violin_y_titles(result):
+        layout = result["plot_json"]["layout"]
+        axis_titles = [axis["title"]["text"] for key, axis in layout.items()
+                       if key.startswith("yaxis") and axis.get("title", {}).get("text")]
+        rotated = [a["text"] for a in layout.get("annotations", []) if a.get("textangle") == -90]
+        return axis_titles + rotated
+
+    @pytest.mark.parametrize("stored, log_base, label", LOGGED)
+    def test_logged_dataset_labels_and_reports_stored_scale(self, plot, stored, log_base, label):
+        """Regression for #1406: heatmap title and colorbar name the stored scale, and the response reports it."""
+        result = plot(stored)
+        assert result["plot_json"]["layout"]["title"]["text"] == f"Gene Expression ({label})"
+        assert self.colorbar_title(result, "heatmap") == f"Expr. ({label})"
+        assert result["expression_scale"] == {"log_base": log_base, "label": label, "source": "stored"}
+
+    @pytest.mark.parametrize("stored", [None, "No Transformation"])
+    def test_unlogged_or_unknown_reports_applied_log2(self, plot, stored):
+        """Regression for #1406: unlogged data are log2(x+1)-transformed by the plot, so the scale is an applied log2."""
+        result = plot(stored)
+        assert self.colorbar_title(result, "heatmap") == "Expr. (log2)"
+        assert result["expression_scale"] == self.APPLIED_LOG2
+
+    @pytest.mark.parametrize("stored, _log_base, label", LOGGED)
+    def test_dotplot_colorbar_names_scale(self, plot, stored, _log_base, label):
+        """Regression for #1406: the dot plot colorbar puts the scale after "Mean Expression"."""
+        result = plot(stored, plot_type="dotplot")
+        assert self.colorbar_title(result, "scatter") == f"Mean Expression ({label})"
+
+    @pytest.mark.parametrize("stored, _log_base, label", LOGGED)
+    def test_violin_y_title_names_scale(self, plot, stored, _log_base, label):
+        """Regression for #1406: the violin plot's expression axis puts the scale after "Expression"."""
+        result = plot(stored, plot_type="mg_violin")
+        assert self.violin_y_titles(result) == [f"Expression ({label})"]
+
+    def test_listed_log10_dataset_reports_stored_log10(self, plot):
+        """Regression for #1406: a dataset on the old log10 list with no stored value is labeled log10, as stored."""
+        result = plot(None, dataset_id=LISTED_LOG10_DATASET)
+        assert self.colorbar_title(result, "heatmap") == "Expr. (log10)"
+        assert result["expression_scale"] == {"log_base": "10", "label": "log10", "source": "stored"}
+
+    def test_projection_has_no_scale(self, plot):
+        """Regression for #1406: projected pattern weights are not expression, so they get no scale."""
+        result = plot(self.LOG2, projection=True)
+        assert self.colorbar_title(result, "heatmap") == "Expr."
+        assert result["expression_scale"] is None

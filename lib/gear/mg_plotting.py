@@ -53,12 +53,13 @@ LOG_COUNT_ADJUSTER = 1
 
 # Most plots here take a log_base: the log scale the values are already on ("e", "2" or "10", as in
 #  gear.metadata_fields.LOG_BASE_NAMES), or None for unlogged values, which are log2(x+1)-transformed.
-LOG_BASE_LABELS = {"e": "ln", "2": "Log2", "10": "Log10"}
+# The expression plots also take an expression_scale (from gear.expression_scale) to name in their
+#  labels, which can differ from log_base: projections are never transformed but have no scale.
 
 
-def scale_label(log_base: str | None) -> str:
-    """Name of the log scale a plot shows, for titles: "ln", "Log2" or "Log10" (unlogged data is shown as log2)."""
-    return LOG_BASE_LABELS.get(log_base, "Log2")
+def with_scale(text: str, expression_scale: dict | None) -> str:
+    """Append the plotted expression scale to a label, e.g. "Expression (log2)" (#1406)."""
+    return f"{text} ({expression_scale['label']})" if expression_scale else text
 
 
 def _prepare_for_de_test(adata: ad.AnnData, log_base: str | None) -> bool:
@@ -120,7 +121,7 @@ def _heatmap_colorscale_bounds(values_max: float, center_around_zero: bool=False
 ### Dotplot fxns
 
 def create_dot_plot(df:pd.DataFrame, groupby_filters:list, log_base:str|None=None, plot_title:str|None=None, colorscale:str|None="Magma", reverse_colorscale:bool=False, non_interactive:bool=False,
-                    vmin:float|None=None, vmax:float|None=None):
+                    vmin:float|None=None, vmax:float|None=None, expression_scale:dict|None=None):
     """Creates a dot plot.  Returns the figure.
 
     vmin and vmax are user-defined colorscale bounds in the log-transformed units shown on the colorbar.
@@ -168,7 +169,7 @@ def create_dot_plot(df:pd.DataFrame, groupby_filters:list, log_base:str|None=Non
             , sizemode="area"
             , colorbar=dict(
                 title=dict(
-                    text=f"{scale_label(log_base)} Mean Expression"
+                    text=with_scale("Mean Expression", expression_scale)
                     , font=dict(family="Roboto", size=12)
                     , side="right"
                 )
@@ -596,6 +597,7 @@ def create_heatmap(df:pd.DataFrame, groupby_filters:list=[], clusterbar_fields:l
                     title:str|None=None, hide_obs_labels:bool=False, hide_gene_labels:bool=False,
                     obs_index_col:str|None=None, colorblind:bool=False,
                     vmin:float|None=None, vmax:float|None=None,
+                    expression_scale:dict|None=None,
                     ) -> go.Figure:
     """
     Create a gene-by-observation expression heatmap, with optional dendrograms and clusterbars.
@@ -618,7 +620,7 @@ def create_heatmap(df:pd.DataFrame, groupby_filters:list=[], clusterbar_fields:l
         colorscale (str, optional): Plotly colorscale name; if empty, "RdYlBu" or "Reds" is chosen
             based on center_around_zero. Defaults to "cividis".
         reverse_colorscale (bool, optional): Reverse the colorscale. Defaults to False.
-        title (str, optional): Plot title; defaults to an expression title naming the log scale.
+        title (str, optional): Plot title; defaults to an expression title naming the expression scale.
         hide_obs_labels (bool, optional): Hide observation axis tick labels. Defaults to False.
         hide_gene_labels (bool, optional): Hide gene axis tick labels. Defaults to False.
         obs_index_col (str, optional): Column that uniquely identifies observations, to plot each
@@ -628,6 +630,8 @@ def create_heatmap(df:pd.DataFrame, groupby_filters:list=[], clusterbar_fields:l
         vmax (float, optional): User-defined colorscale maximum, in the log-transformed units shown on the colorbar.
             When centering around zero, a single bound is mirrored (i.e. vmax=2 gives -2 to 2), and
             two bounds must be on either side of zero.
+        expression_scale (dict, optional): Scale to name in the default title and the colorbar
+            title, from gear.expression_scale. None leaves the scale out.
 
     Returns:
         go.Figure: The heatmap figure.
@@ -782,8 +786,8 @@ def create_heatmap(df:pd.DataFrame, groupby_filters:list=[], clusterbar_fields:l
         # In the default colorscheme, reversing the scheme depends on if the plot centers around zero.
         reverse_colorscale = center_around_zero
 
-    title_text = f"{scale_label(log_base)} Gene Expression"
-    colorbar_title = f"{scale_label(log_base)} Expr."
+    title_text = with_scale("Gene Expression", expression_scale)
+    colorbar_title = with_scale("Expr.", expression_scale)
     if title:
         title_text = title
 
@@ -1196,7 +1200,8 @@ def build_violin_x_title(groupby_filters):
     x_title = underscore_to_space(x_title)
     return x_title
 
-def create_stacked_violin_plot(df: pd.DataFrame, groupby_filters:list, log_base: str | None=None, colorscale: str | None=None, reverse_colorscale: bool=False, non_interactive: bool=False):
+def create_stacked_violin_plot(df: pd.DataFrame, groupby_filters:list, log_base: str | None=None, colorscale: str | None=None, reverse_colorscale: bool=False, non_interactive: bool=False,
+                               expression_scale: dict | None=None):
     """Create a stacked violin plot.  Returns the figure."""
 
     # Preserve sort order passed to plot, and assign colors to primary category groups
@@ -1235,7 +1240,7 @@ def create_stacked_violin_plot(df: pd.DataFrame, groupby_filters:list, log_base:
         , column_titles=col_titles
         , shared_yaxes="all"    # to keep the scale the same for all row facets
         , x_title=None    # This title can sometimes run into gene names + it's implied these are genes
-        , y_title=f"{scale_label(log_base)} Expression"
+        , y_title=with_scale("Expression", expression_scale)
         )
 
     groupby = ["gene_symbol"]
@@ -1320,7 +1325,8 @@ def create_stacked_violin_plot(df: pd.DataFrame, groupby_filters:list, log_base:
 
     return fig
 
-def create_violin_plot(df: pd.DataFrame, groupby_filters:list, log_base: str | None=None, colorscale: str | None=None, reverse_colorscale:bool=False, non_interactive:bool=False):
+def create_violin_plot(df: pd.DataFrame, groupby_filters:list, log_base: str | None=None, colorscale: str | None=None, reverse_colorscale:bool=False, non_interactive:bool=False,
+                       expression_scale: dict | None=None):
     """Creates a violin plot.  Returns the figure."""
 
     try:
@@ -1382,8 +1388,8 @@ def create_violin_plot(df: pd.DataFrame, groupby_filters:list, log_base: str | N
             , spanmode="hard"   # Do not extend violin tails beyond the min/max values
         )
 
-    title_text = f"{scale_label(log_base)} Gene Expression"
-    y_title = f"{scale_label(log_base)} Expression"
+    title_text = with_scale("Gene Expression", expression_scale)
+    y_title = with_scale("Expression", expression_scale)
 
     fig.update_layout(
         # Since each gene/groupby filter is on its own trace,

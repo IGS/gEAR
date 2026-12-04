@@ -211,3 +211,35 @@ class TestStoredLogTransformation:
         assert body["y"] == pytest.approx([math.log2(mean_y[i]) for i in kept], rel=1e-5)
         expected_fc = [max(mean_x[i], mean_y[i]) / min(mean_x[i], mean_y[i]) for i in kept]
         assert body["fold_changes"] == pytest.approx(expected_fc, rel=1e-4)
+
+
+# ---------------------------------------------------------------- expression scale (#1406)
+
+class TestIssue1406ExpressionScale:
+    """The comparison reports the scale of the plotted means, so the page labels the axes from it."""
+
+    @pytest.mark.parametrize("stored, log_base, label", [
+        ("natural log transformation", "e", "natural log"),
+        ("log2 transformation", "2", "log2"),
+        ("log10 transformation", "10", "log10"),
+    ])
+    def test_logged_dataset_reports_stored_scale(self, stored, log_base, label):
+        """Regression for #1406: an already-logged dataset reports its stored scale, whatever log the page asks for."""
+        body = compare(db=db_with_log_transformation(stored), log_transformation="10" if log_base == "2" else "2")
+        assert body["success"] == 1, body
+        assert body["expression_scale"] == {"log_base": log_base, "label": label, "source": "stored"}
+
+    @pytest.mark.parametrize("stored", [None, "No Transformation"])
+    @pytest.mark.parametrize("requested, label", [("2", "log2"), ("10", "log10")])
+    def test_requested_log_reports_applied_scale(self, stored, requested, label):
+        """Regression for #1406: unlogged or unknown data logged on request report the applied scale."""
+        body = compare(db=db_with_log_transformation(stored), log_transformation=requested)
+        assert body["success"] == 1, body
+        assert body["expression_scale"] == {"log_base": requested, "label": label, "source": "applied"}
+
+    @pytest.mark.parametrize("stored", [None, "No Transformation"])
+    def test_raw_output_reports_no_scale(self, stored):
+        """Regression for #1406: raw output of unlogged or unknown data has no scale."""
+        body = compare(db=db_with_log_transformation(stored), log_transformation="raw")
+        assert body["success"] == 1, body
+        assert body["expression_scale"] is None
