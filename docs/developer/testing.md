@@ -54,6 +54,7 @@ python -m pytest -m bin_script      # only the tests of one-off bin/ scripts
 python -m pytest -m spatial         # only the tests marked "spatial"
 python -m pytest -m "not spatial"   # everything except the tests marked "spatial"
 python -m pytest -m "not slow"      # quick run: skips the CGI tests that import scanpy
+python -m pytest -n auto            # run in parallel, one worker per CPU (pytest-xdist)
 python -m pytest test_cgi_downloads.py -k owner -v
 ```
 
@@ -141,8 +142,10 @@ The core job doesn't change.
 
 `.github/workflows/python_tests.yml` runs on push and pull request to `devel` and `main` when server-side code, docs, example files or the tests change. It can also be started by hand (`workflow_dispatch`). It has two jobs on Python 3.14:
 
-- **core:** `pip install -r tests/python/requirements.txt`, then `pytest` with no marker filter, so the `slow` tests run too. Tests for optional stacks skip themselves, and the skips are listed in the summary.
-- **spatial:** installs `requirements-spatial.txt`, then runs `pytest -m spatial` (only the tests marked `spatial`).
+- **core:** `pip install -r tests/python/requirements.txt`, then `pytest -n auto -m "not bin_script"`, so the `slow` tests run too and the tests of one-off `bin/` scripts are left out. Tests for optional stacks skip themselves, and the skips are listed in the summary.
+- **spatial:** installs `requirements-spatial.txt`, then runs `pytest -n auto -m spatial` (only the tests marked `spatial`).
+
+Both jobs run the tests in parallel with pytest-xdist (`-n auto`), so tests must not depend on each other or on running in a set order. A new push to the same branch or pull request cancels the run still in progress for it.
 
 Other workflows are not test suites:
 
