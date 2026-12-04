@@ -5134,8 +5134,9 @@ paths:
       tags:
       - Analysis/workbench
       summary: Normalize, log-transform and flag highly variable genes
-      description: Normalizes totals, applies log1p, runs highly_variable_genes (by n_top_genes if given, otherwise
-        by mean/dispersion cutoffs) and plots it. With save_dataset=1 it optionally regresses out n_counts/percent_mito,
+      description: Normalizes totals and applies log1p, unless the data are already logged (the dataset's
+        log_transformation, or scanpy's uns["log1p"] marker from a spatial upload or an earlier run). Then runs
+        highly_variable_genes (by n_top_genes if given, otherwise by mean/dispersion cutoffs) and plots it. With save_dataset=1 it optionally regresses out n_counts/percent_mito,
         scales, and saves. Primary/public analyses are redirected to a `user_unsaved` copy.
       requestBody:
         required: true
@@ -5155,7 +5156,7 @@ paths:
                 properties:
                   norm_counts_per_cell:
                     type: number
-                    description: target_sum for sc.pp.normalize_total.
+                    description: target_sum for sc.pp.normalize_total. Not used when the data are already logged.
                   flavor:
                     type: string
                     description: highly_variable_genes flavor (frontend offers seurat, cell_ranger).
@@ -5207,6 +5208,14 @@ paths:
                   top_genes:
                     type: string
                     description: Comma-separated top 5 genes by normalized dispersion.
+                  normalized_and_logged:
+                    type: integer
+                    enum:
+                    - 0
+                    - 1
+                    description: 1 if this run normalized and logged the data; 0 if they were already logged.
+                  expression_scale:
+                    $ref: '#/components/schemas/ApiExpressionScale'
   /cgi/h5ad_preview_primary_filter.cgi:
     post:
       operationId: cgiH5adPreviewPrimaryFilter

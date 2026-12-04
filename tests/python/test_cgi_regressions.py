@@ -480,3 +480,84 @@ class TestSearchDatasetsSortOrder:
         result = self.run(sort_by=sort_by)
         (lookup,) = result.logged("dataset_collection.get_by_dataset_ids")
         assert lookup["ids"] == ["B", "A", "C"]
+
+
+class TestIssue1407WorkbenchVariableGenes:
+    """
+    The workbench's "Identify variable genes" step normalizes and natural-logs the data before flagging
+    highly variable genes. Data that are already logged, whether before upload or by gEAR (spatial
+    uploads, or an earlier run of this step), must not be normalized and logged again.
+    """
+
+    FAKES = Path(__file__).resolve().parent / "fakes"
+    QUERY = {"dataset_id": "DS1", "analysis_id": "A1", "session_id": "owner", "norm_counts_per_cell": "1e4",
+             "flavor": "seurat", "n_top_genes": "5", "min_mean": "0.0125", "max_mean": "3",
+             "min_dispersion": "0.5", "regress_out": "false", "scale_unit_variance": "false", "save_dataset": "1"}
+
+    pytestmark = pytest.mark.slow
+
+    @pytest.fixture(autouse=True)
+    def needs_scanpy(self):
+        pytest.importorskip("scanpy")
+
+    def run(self, tmp_path, log_transformation, analysis_type="primary"):
+        db = {"sessions": {"owner": 1},
+              "datasets": [{"id": "DS1", "owner_id": 1, "log_transformation": log_transformation}]}
+        result = run_cgi("h5ad_identify_variable_genes.cgi", db=db,
+                         query={**self.QUERY, "analysis_type": analysis_type},
+                         fake_modules={"gear.analysis": self.FAKES / "cgi_wb_analysis.py"},
+                         env={"GEAR_TEST_ANALYSIS_DIR": str(tmp_path)})
+        assert result.returncode == 0, result.stderr[-3000:]
+        return result.json()
+
+    @staticmethod
+    def saved_x(tmp_path):
+        import anndata
+        return anndata.read_h5ad(tmp_path / "user_unsaved" / "owner" / "A1" / "DS1.h5ad").X
+
+    @pytest.mark.parametrize("log_transformation, log_base, label", [
+        ("natural log transformation", "e", "natural log"),
+        ("log2 transformation", "2", "log2"),
+        ("log10 transformation", "10", "log10"),
+    ])
+    def test_logged_dataset_is_not_logged_again(self, tmp_path, log_transformation, log_base, label):
+        """Regression for #1407: a dataset stored logged keeps its values and reports its stored scale."""
+        import numpy as np
+        from fakes.cgi_wb_analysis import build_adata
+        body = self.run(tmp_path, log_transformation)
+        assert body["success"] == 1
+        assert np.allclose(self.saved_x(tmp_path), build_adata().X)
+        assert body["normalized_and_logged"] == 0
+        assert body["expression_scale"] == {"log_base": log_base, "label": label, "source": "stored"}
+
+    def test_analysis_already_logged_by_gear_is_not_logged_again(self, tmp_path):
+        """Regression for #1407: data gEAR already logged (scanpy's uns["log1p"] marker) are not logged again."""
+        import numpy as np
+        import scanpy as sc
+        from fakes.cgi_wb_analysis import build_adata
+        adata = build_adata()
+        sc.pp.normalize_total(adata)
+        sc.pp.log1p(adata)
+        path = tmp_path / "user_unsaved" / "owner" / "A1" / "DS1.h5ad"
+        path.parent.mkdir(parents=True)
+        adata.write_h5ad(path)
+        body = self.run(tmp_path, None, analysis_type="user_unsaved")
+        assert body["success"] == 1
+        assert np.allclose(self.saved_x(tmp_path), adata.X)
+        assert body["normalized_and_logged"] == 0
+        assert body["expression_scale"] == {"log_base": "e", "label": "natural log", "source": "applied"}
+
+    @pytest.mark.parametrize("log_transformation", ["No Transformation", None])
+    def test_unlogged_dataset_is_normalized_and_logged(self, tmp_path, log_transformation):
+        """Regression for #1407: unlogged data are still normalized and natural-logged, and the response says so."""
+        import numpy as np
+        import scanpy as sc
+        from fakes.cgi_wb_analysis import build_adata
+        expected = build_adata()
+        sc.pp.normalize_total(expected, target_sum=1e4)
+        sc.pp.log1p(expected)
+        body = self.run(tmp_path, log_transformation)
+        assert body["success"] == 1
+        assert np.allclose(self.saved_x(tmp_path), expected.X)
+        assert body["normalized_and_logged"] == 1
+        assert body["expression_scale"] == {"log_base": "e", "label": "natural log", "source": "applied"}

@@ -1442,6 +1442,7 @@ class AnalysisStepSelectVariableGenes {
         // Hide preious shown elements
         document.querySelector(UI.asvgPostShapeContainer).classList.add("is-hidden");
         document.querySelector(UI.asvgTopGenesContainer).classList.add("is-hidden");
+        document.querySelector(UI.asvgAlreadyLoggedNoteElt).classList.add("is-hidden");
         // show the instructions
         document.querySelector(UI.asvgInstructionsElt).classList.remove("is-hidden");
     }
@@ -1513,6 +1514,14 @@ class AnalysisStepSelectVariableGenes {
             // pre-populate these genes as PCA genes to plot
             document.querySelector(UI.pcaGenesToColorElt).value = data['top_genes'];
             document.querySelector(UI.asvgTopGenesContainer).classList.remove("is-hidden");
+
+            // Already-logged data skip normalization and logging (#1407), so say why the setting had no effect
+            const alreadyLogged = data.normalized_and_logged === 0;
+            if (alreadyLogged) {
+                const scaleLabel = data.expression_scale?.label;
+                document.querySelector(UI.asvgAlreadyLoggedScaleElt).textContent = scaleLabel ? ` (${scaleLabel})` : "";
+            }
+            document.querySelector(UI.asvgAlreadyLoggedNoteElt).classList.toggle("is-hidden", !alreadyLogged);
 
         } catch (error) {
             createToast(`Error identifying variable genes: ${error.message}`);

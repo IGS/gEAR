@@ -127,6 +127,8 @@ class AnalysisUI {
     asvgInstructionsElt = `${this.selectVariableGenesSection} .tool-instructions`
     asvgTopGenesContainer = "#asvg-top-genes-c"
     asvgTopGenesListElt = "#asvg-top-genes-list"
+    asvgAlreadyLoggedNoteElt = "#asvg-already-logged-note"
+    asvgAlreadyLoggedScaleElt = "#asvg-already-logged-scale"
 
     // PCA
     pcaSection = "#pca-s"

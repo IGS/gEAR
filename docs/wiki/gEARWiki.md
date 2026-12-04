@@ -286,7 +286,7 @@ A new analysis moves through these steps. In each step there are recommended set
 1. **Preliminary dataset information** -- initial composition plots.
 2. **Primary dataset filtering** -- minimum/maximum genes per cell and cells per gene; click "Apply filters".
 3. **QC - filter out mitochondrial content** -- set the "Mitochondrial gene prefix", filter by percent or read counts, and click "Compute and plot".
-4. **Identify highly-variable genes** -- choose the Seurat or Cell Ranger method and cutoffs (limited to 2,000 genes).
+4. **Identify highly-variable genes** -- choose the Seurat or Cell Ranger method and cutoffs (limited to 2,000 genes). This step normalizes each cell to the "Normalized counts per cell" total and takes the natural log. Data that are already logged, such as spatial datasets, are not normalized or logged again, and the step says so.
 5. **Perform Principal Component Analysis (PCA)** -- optionally color by genes and view top genes per component. "Save PCs as a pattern signature" saves the gene loadings as a weighted gene list for use in the [Projection Tool](#projection-tool).
 6. **Perform t-SNE or UMAP analysis** -- choose the number of neighbors, number of dimensions and method.
 7. **Perform clustering** -- Leiden clustering; adjust "Resolution" for more or fewer clusters.

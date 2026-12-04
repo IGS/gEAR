@@ -3,9 +3,14 @@
 """
 h5ad_identify_variable_genes.cgi - Normalize, log-transform and flag highly variable genes for an analysis.
 
+Data that are already logged are not normalized or logged again (#1407): either the dataset is stored
+logged (dataset.log_transformation), or gEAR logged it earlier (scanpy's adata.uns["log1p"] marker, left
+by a spatial upload or an earlier run of this step).
+
 Input: analysis_id, analysis_type, dataset_id, session_id, norm_counts_per_cell, flavor, n_top_genes, min_mean,
        max_mean, min_dispersion, regress_out, scale_unit_variance, save_dataset (0/1).
-Output: JSON {success, n_obs, n_genes, top_genes}; writes highly-variable-genes PNG.
+Output: JSON {success, n_obs, n_genes, top_genes, normalized_and_logged (0/1), expression_scale};
+        writes highly-variable-genes PNG.
 """
 
 import cgi
@@ -22,7 +27,9 @@ sys.stdout = open(os.devnull, 'w')
 lib_path = os.path.abspath(os.path.join('..', '..', 'lib'))
 sys.path.append(lib_path)
 import geardb
+from gear import metadata_fields as mf
 from gear.analysis import get_analysis
+from gear.expression_scale import expression_scale
 
 # this is needed so that we don't get TclError failures in the underlying modules
 matplotlib.use('Agg')
@@ -91,11 +98,16 @@ def main():
     if not os.path.exists(dest_directory):
         os.makedirs(dest_directory)
 
-    # Per-cell normalize the data matrix, identify highly-variable genes and compute logarithm.
-    sc.pp.normalize_total(adata, target_sum=norm_counts_per_cell)
-
-    # log the data
-    sc.pp.log1p(adata)
+    # Per-cell normalize the data matrix and take the natural log, unless the data are already logged
+    stored_logged = ds.log_transformation in mf.LOG_BASE_NAMES
+    logged_by_gear = "log1p" in adata.uns
+    normalized_and_logged = not (stored_logged or logged_by_gear)
+    if normalized_and_logged:
+        sc.pp.normalize_total(adata, target_sum=norm_counts_per_cell)
+        sc.pp.log1p(adata)
+    # scanpy records the base it logged with; None means the natural log
+    log1p_base = adata.uns["log1p"].get("base") if "log1p" in adata.uns else None
+    applied_log_base = "e" if log1p_base is None else f"{log1p_base:g}"
     adata.raw = adata
 
     # SAdkins - For some reason, if adata is backed these will fail when a copy of adata.X is made by the function.
@@ -136,6 +148,8 @@ def main():
     result["n_obs"] = n_obs
     result["n_genes"] = n_genes
     result["top_genes"] = top_genes
+    result["normalized_and_logged"] = int(normalized_and_logged)
+    result["expression_scale"] = expression_scale(ds.log_transformation, applied_log_base=applied_log_base)
 
     sys.stdout = original_stdout
     print('Content-Type: application/json\n\n')

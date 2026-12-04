@@ -892,6 +892,13 @@ At the completion of this step press on ‘save these genes’.
                                             Shape after filtering for highly variable genes: <br>
                                             <span id='asvg-post-shape' class="js-resetable has-text-weight-normal"></span>
                                         </p>
+                                        <div id="asvg-already-logged-note" class="content is-hidden mb-0" data-testid="asvg-already-logged-note">
+                                            <p class="has-text-weight-semibold mb-0">Normalization skipped:</p>
+                                            <ul class="mt-0">
+                                                <li>The data are already logged<span id="asvg-already-logged-scale" class="js-resetable"></span>, so they were not normalized or logged again.</li>
+                                                <li>"Normalized counts per cell" was not used.</li>
+                                            </ul>
+                                        </div>
                                         <p id="asvg-top-genes-c" class="is-hidden has-text-weight-semibold">
                                             Suggested highly-variable genes: <br>
                                             <span id='asvg-top-genes-list' class="js-resetable has-text-weight-normal"></span>
