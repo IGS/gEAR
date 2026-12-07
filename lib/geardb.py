@@ -131,7 +131,7 @@ def get_dataset_by_id(d_id=None, include_shape=None) -> "Dataset | None":
 
     qry = """
          SELECT id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc, date_added,
-                dtype, schematic_image, share_id, math_default, marked_for_removal, load_status,
+                dtype, schematic_image, share_id, marked_for_removal, load_status,
                 has_h5ad, log_transformation
            FROM dataset
           WHERE id = %s
@@ -155,7 +155,6 @@ def get_dataset_by_id(d_id=None, include_shape=None) -> "Dataset | None":
             dtype,
             schematic_image,
             share_id,
-            math_default,
             marked_for_removal,
             load_status,
             has_h5ad,
@@ -175,7 +174,6 @@ def get_dataset_by_id(d_id=None, include_shape=None) -> "Dataset | None":
             dtype=dtype,
             schematic_image=schematic_image,
             share_id=share_id,
-            math_default=math_default,
             marked_for_removal=marked_for_removal,
             load_status=load_status,
             has_h5ad=has_h5ad,
@@ -204,7 +202,7 @@ def get_dataset_by_share_id(share_id=None, include_shape=None) -> "Dataset | Non
 
     qry = """
          SELECT id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc, date_added,
-                dtype, schematic_image, share_id, math_default, marked_for_removal, load_status,
+                dtype, schematic_image, share_id, marked_for_removal, load_status,
                 has_h5ad, log_transformation
            FROM dataset
           WHERE share_id = %s
@@ -228,7 +226,6 @@ def get_dataset_by_share_id(share_id=None, include_shape=None) -> "Dataset | Non
             dtype,
             schematic_image,
             share_id,
-            math_default,
             marked_for_removal,
             load_status,
             has_h5ad,
@@ -248,7 +245,6 @@ def get_dataset_by_share_id(share_id=None, include_shape=None) -> "Dataset | Non
             dtype=dtype,
             schematic_image=schematic_image,
             share_id=share_id,
-            math_default=math_default,
             marked_for_removal=marked_for_removal,
             load_status=load_status,
             has_h5ad=has_h5ad,
@@ -279,7 +275,7 @@ def get_dataset_by_title(title=None, include_shape=None) -> "Dataset | None":
 
     qry = """
          SELECT id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc, date_added,
-                dtype, schematic_image, share_id, math_default, marked_for_removal, load_status,
+                dtype, schematic_image, share_id, marked_for_removal, load_status,
                 has_h5ad
            FROM dataset
           WHERE title = %s
@@ -310,7 +306,6 @@ def get_dataset_by_title(title=None, include_shape=None) -> "Dataset | None":
         dtype,
         schematic_image,
         share_id,
-        math_default,
         marked_for_removal,
         load_status,
         has_h5ad,
@@ -329,7 +324,6 @@ def get_dataset_by_title(title=None, include_shape=None) -> "Dataset | None":
             dtype=dtype,
             schematic_image=schematic_image,
             share_id=share_id,
-            math_default=math_default,
             marked_for_removal=marked_for_removal,
             load_status=load_status,
             has_h5ad=has_h5ad,
@@ -2433,7 +2427,6 @@ class Dataset:
     dtype: str | None = None
     schematic_image: str | None = None
     share_id: str | None = None
-    math_default: str | None = None
     marked_for_removal: int | None = None
     load_status: str | None = None
     has_h5ad: int | None = None
@@ -2480,7 +2473,6 @@ class Dataset:
     access: str | None = None  # access level
     dataset_id: str | None = None
     user_id: int | None = None
-    math_format: str | None = None
     preview_image_url: str | None = None
     mg_preview_image_url: str | None = None
     is_owner: bool = False
@@ -2911,7 +2903,7 @@ class DatasetCollection:
         qry = """
            SELECT d.id, d.title, o.label, d.pubmed_id, d.geo_id, d.is_public, d.is_downloadable, d.ldesc,
                   d.dtype, u.id, u.user_name, d.schematic_image, d.share_id,
-                  d.math_default, d.marked_for_removal, d.date_added, d.load_status,
+                  d.marked_for_removal, d.date_added, d.load_status,
                   IFNULL(GROUP_CONCAT(t.label), 'NULL') as tags,
                   d.annotation_source, d.annotation_release, d.organism_id
              FROM dataset d
@@ -2923,7 +2915,7 @@ class DatasetCollection:
               AND d.marked_for_removal != 1
         GROUP BY d.id, d.title, o.label, d.pubmed_id, d.geo_id, d.is_public, d.is_downloadable, d.ldesc,
                    d.dtype, u.id, u.user_name, d.schematic_image, d.share_id,
-                   d.math_default, d.marked_for_removal, d.date_added, d.load_status,
+                   d.marked_for_removal, d.date_added, d.load_status,
                    d.annotation_source, d.annotation_release, d.organism_id
         """
         for id in ids:
@@ -2941,12 +2933,12 @@ class DatasetCollection:
                 else:
                     pubmed_id = None
 
-                date_added = row[15].isoformat()
+                date_added = row[14].isoformat()
 
                 dataset = Dataset(
                     id=row[0],
                     title=row[1],
-                    organism_id=row[20],
+                    organism_id=row[19],
                     pubmed_id=pubmed_id,
                     geo_id=row[4],
                     is_public=row[5],
@@ -2956,16 +2948,15 @@ class DatasetCollection:
                     owner_id=row[9],
                     schematic_image=row[11],
                     share_id=row[12],
-                    math_default=row[13],
                     date_added=date_added,
-                    load_status=row[16],
-                    annotation_source=row[18],
-                    annotation_release=row[19],
+                    load_status=row[15],
+                    annotation_source=row[17],
+                    annotation_release=row[18],
                 )
 
                 # Add supplemental attributes this method created previously
                 dataset.organism = row[2]
-                dataset.tags = row[17].split(",")
+                dataset.tags = row[16].split(",")
                 dataset.access = "access_level"
                 dataset.user_name = row[10]
 
@@ -2986,7 +2977,6 @@ class DatasetCollection:
                 #  TODO: These all need to be tracked through the code and removed
                 dataset.dataset_id = dataset.id
                 dataset.user_id = dataset.owner_id
-                dataset.math_format = dataset.math_default
                 # plot_default needs to be removed everywhere
                 # load_status needs to be removed everywhere
                 # schematic_image ?
@@ -3023,7 +3013,7 @@ class DatasetCollection:
 
         qry = """
               SELECT id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc,
-                     date_added, dtype, schematic_image, share_id, math_default, marked_for_removal,
+                     date_added, dtype, schematic_image, share_id, marked_for_removal,
                      load_status, has_h5ad, log_transformation
                 FROM dataset d
                WHERE d.is_public = 1
@@ -3067,7 +3057,6 @@ class DatasetCollection:
                 dtype=r["dtype"],
                 schematic_image=r["schematic_image"],
                 share_id=r["share_id"],
-                math_default=r["math_default"],
                 marked_for_removal=r["marked_for_removal"],
                 load_status=r["load_status"],
                 has_h5ad=r["has_h5ad"],
@@ -3103,7 +3092,7 @@ class DatasetCollection:
 
         qry = """
               SELECT d.id, d.owner_id, d.title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc,
-                     date_added, dtype, schematic_image, share_id, math_default, marked_for_removal,
+                     date_added, dtype, schematic_image, share_id, marked_for_removal,
                      load_status, has_h5ad, log_transformation
                 FROM dataset d
                WHERE d.owner_id = %s
@@ -3141,7 +3130,6 @@ class DatasetCollection:
                 dtype=r["dtype"],
                 schematic_image=r["schematic_image"],
                 share_id=r["share_id"],
-                math_default=r["math_default"],
                 marked_for_removal=r["marked_for_removal"],
                 load_status=r["load_status"],
                 has_h5ad=r["has_h5ad"],
@@ -3177,7 +3165,7 @@ class DatasetCollection:
 
         qry = """
               SELECT d.id, d.owner_id, d.title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc,
-                     date_added, dtype, schematic_image, share_id, math_default, marked_for_removal,
+                     date_added, dtype, schematic_image, share_id, marked_for_removal,
                      load_status, has_h5ad, log_transformation
                 FROM dataset d
                      JOIN dataset_shares ds ON d.id=ds.dataset_id
@@ -3216,7 +3204,6 @@ class DatasetCollection:
                 dtype=r["dtype"],
                 schematic_image=r["schematic_image"],
                 share_id=r["share_id"],
-                math_default=r["math_default"],
                 marked_for_removal=r["marked_for_removal"],
                 load_status=r["load_status"],
                 has_h5ad=r["has_h5ad"],

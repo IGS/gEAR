@@ -332,7 +332,6 @@ class Metadata:
         dtype = mf.normalize_value('dataset_type', get_value_from_df(df, 'dataset_type'))
         schematic_image = get_value_from_df(df, 'schematic_image')
         share_uid = get_value_from_df(df, 'share_uid')
-        default_data_format = 'raw'
         has_h5ad = 1
 
         if dtype == "spatial":
@@ -404,15 +403,15 @@ class Metadata:
         curation_flags = json.dumps(self.curation_flags) if self.curation_flags else None
 
         add_dataset_sql = """
-        REPLACE INTO dataset (id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, ldesc, date_added, dtype, schematic_image, share_id, math_default, load_status, has_h5ad, platform_id, instrument_model, library_selection, library_source, library_strategy, contact_email, contact_institute, contact_name, annotation_source, annotation_release, plot_default, user_pii_affirmed, repository_accession, device, assay, library_cons_method, rna_extraction_method, microarray_hybridization_protocol, normalization_method, log_transformation, primary_analysis_completed, file_format, metadata_version, metadata_source, curation_flags, pi_name)
-        VALUES              (%s, %s,       %s,    %s,          %s,        %s,     %s,        %s,    NOW(),      %s,    %s,              %s,       %s,           %s,          %s,       %s,          %s,               %s,                %s,             %s,               %s,            %s,                %s,           %s,                %s,                 %s,           %s,                %s,                   %s,     %s,    %s,                  %s,                    %s,                                %s,                   %s,                 %s,                         %s,          %s,               %s,              %s,             %s)
+        REPLACE INTO dataset (id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, ldesc, date_added, dtype, schematic_image, share_id, load_status, has_h5ad, platform_id, instrument_model, library_selection, library_source, library_strategy, contact_email, contact_institute, contact_name, annotation_source, annotation_release, plot_default, user_pii_affirmed, repository_accession, device, assay, library_cons_method, rna_extraction_method, microarray_hybridization_protocol, normalization_method, log_transformation, primary_analysis_completed, file_format, metadata_version, metadata_source, curation_flags, pi_name)
+        VALUES              (%s, %s,       %s,    %s,          %s,        %s,     %s,        %s,    NOW(),      %s,    %s,              %s,                  %s,          %s,       %s,          %s,               %s,                %s,             %s,               %s,            %s,                %s,           %s,                %s,                 %s,           %s,                %s,                   %s,     %s,    %s,                  %s,                    %s,                                %s,                   %s,                 %s,                         %s,          %s,               %s,              %s,             %s)
         """
 
         # Insert dataset info to database
         try:
             cursor.execute(add_dataset_sql, (dataset_uid, owner_id, dataset_title, organism_id, pubmed_id,
                                              geo_id, is_public, ldesc, dtype, schematic_image,
-                                             share_uid, default_data_format, status, has_h5ad, platform_id,
+                                             share_uid, status, has_h5ad, platform_id,
                                              instrument_model, library_selection, library_source, library_strategy, contact_email,
                                              contact_institute, contact_name, annotation_source, annotation_release, default_plot_type,
                                              user_pii_affirmed, repository_accession, device, assay, library_cons_method,
