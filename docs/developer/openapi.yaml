@@ -1385,7 +1385,8 @@ paths:
                   description: Initial view range.
       responses:
         '200':
-          description: '{script, success, message}. On failure success is 0, script is null and message holds the
+          description: '{script, success, message}, plus expression_scale on success. On failure success is 0,
+            script is null and message holds the
             error ("No JSON body provided in the request.", "Invalid dataset ID." / "Invalid projection ID." when
             the ID is not a plain file name (changed by secure_filename), "Request needs a gene symbol.", "Invalid
             gene symbol." when the cache file name would contain a path separator, "Error preparing data image:
@@ -1409,6 +1410,12 @@ paths:
                   message:
                     type: string
                     description: Informational notes (cache use) or error text.
+                  expression_scale:
+                    allOf:
+                    - $ref: '#/components/schemas/ApiExpressionScale'
+                    description: On success, the scale of the dataset's expression values (#1406); null for a
+                      projection or an unknown scale. Its label is passed to the Panel app as scale_label, which
+                      titles the spatial and UMAP expression colorbars and the violin plot's expression axis.
   /api/plot/{dataset_id}/svg:
     get:
       operationId: getSvgData

@@ -183,7 +183,7 @@ JSON body keys: `gene_symbol` (a gene, or a pattern name when projecting), `proj
 
 Side effects: writes `<gene_symbol>.csv` (or `<projection_id>_<gene_symbol>.csv`), `spatial_img_<channel>.npy`, `spatial_props.json` and, on image failure, `image_extraction_error.log` under `www/cache/spatial_panel/<dataset_id>/`.
 
-Response: `{script, success, message}`. Failures return `success: 0` with the error in `message`. `dataset_id` and `projection_id` must be plain file names (unchanged by `secure_filename`), and `gene_symbol` is required and may not contain a path separator. These checks run before the cache directory is created.
+Response: `{script, success, message}`, plus `expression_scale` on success (null for a projection or an unknown scale; its label is passed to the Panel app as `scale_label`). Failures return `success: 0` with the error in `message`. `dataset_id` and `projection_id` must be plain file names (unchanged by `secure_filename`), and `gene_symbol` is required and may not contain a path separator. These checks run before the cache directory is created.
 
 ## HiGlass
 

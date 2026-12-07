@@ -152,8 +152,13 @@ def test_create_gene_df_errors(spatialpanel):
 @pytest.fixture
 def panel(spatialpanel, monkeypatch, tmp_path):
     """SpatialPanel with its cache under tmp_path/cache and a dataset without images."""
-    state = types.SimpleNamespace(cache=tmp_path / "cache", handler_calls=[], adata=build_adata(["1", "2", "1"]))
+    state = types.SimpleNamespace(cache=tmp_path / "cache", handler_calls=[], adata=build_adata(["1", "2", "1"]),
+                                  configs=[], log_transformation=None)
     state.cache.mkdir()
+
+    def get_viewer_script(is_zoomed, config):
+        state.configs.append(config)
+        return f"<script {config['filename']}>"
 
     def initialize_spatial_handler(dataset_id):
         state.handler_calls.append(dataset_id)
@@ -162,7 +167,10 @@ def panel(spatialpanel, monkeypatch, tmp_path):
     monkeypatch.setattr(spatialpanel, "PANEL_CSV_CACHE_DIR", state.cache)
     monkeypatch.setattr(spatialpanel, "initialize_spatial_handler", initialize_spatial_handler)
     monkeypatch.setattr(spatialpanel, "get_table_adata", lambda spatial_obj: state.adata)
-    monkeypatch.setattr(spatialpanel, "get_viewer_script", lambda is_zoomed, config: f"<script {config['filename']}>")
+    monkeypatch.setattr(spatialpanel, "get_viewer_script", get_viewer_script)
+    monkeypatch.setattr(spatialpanel.geardb, "get_dataset_by_id",
+                        lambda dataset_id: types.SimpleNamespace(id=dataset_id,
+                                                                 log_transformation=state.log_transformation))
 
     app = Flask(__name__)
     Api(app).add_resource(spatialpanel.SpatialPanel, "/plot/<dataset_id>/spatialpanel")
@@ -189,6 +197,35 @@ def test_spatial_panel_caches_gene_csv(panel):
     data = panel.post(gene_symbol="actb")
     assert data["success"] == 1
     assert "Using cached file." in data["message"]
+
+
+@pytest.mark.spatial
+@pytest.mark.parametrize("log_transformation, expected", [
+    ("log2 transformation", {"log_base": "2", "label": "log2", "source": "stored"}),
+    ("natural log transformation", {"log_base": "e", "label": "natural log", "source": "stored"}),
+    (None, None),
+])
+def test_spatial_panel_passes_the_expression_scale(panel, log_transformation, expected):
+    """
+    Regression for #1406: the viewer gets the dataset's expression scale to title its expression colorbars,
+    and the response returns it. An unknown scale passes no label.
+    """
+    panel.log_transformation = log_transformation
+    data = panel.post(gene_symbol="actb")
+    assert data["success"] == 1, data
+    assert data["expression_scale"] == expected
+    assert panel.configs[-1].get("scale_label") == (expected["label"] if expected else None)
+
+
+@pytest.mark.spatial
+def test_spatial_panel_projection_has_no_scale(panel, spatialpanel, monkeypatch):
+    """Regression for #1406: a projection shows pattern weights, not expression, so it gets no scale."""
+    monkeypatch.setattr(spatialpanel, "create_projection_adata", lambda adata, dataset_id, projection_id: adata)
+    panel.log_transformation = "log2 transformation"
+    data = panel.post(gene_symbol="actb", projection_id="P1")
+    assert data["success"] == 1, data
+    assert data["expression_scale"] is None
+    assert "scale_label" not in panel.configs[-1]
 
 
 @pytest.mark.spatial
