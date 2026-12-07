@@ -2,6 +2,7 @@
 
 import { apiCallsMixin, convertToFormData, createToast, getCurrentUser, guid, initCommonUI, openModal } from "./common.v2.js";
 import { HubContainer, TrackContainer, TRACK_STATUS_COLORS } from "./classes/trackhub.js";
+import { failStep, goToStep } from "./helpers/stepper-fxns.js";
 
 /* --- constants and variables --- */
 
@@ -341,6 +342,7 @@ const checkDatasetProcessingStatus = async () => {
         document.getElementById('dataset-processing-submit').disabled = false;
     } else if (processingStatus === 'error') {
         document.getElementById('step-process-dataset-status-message').textContent = `Error during processing: ${message}`;
+        failStep(document.querySelector('#step-process-dataset .steps-marker'));
     }
     // A failed upload can be replaced with a corrected file, keeping the metadata (#1400)
     document.getElementById('dataset-processing-retry-c').classList.toggle('is-hidden', processingStatus !== 'error');
@@ -441,7 +443,7 @@ const checkTrackhubStatus = async() => {
     } else if (status === 'error') {
         createToast("Track hub processing failed", 'is-danger');
         document.getElementById('step-process-dataset-status-message').textContent = statusMessage;
-
+        failStep(document.querySelector('#step-process-dataset .steps-marker'));
     }
 
     return status;
@@ -870,49 +872,16 @@ const includeHtml = async (url) => {
 
 /**
  * Navigates to a specific step in the dataset upload process, updating the UI to reflect the current step.
- * Handles step marker icons and classes for visual feedback, manages step content visibility,
+ * Updates the stepper (with the shared stepper-fxns.js helpers), manages step content visibility,
  * and triggers dataset processing status checks when appropriate.
  *
  * @param {string} step - The label of the step to navigate to. Must be one of:
  *   'enter-metadata', 'upload-dataset', 'process-dataset', 'post-process-dataset', 'finalize-dataset', 'curate-dataset'.
  */
 const stepTo = (step) => {
-    // TODO: switch to using the stepper-fxns.js functions (and unify the two stepper implementations)
-
-    const stepLabels = ['enter-metadata', 'upload-dataset', 'build-trackhub', 'process-dataset',
-        'post-process-dataset', 'finalize-dataset', 'curate-dataset'
-    ];
-    let stepReached = false;
-
-    // Walk forward in the steps and handle each
-    for (const label of stepLabels) {
-        const stepLi = document.getElementById(`step-${label}`);
-        const stepMarker = stepLi.firstElementChild;
-        const stepIcon = stepMarker.firstElementChild;
-
-        // If the step is the one we want, add the check icon
-        if (label === step) {
-            stepMarker.classList.add('is-light');
-            stepLi.classList.add('is-active');
-            stepIcon.firstElementChild.classList.remove('mdi-check-bold');
-            stepIcon.firstElementChild.classList.add('mdi-wrench');
-            stepReached = true;
-
-        // If not the current step, handle if it's before or after the current
-        } else if (stepReached) {
-            // These are the steps markers after the current one
-            stepLi.classList.remove('is-active');
-            stepMarker.classList.remove('is-light');
-            stepIcon.firstElementChild.classList.remove('mdi-wrench');
-            stepIcon.firstElementChild.classList.remove('mdi-check-bold');
-        } else {
-            // These are the step markers before the current one
-            stepLi.classList.remove('is-active');
-            stepMarker.classList.remove('is-light');
-            stepIcon.firstElementChild.classList.remove('mdi-wrench');
-            stepIcon.firstElementChild.classList.add('mdi-check-bold');
-        }
-    }
+    // Steps before this one show as done, this one as active, and later ones as not reached yet
+    const stepMarkers = Array.from(document.querySelectorAll('#step-graphic-c .steps-marker'));
+    goToStep(stepMarkers, document.querySelector(`#step-${step} .steps-marker`));
 
     // Render the post-processing options if we're on that step, as if the person had clicked "submit".
     if (step === "post-process-dataset") {
