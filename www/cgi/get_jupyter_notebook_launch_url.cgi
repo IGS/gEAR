@@ -43,30 +43,40 @@ def load_env_file(env_path):
     return dotenv_values(env_path)
 
 
-def get_hub_base_url():
-    """Get the JupyterHub base URL from .env or default."""
+def get_hub_env():
+    """Load the JupyterHub .env file (empty dict if missing)."""
     jupyter_root = os.path.abspath(os.path.join('..', '..', 'jupyterhub'))
     env_file = os.path.join(jupyter_root, '.env')
-    env_vars = load_env_file(env_file)
+    return load_env_file(env_file) or {}
 
-    if env_vars and 'HUB_PUBLIC_BASE_URL' in env_vars:
-        base_url = env_vars['HUB_PUBLIC_BASE_URL'].strip('"')
-        return base_url
+
+def get_hub_base_url(env_vars):
+    """Get the JupyterHub base URL from .env or default."""
+    if env_vars.get('HUB_PUBLIC_BASE_URL'):
+        return env_vars['HUB_PUBLIC_BASE_URL'].strip('"')
 
     # Default fallback
     return "http://localhost:8000"
 
 
-def get_launch_secret():
+def get_launch_secret(env_vars):
     """Get the GEAR_LAUNCH_SECRET from .env file."""
-    jupyter_root = os.path.abspath(os.path.join('..', '..', 'jupyterhub'))
-    env_file = os.path.join(jupyter_root, '.env')
-    env_vars = load_env_file(env_file)
-
-    if env_vars and 'GEAR_LAUNCH_SECRET' in env_vars:
+    if env_vars.get('GEAR_LAUNCH_SECRET'):
         return env_vars['GEAR_LAUNCH_SECRET'].strip('"')
 
     return None
+
+
+def get_datasets_root(env_vars):
+    """Get HOST_DATASETS_ROOT, matching what the hub mounts.
+
+    The .env file is the source of truth (docker compose reads the same file),
+    then the process environment, then the historical default.
+    """
+    if env_vars.get('HOST_DATASETS_ROOT'):
+        return env_vars['HOST_DATASETS_ROOT'].strip('"')
+
+    return os.environ.get("HOST_DATASETS_ROOT", "/var/www/datasets")
 
 
 def main():
@@ -89,8 +99,10 @@ def main():
         print_json({"error": "No user session_id provided"}, status="400 Bad Request")
         return
 
+    env_vars = get_hub_env()
+
     # Get the secret
-    secret = get_launch_secret()
+    secret = get_launch_secret(env_vars)
     if not secret:
         print_json({"error": "Could not load JupyterHub secret from .env"}, status="500 Internal Server Error")
         return
@@ -102,7 +114,7 @@ def main():
             print_json({"error": f"Dataset with share_id '{share_id}' not found"}, status="404 Not Found")
             return
 
-        host_datasets_root = os.environ.get("HOST_DATASETS_ROOT", "/var/www/datasets")
+        host_datasets_root = get_datasets_root(env_vars)
         file_path = os.path.join(host_datasets_root, dataset.id + ".h5ad")
 
     except Exception as e:
@@ -133,7 +145,7 @@ def main():
         token = s.dumps(payload)
 
         # Build the URL
-        hub_base = get_hub_base_url().rstrip('/')
+        hub_base = get_hub_base_url(env_vars).rstrip('/')
         starter_notebook_path = f"/user/{user.id}/{server_name}/lab/tree/gear_starters/{language}_notebook_template.ipynb"
         spawn_query = urlencode({"next": starter_notebook_path})
         next_url = f"/hub/spawn/{user.id}/{server_name}?{spawn_query}"

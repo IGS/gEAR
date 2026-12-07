@@ -86,7 +86,7 @@ Then edit `.env` and set the host-specific values:
 * `HOST_DATASETS_ROOT` - absolute path to the directory holding the dataset `.h5ad` files (gEAR's `www/datasets`)
 * `HUB_PUBLIC_BASE_URL` - URL the browser uses to reach the hub (e.g. `http://localhost:8000` for local development, or `https://hub.umgear.org`)
 
-The web server user (e.g. `www-data`) must be able to read `.env`, because `www/cgi/get_jupyter_notebook_launch_url.cgi` loads `GEAR_LAUNCH_SECRET` and `HUB_PUBLIC_BASE_URL` from it.
+The web server user (e.g. `www-data`) must be able to read `.env`, because `www/cgi/get_jupyter_notebook_launch_url.cgi` loads `GEAR_LAUNCH_SECRET`, `HUB_PUBLIC_BASE_URL` and `HOST_DATASETS_ROOT` from it. The hub and the gEAR launch page therefore share one `HOST_DATASETS_ROOT` setting, so there's no need to set it in the Apache config.
 
 If you change the secrets later, restart the hub (`docker compose down && docker compose up -d`). Changing `JUPYTERHUB_CRYPT_KEY` makes any stored auth state unreadable, so users will just need to relaunch their notebooks.
 
