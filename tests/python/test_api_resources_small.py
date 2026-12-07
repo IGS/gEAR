@@ -123,7 +123,8 @@ def test_analyses_unknown_dataset_is_error_with_200(analyses_client):
 
 @pytest.fixture
 def tools_client(monkeypatch):
-    dtypes = {"S-SC": "single-cell-rnaseq", "S-SN": "single-nucleus-rnaseq", "S-BULK": "bulk-rnaseq", "S-SVG": "svg-expression", "S-ODD": "epiviz"}
+    dtypes = {"S-SC": "single-cell-rnaseq", "S-SN": "single-nucleus-rnaseq", "S-BULK": "bulk-rnaseq", "S-SVG": "svg-expression", "S-ODD": "epiviz",
+              "S-NEMO-SC": "scRNAseq", "S-NEMO-BULK": "Bulk RNAseq"}
     monkeypatch.setattr(available_analysis_tools.geardb, "get_dtype_by_share_id", lambda share_id: dtypes.get(share_id))
     return make_client(available_analysis_tools.AvailableAnalysisTools, "/h5ad/<share_uid>/availableAnalysisTools")
 
@@ -134,6 +135,9 @@ def tools_client(monkeypatch):
     ("S-BULK", {"dataset-curator": True, "multigene-viewer": True, "compare-tool": True, "sc-workbench": False}),
     ("S-SVG", {"dataset-curator": True, "multigene-viewer": False, "compare-tool": False, "sc-workbench": False}),
     ("S-ODD", {"dataset-curator": False, "multigene-viewer": False, "compare-tool": False, "sc-workbench": False}),
+    # Legacy free-text dtypes from NeMO Analytics
+    ("S-NEMO-SC", {"dataset-curator": True, "multigene-viewer": True, "compare-tool": True, "sc-workbench": True}),
+    ("S-NEMO-BULK", {"dataset-curator": True, "multigene-viewer": True, "compare-tool": True, "sc-workbench": False}),
 ])
 def test_available_analysis_tools_by_dtype(tools_client, share_id, expected):
     result = ok_json(tools_client.get(f"/h5ad/{share_id}/availableAnalysisTools"))

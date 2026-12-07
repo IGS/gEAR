@@ -185,10 +185,11 @@ def test_scatter_continuous_color_bounds(expr_df, bounds, expected):
     assert list(fig.data[0].marker.color) == [1.0, 2.0, 3.0, 4.0]
 
 
-def test_scatter_without_bounds_leaves_coloraxis_auto(expr_df):
+def test_scatter_without_bounds_uses_data_range(expr_df):
+    """#1313: without vmin/vmax the coloraxis is fixed to the data's range rather than left on auto."""
     df = expr_df.assign(c=[1.0, 2.0, 3.0, 4.0])
     fig = plot(df, "scatter", color_name="c", palette="Viridis")
-    assert fig.layout.coloraxis.cmin is None and fig.layout.coloraxis.cmax is None
+    assert (fig.layout.coloraxis.cmin, fig.layout.coloraxis.cmax) == (1.0, 4.0)
 
 
 def test_color_bounds_ignored_for_categorical_color(expr_df):
