@@ -558,6 +558,11 @@ class LayoutCollection:
     def get_by_share_id(self, share_id=None):
         return self._select("get_by_share_id", lambda s: bool(share_id) and s.get("share_id") == share_id)
 
+    def get_by_share_ids(self, share_ids=None):
+        found = {layout.share_id: layout
+                 for layout in self._select("get_by_share_ids", lambda s: s.get("share_id") in (share_ids or []))}
+        return [found[share_id] for share_id in share_ids or [] if share_id in found]
+
 
 def get_default_display(user_id, dataset_id, is_multigene=0):
     _log("get_default_display", user_id=user_id, dataset_id=dataset_id, is_multigene=is_multigene)
