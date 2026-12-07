@@ -67,13 +67,28 @@ You need to create a DNS entry for the hub which points to same IP as the main s
 
 hub.umgear.org  ->  same public IP as www.umgear.org
 
-=== Generate secrets
+=== Create the .env file and generate secrets
 
-In the /jupyterhub/.env file change the JUPYTERHUB_CRYPT_KEY and GEAR_LAUNCH_SECRET values using:
+The hub's settings and secrets live in `jupyterhub/.env`. This file is specific to each host, is ignored by git, and must never be committed. A template with placeholder values is in `jupyterhub/.env.example`.
+
+Create your `.env` with freshly generated secrets:
 
 ```bash
-openssl rand -hex 32
+cd jupyterhub/   # from the gEAR root
+./create_secrets.sh
 ```
+
+This copies `.env.example` to `.env` and fills in new random values for `JUPYTERHUB_CRYPT_KEY` and `GEAR_LAUNCH_SECRET` (equivalent to running `openssl rand -hex 32` for each). It won't overwrite an existing `.env` unless you pass `-f`, which also replaces the secrets.
+
+Then edit `.env` and set the host-specific values:
+
+* `HOST_JUPYTERHUB_ROOT` - absolute path to this `jupyterhub/` directory
+* `HOST_DATASETS_ROOT` - absolute path to the directory holding the dataset `.h5ad` files (gEAR's `www/datasets`)
+* `HUB_PUBLIC_BASE_URL` - URL the browser uses to reach the hub (e.g. `http://localhost:8000` for local development, or `https://hub.umgear.org`)
+
+The web server user (e.g. `www-data`) must be able to read `.env`, because `www/cgi/get_jupyter_notebook_launch_url.cgi` loads `GEAR_LAUNCH_SECRET` and `HUB_PUBLIC_BASE_URL` from it.
+
+If you change the secrets later, restart the hub (`docker compose down && docker compose up -d`). Changing `JUPYTERHUB_CRYPT_KEY` makes any stored auth state unreadable, so users will just need to relaunch their notebooks.
 
 === Build Docker images
 

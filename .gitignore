@@ -21,3 +21,6 @@ orthomap_inputs
 www/nemoarchive_import/*.json
 gear.ini
 feature_mapping.tar.gz
+
+# JupyterHub local config with secrets (create from jupyterhub/.env.example)
+jupyterhub/.env
