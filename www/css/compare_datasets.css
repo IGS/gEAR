@@ -13,6 +13,12 @@ input[type=number] {
     border-color: black;
 }
 
+/* Plotly.js 3 shows a "Click to enter Plot subtitle" placeholder whenever the title is editable,
+   and has no setting to turn off only the subtitle, so hide it */
+#plotly-preview .gtitle-subtitle {
+    display: none;
+}
+
 #gene-table-container {
     /* make table scrollable */
     overflow-y: auto;

@@ -19,6 +19,9 @@ let datasetGenes = new Set();
 
 let plotSelectedGenes = []; // genes selected from plot "select" utility
 
+// Collection types that save only the genes selected in the plot
+const SELECTED_GENE_CART_TYPES = ["unweighted", "weighted-selected"];
+
 const genesAsAxisPlots = ["dotplot", "heatmap", "mg_violin"];
 const genesAsDataPlots = ["quadrant", "volcano"];
 
@@ -594,8 +597,9 @@ class GenesAsDataHandler extends curatorCommon.PlotHandler {
         // Trigger resize to make sure it fits in the container
         Plotly.Plots.resize(document.getElementById('plotly-preview'));
 
-        // Show button to add genes to gene cart
+        // Show button to add genes to gene cart. A new plot has no selection, so only "all genes" can be saved.
         document.getElementById("gene-cart-btn-c").classList.remove("is-hidden");
+        setSelectedGeneCartTypesEnabled(false);
 
         const plotlyPreview = document.getElementById("plotly-preview");
 
@@ -603,21 +607,22 @@ class GenesAsDataHandler extends curatorCommon.PlotHandler {
         const plotlyNote = document.createElement("div");
         plotlyNote.classList.add("notification", "is-info", "is-light");
         plotlyNote.innerHTML = `<p><strong>Tip:</strong> Use the Plotly box and lasso select tools (upper-right) to select genes to view as a table.</p>`;
-        plotlyPreview.append(plotlyNote);
+        // The tip goes after the plot, not inside it: Plotly sizes the plot from its own div's height,
+        //  so a tip inside that div made the plot grow by the tip's height on every redraw, such as
+        //  choosing the lasso tool or selecting genes.
+        plotContainer.append(plotlyNote);
 
         // If plot data is selected, create the right-column table and do other misc things
         plotlyPreview.on("plotly_selected", async (eventData) => {
 
-            // Hide selected genes table and disable unweighted radio button if no genes are selected
+            // Hide selected genes table and the selected-genes collection types if no genes are selected
             document.getElementById("tbl-selected-genes").classList.add("is-hidden");
             document.getElementById("download-selected-genes-btn").classList.add("is-hidden");
-            document.querySelector("input[name='genecart_type'][value='unweighted']").disabled = true;
-            document.querySelector("input[name='genecart_type'][value='unweighted']").parentElement.removeAttribute("disabled");
+            setSelectedGeneCartTypesEnabled(false);
             if (eventData?.points.length) {
                 document.getElementById("tbl-selected-genes").classList.remove("is-hidden");
                 document.getElementById("download-selected-genes-btn").classList.remove("is-hidden");
-                document.querySelector("input[name='genecart_type'][value='unweighted']").disabled = false;
-                document.querySelector("input[name='genecart_type'][value='unweighted']").parentElement.setAttribute("disabled", "disabled");
+                setSelectedGeneCartTypesEnabled(true);
 
                 adjustGeneTableLabels(this.plotType);
                 populateGeneTable(eventData, this.plotType);
@@ -1384,8 +1389,13 @@ const populateGeneTable = (data, plotType) => {
         plotSelectedGenes.push({
             gene_symbol: pt.data.text[pt.pointNumber],
             ensembl_id: pt.data.customdata[pt.pointNumber], // Ensembl ID stored in "customdata" property
-            x: pt.data.x[pt.pointNumber].toFixed(1),
-            y: plotType === "volcano" ? invertLogFunction(-pt.data.y[pt.pointNumber]).toExponential(2) : pt.data.y[pt.pointNumber].toFixed(2),
+            // pt.x and pt.y, not pt.data.x/y: the server's numeric arrays arrive base64-encoded
+            //  (see decodePlotArray), and only the point's own values are decoded
+            x: pt.x.toFixed(1),
+            y: plotType === "volcano" ? invertLogFunction(-pt.y).toExponential(2) : pt.y.toFixed(2),
+            // The plotted values, used for the weights when the selection is saved as a weighted list
+            xValue: pt.x,
+            yValue: pt.y,
         });
     };
 
@@ -1405,7 +1415,7 @@ const populateGeneTable = (data, plotType) => {
     }
 };
 
-const saveGeneCart = () => {
+const saveGeneCart = async () => {
     // must have access to USER_SESSION_ID
     const gc = new GeneCart({
         session_id: getCurrentUser()?.session_id
@@ -1423,10 +1433,84 @@ const saveGeneCart = () => {
         gc.addGene(gene);
     }
 
-    gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
+    await gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
 };
 
-const saveWeightedGeneCart = () => {
+/**
+ * Enables or disables the collection types that save only the genes selected in the plot
+ * (unweighted, and weighted with fold changes). When disabled, "all genes" is chosen; when
+ * enabled, the unweighted type is chosen.
+ *
+ * @param {boolean} enabled - Whether genes are selected in the plot.
+ */
+const setSelectedGeneCartTypesEnabled = (enabled) => {
+    for (const value of SELECTED_GENE_CART_TYPES) {
+        const radio = document.querySelector(`input[name='genecart_type'][value='${value}']`);
+        radio.disabled = !enabled;
+        radio.parentElement.toggleAttribute("disabled", !enabled);
+    }
+    const chosenType = enabled ? "unweighted" : "weighted";
+    document.querySelector(`input[name='genecart_type'][value='${chosenType}']`).click();
+};
+
+// Typed arrays for the dtypes plotly.py uses when it base64-encodes a numeric array
+const TYPED_ARRAYS = {
+    i1: Int8Array, u1: Uint8Array, i2: Int16Array, u2: Uint16Array,
+    i4: Int32Array, u4: Uint32Array, f4: Float32Array, f8: Float64Array,
+};
+
+/**
+ * Returns a trace's data array as a plain array. Plotly 6 (server side) sends numeric arrays as
+ * {dtype, bdata} with the values base64-encoded; Plotly.js decodes them only for drawing, so
+ * plot_json still holds the encoded form. Plain arrays (text, customdata) are returned as they are.
+ *
+ * @param {Array|{dtype: string, bdata: string}} values - The trace array, e.g. trace.x.
+ * @returns {Array} The values.
+ */
+const decodePlotArray = (values) => {
+    if (!values?.bdata) return values;
+    const TypedArray = TYPED_ARRAYS[values.dtype];
+    if (!TypedArray) throw new Error(`Unsupported plot data type "${values.dtype}"`);
+    const bytes = Uint8Array.from(atob(values.bdata), (char) => char.charCodeAt(0));
+    return Array.from(new TypedArray(bytes.buffer));
+};
+
+/** Every gene in the plot, with its plotted x and y values. */
+const allPlottedGenes = () => {
+    const genes = [];
+    // Volcano and Quadrant plots have multiple traces of genes, broken into groups.
+    for (const trace of curatorCommon.getPlotStyle().plotJson.data) {
+        const xValues = decodePlotArray(trace.x);
+        const yValues = decodePlotArray(trace.y);
+        const ids = decodePlotArray(trace.customdata);
+        const symbols = decodePlotArray(trace.text);
+        for (const [i, x] of xValues.entries()) {
+            genes.push({
+                id: ids[i], // Ensembl ID stored in "customdata" property
+                symbol: symbols[i],
+                x,
+                y: yValues[i],
+            });
+        }
+    }
+    return genes;
+};
+
+/** The genes selected in the plot, with their plotted x and y values. */
+const selectedPlottedGenes = () => plotSelectedGenes.map((gene) => ({
+    id: gene.ensembl_id,
+    symbol: gene.gene_symbol,
+    x: gene.xValue,
+    y: gene.yValue,
+}));
+
+/**
+ * Saves a weighted gene list. The weight is the fold change on the x axis, plus the one on the
+ * y axis for a quadrant plot.
+ *
+ * @param {Array<{id: string, symbol: string, x: number, y: number}>} genes - The genes to save.
+ */
+const saveWeightedGeneCart = async (genes) => {
 
     const plotStyle = curatorCommon.getPlotStyle();
 
@@ -1460,29 +1544,19 @@ const saveWeightedGeneCart = () => {
         , is_public: 0
     }, weightLabels);
 
-    // Volcano and Quadrant plots have multiple traces of genes, broken into groups.
-    // Loop through these to get the info we need.
-    for (const trace of plotStyle.plotJson.data) {
-        for (const pt in trace.x) {
+    // Weights are saved at full precision (the table shows them rounded)
+    for (const {id, symbol, x, y} of genes) {
+        const weights = [x];
 
-            const foldchange = Number(trace.x[pt].toFixed(1));
-            const weights = [foldchange];
-
-            // If quadrant plot was specified, there are fold changes in x and y axis
-            if (plotType === "quadrant") {
-                const foldchange2 = Number(trace.y[pt].toFixed(1));
-                weights.push(foldchange2);
-            }
-
-            const gene = new WeightedGene({
-                id: trace.customdata[pt], // Ensembl ID stored in "customdata" property
-                gene_symbol: trace.text[pt]
-            }, weights);
-            gc.addGene(gene);
+        // If quadrant plot was specified, there are fold changes in x and y axis
+        if (plotType === "quadrant") {
+            weights.push(y);
         }
-    };
 
-    gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
+        gc.addGene(new WeightedGene({id, gene_symbol: symbol}, weights));
+    }
+
+    await gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
 };
 
 /**
@@ -1816,19 +1890,28 @@ document.getElementById("new-genecart-label").addEventListener("input", (event) 
     saveBtn.disabled = event.target.value ? false : true;
 });
 
-document.getElementById("save-genecart-btn").addEventListener("click", (event) => {
+document.getElementById("save-genecart-btn").addEventListener("click", async (event) => {
     event.preventDefault();
-    event.target.classList.add("is-loading");
-    // get value of genecart radio button group
-    const geneCartName = document.querySelector("input[name='genecart_type']:checked").value;
-    if (getCurrentUser()) {
+    const button = event.currentTarget;
+    if (!getCurrentUser()) return;
+
+    // Spin (and block a second click) until the server has saved the list
+    button.classList.add("is-loading");
+    button.disabled = true;
+    try {
+        const geneCartName = document.querySelector("input[name='genecart_type']:checked").value;
         if (geneCartName === "unweighted") {
-            saveGeneCart();
+            await saveGeneCart();
+        } else if (geneCartName === "weighted-selected") {
+            await saveWeightedGeneCart(selectedPlottedGenes());
         } else {
-            saveWeightedGeneCart();
+            await saveWeightedGeneCart(allPlottedGenes());
         }
+    } finally {
+        button.classList.remove("is-loading");
+        // Saving needs a name; the name box's listener disables the button while it's empty
+        button.disabled = !document.getElementById("new-genecart-label").value;
     }
-    event.target.classList.remove("is-loading");
 });
 
 document.getElementById("download-selected-genes-btn").addEventListener("click", downloadSelectedGenes);

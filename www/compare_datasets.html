@@ -406,13 +406,19 @@
                   <div class="field is-narrow">
                     <div class="control">
                       <label class="radio" disabled>
-                        <input type="radio" name="genecart_type" value="unweighted" disabled>
+                        <input type="radio" name="genecart_type" value="unweighted" disabled data-testid="genecart-type-unweighted">
                         Unweighted (saves only selected genes)
                       </label>
                     </div>
                     <div class="control">
+                      <label class="radio" disabled>
+                        <input type="radio" name="genecart_type" value="weighted-selected" disabled data-testid="genecart-type-weighted-selected">
+                        Weighted (saves only selected genes, with their fold changes)
+                      </label>
+                    </div>
+                    <div class="control">
                       <label class="radio">
-                        <input type="radio" name="genecart_type" value="weighted" checked>
+                        <input type="radio" name="genecart_type" value="weighted" checked data-testid="genecart-type-weighted">
                         Weighted (saves all genes from dataset)
                       </label>
                     </div>
