@@ -1,4 +1,11 @@
-FROM jupyter/minimal-notebook:python-3.11
+# Python notebook image for gEAR.
+#
+# The base image is pinned to a specific Jupyter Docker Stacks release (the
+# git-commit tag; the same release is also tagged 2026-12-07) and uses the same
+# release as images/r/Dockerfile. Available tags:
+#   https://quay.io/repository/jupyter/minimal-notebook?tab=tags
+# To upgrade, pick a newer tag, rebuild, and test a notebook launch.
+FROM quay.io/jupyter/minimal-notebook:8bf993244e0e
 
 USER root
 
@@ -14,17 +21,17 @@ RUN apt-get update && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-RUN python -m pip install --no-cache-dir \
-    scanpy \
-    anndata \
-    h5py \
-    numpy \
-    scipy \
-    pandas \
-    matplotlib \
-    seaborn \
-    scikit-learn \
-    notebook \
-    jupyterlab
-
 USER ${NB_UID}
+
+# Analysis packages are pinned so rebuilds are reproducible.
+# JupyterLab and Notebook come from the base image.
+RUN python -m pip install --no-cache-dir \
+    scanpy==1.11.5 \
+    anndata==0.12.19 \
+    h5py==3.16.0 \
+    numpy==2.4.6 \
+    scipy==1.17.1 \
+    pandas==2.3.3 \
+    matplotlib==3.11.2 \
+    seaborn==0.13.2 \
+    scikit-learn==1.9.1

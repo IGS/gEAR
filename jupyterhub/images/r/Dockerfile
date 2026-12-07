@@ -1,4 +1,11 @@
-FROM quay.io/jupyter/r-notebook:latest
+# R notebook image for gEAR.
+#
+# The base image is pinned to a specific Jupyter Docker Stacks release (the
+# git-commit tag; the same release is also tagged 2026-12-07) and uses the same
+# release as images/python/Dockerfile. Available tags:
+#   https://quay.io/repository/jupyter/r-notebook?tab=tags
+# To upgrade, pick a newer tag, rebuild, and test a notebook launch.
+FROM quay.io/jupyter/r-notebook:8bf993244e0e
 
 USER root
 
