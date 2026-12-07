@@ -9,6 +9,7 @@ import re
 import sys
 import urllib
 from json import JSONEncoder
+from urllib.parse import parse_qs, urlsplit
 
 from gear.serverconfig import ServerConfig
 
@@ -23,6 +24,15 @@ def _default(self, obj):
 
 _default.default = JSONEncoder().default
 JSONEncoder.default = _default
+
+# History categories whose URLs open a dataset collection (layout) with its share ID in "l=". Creating
+#  a collection (layout_added) isn't viewing it, so it isn't listed.
+LAYOUT_VIEW_CATEGORIES = ('gene_search', 'multigene_search', 'projection_run')
+
+# How many of the latest viewing entries to read when collecting distinct collections. A user often
+#  searches the same collection many times, so this is well above the number of collections returned.
+LAYOUT_VIEW_SCAN_LIMIT = 500
+
 
 class UserHistory:
     """
@@ -198,14 +208,34 @@ class UserHistory:
 
         return entries
 
+    def get_recent_layout_share_ids(self, n=10):
+        """
+        Returns the share IDs of the dataset collections the user viewed most recently, newest
+        first and each once: those they searched genes in or ran a projection on. Used for the
+        "Recently viewed" category of the dataset collection selector.
 
+        Entries that opened a single dataset (no "l=" in the URL) are skipped. The collections
+        may since have been deleted, so callers look them up and drop the missing ones.
+        """
+        placeholders = ", ".join(["%s"] * len(LAYOUT_VIEW_CATEGORIES))
+        qry = f"""
+                 SELECT url
+                   FROM user_history
+                  WHERE user_id = %s
+                    AND entry_category IN ({placeholders})
+               ORDER BY entry_date DESC
+                  LIMIT %s
+        """
+        cursor = self.connection.get_cursor()
+        cursor.execute(qry, (self.user_id, *LAYOUT_VIEW_CATEGORIES, LAYOUT_VIEW_SCAN_LIMIT))
 
+        share_ids = []
+        for (url,) in cursor:
+            share_id = parse_qs(urlsplit(url or "").query).get("l", [None])[0]
+            if share_id and share_id not in share_ids:
+                share_ids.append(share_id)
+                if len(share_ids) >= n:
+                    break
 
-
-
-
-
-
-
-
-
+        cursor.close()
+        return share_ids

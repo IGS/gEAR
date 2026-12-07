@@ -2,9 +2,13 @@
 choosing a collection, and fetching or deleting saved displays."""
 
 import json
+from pathlib import Path
 
 import pytest
 from helpers.cgi_harness import run_cgi
+
+FAKES = Path(__file__).resolve().parent / "fakes"
+USERHISTORY = {"gear.userhistory": FAKES / "cgi_acct_userhistory.py"}
 
 # Session "owner" is user 1; "other" is user 2.
 SESSIONS = {"owner": 1, "other": 2}
@@ -29,8 +33,12 @@ class TestGetUserLayouts:
     ]
     KINDS = ["user", "domain", "group", "shared", "public"]
 
-    def run(self, **query):
-        return run_cgi("get_user_layouts.cgi", db={"sessions": SESSIONS, "layouts": self.LAYOUTS}, query=query)
+    def run(self, history=None, **query):
+        """history: user_history URLs, newest first, as the "Recently viewed" query returns them."""
+        db = {"sessions": SESSIONS, "layouts": self.LAYOUTS}
+        if history:
+            db["sql"] = [{"match": "FROM user_history", "rows": [[url] for url in history]}]
+        return run_cgi("get_user_layouts.cgi", db=db, query=query, fake_modules=USERHISTORY)
 
     def share_ids(self, body):
         return {kind: [layout["share_id"] for layout in body[f"{kind}_layouts"]] for kind in self.KINDS}
@@ -85,6 +93,67 @@ class TestGetUserLayouts:
         result = self.run(session_id="owner", no_domain="1")
         assert self.share_ids(result.json())["domain"] == []
         assert not result.logged("layout_collection.get_domains")
+
+    # "Recently viewed": collections the user searched genes in or ran projections on, from user_history
+
+    def recent(self, body):
+        return [layout["share_id"] for layout in body["recent_layouts"]]
+
+    def test_recently_viewed_newest_first(self):
+        body = self.run(session_id="owner", history=[
+            "/p?l=PUB&g=Sox2",                          # gene_search
+            "/p?p=p&l=MINE&multi=0&c=CART1",            # projection_run
+            "/p?l=GRP&g=Sox2,Pax6&multi=1&gsem=1",      # multigene_search
+        ]).json()
+        assert self.recent(body) == ["PUB", "MINE", "GRP"]
+
+    def test_recently_viewed_lists_each_collection_once(self):
+        body = self.run(session_id="owner", history=["/p?l=PUB&g=Sox2", "/p?l=MINE&g=Sox2", "/p?l=PUB&g=Pax6"]).json()
+        assert self.recent(body) == ["PUB", "MINE"]
+
+    def test_recently_viewed_skips_deleted_collections_and_single_datasets(self):
+        body = self.run(session_id="owner", history=["/p?l=GONE&g=Sox2", "/p?s=DS1&g=Sox2", "/p?l=MINE&g=Sox2"]).json()
+        assert self.recent(body) == ["MINE"]
+
+    def test_recently_viewed_includes_collections_opened_by_share_link(self):
+        """A share ID grants access, so a private collection the user opened by its link stays listed."""
+        body = self.run(session_id="owner", history=["/p?l=PRIV&g=Sox2"]).json()
+        assert self.recent(body) == ["PRIV"]
+
+    def test_recently_viewed_is_limited_to_ten(self):
+        layouts = [{"id": 100 + i, "share_id": f"L{i}", "user_id": 3, "label": f"Collection {i}", "is_public": 1}
+                   for i in range(12)]
+        db = {"sessions": SESSIONS, "layouts": layouts,
+              "sql": [{"match": "FROM user_history", "rows": [[f"/p?l=L{i}&g=Sox2"] for i in range(12)]}]}
+        body = run_cgi("get_user_layouts.cgi", db=db, query={"session_id": "owner"}, fake_modules=USERHISTORY).json()
+        assert self.recent(body) == [f"L{i}" for i in range(10)]
+
+    def test_recently_viewed_reads_only_viewing_entries(self):
+        result = self.run(session_id="owner", history=["/p?l=MINE&g=Sox2"])
+        (query,) = result.logged("sql", "FROM user_history")
+        assert query["params"][0] == 1      # the user's own history
+        assert set(query["params"][1:-1]) == {"gene_search", "multigene_search", "projection_run"}
+        assert result.writes() == []
+
+    def test_history_failure_leaves_the_other_collections(self):
+        """"Recently viewed" is optional: a failing history query must not break the selector."""
+        db = {"sessions": SESSIONS, "layouts": self.LAYOUTS, "fail_sql": ["FROM user_history"]}
+        result = run_cgi("get_user_layouts.cgi", db=db, query={"session_id": "owner"}, fake_modules=USERHISTORY)
+        body = result.json()
+        assert body["recent_layouts"] == []
+        assert self.share_ids(body)["user"] == ["MINE", "MINE2"]
+
+    def test_anonymous_has_no_recently_viewed(self):
+        result = self.run(history=["/p?l=PUB&g=Sox2"])
+        assert result.json()["recent_layouts"] == []
+        assert not result.logged("sql", "FROM user_history")
+
+    def test_recently_viewed_ownership_flag_replaces_ids(self):
+        body = self.run(session_id="owner", history=["/p?l=MINE&g=Sox2", "/p?l=PUB&g=Sox2"]).json()
+        assert [(layout["share_id"], layout["is_owner"]) for layout in body["recent_layouts"]] == [
+            ("MINE", True), ("PUB", False)]
+        for layout in body["recent_layouts"]:
+            assert "user_id" not in layout and "id" not in layout
 
     @pytest.mark.parametrize("include_members, include_datasets", [(None, True), ("1", True), ("0", False)])
     def test_include_members(self, include_members, include_datasets):

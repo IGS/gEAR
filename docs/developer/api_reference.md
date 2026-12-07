@@ -374,7 +374,7 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 |---|---|---|
 | `add_display_to_layout.cgi` | Add a dataset display to a layout the user owns. The display must be the user's own or the dataset owner's, on a dataset the user can see. It keeps the default size and goes after the last tile in the last row if it fits in the 12 columns, else at the start of a new row below every tile | session_id, layout_share_id, display_id |
 | `add_layout.cgi` | Create a new, empty layout for the user | session_id, layout_name |
-| `get_user_layouts.cgi` | Return layouts visible to the user, grouped by category with folders | session_id, layout_share_id, no_domain, include_members |
+| `get_user_layouts.cgi` | Return layouts visible to the user, grouped by category with folders; for a logged-in user, `recent_layouts` lists up to 10 collections they viewed most recently (from `user_history`), newest first | session_id, layout_share_id, no_domain, include_members |
 | `get_users_layout_members.cgi` | Return the display members of a layout | session_id, layout_share_id |
 | `remove_dataset_from_layout.cgi` | Remove a dataset from a layout | session_id, dataset_id, layout_share_id |
 | `remove_display_from_layout.cgi` | Remove a display from a layout | session_id, display_id, layout_share_id |

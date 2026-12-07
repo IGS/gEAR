@@ -1944,6 +1944,52 @@ class LayoutCollection:
         cursor.close()
         return self.layouts
 
+    def get_by_share_ids(self, share_ids=None):
+        """
+        Gets the layouts with the passed share IDs, in the order the IDs were given. Share IDs
+        with no layout (e.g. a deleted one) are skipped.
+        """
+        if not share_ids:
+            return self.layouts
+
+        cursor = self._cnx.get_cursor()
+
+        placeholders = ", ".join(["%s"] * len(share_ids))
+        qry = f"""
+              SELECT l.id, l.label, l.is_current, l.user_id, l.share_id, l.is_domain, l.is_public
+                FROM layout l
+               WHERE l.share_id IN ({placeholders})
+        """
+        cursor.execute(qry, tuple(share_ids))
+
+        layouts_by_share_id = {}
+        for row in cursor.fetchall():
+            layouts_by_share_id[row[4]] = Layout(
+                id=row[0],
+                label=row[1],
+                is_current=row[2],
+                user_id=row[3],
+                share_id=row[4],
+                is_domain=row[5],
+                is_public=row[6],
+            )
+        cursor.close()
+
+        for share_id in share_ids:
+            layout = layouts_by_share_id.get(share_id)
+            if layout is None:
+                continue
+
+            if self.include_datasets:
+                layout.get_members()
+                layout.dataset_count = len(
+                    layout.members or []
+                )  # Excludes datasets marked for removal
+
+            self.layouts.append(layout)
+
+        return self.layouts
+
     def get_by_user(self, user=None):
         """
         Gets all the layouts owned by a user

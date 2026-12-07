@@ -4492,7 +4492,9 @@ paths:
       - Collections (layouts)
       summary: Return layouts (collections) visible to the user, grouped by category
       description: Public (and, unless no_domain=1, domain) layouts are always returned; user and group layouts
-        only for a logged-in session; shared_layouts for layout_share_id (deduplicated). 'selected' is the passed
+        only for a logged-in session; shared_layouts for layout_share_id (deduplicated). For a logged-in session,
+        recent_layouts lists up to 10 collections the user viewed most recently (gene_search, multigene_search and
+        projection_run entries in user_history), newest first; it is empty if the history can't be read. 'selected' is the passed
         share ID, else the user's current layout, else the current domain layout. Each layout gets is_owner, and
         its id and user_id are removed. 'folders' is always empty.
       requestBody:
@@ -4547,6 +4549,12 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Cgi1Layout'
+                  recent_layouts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Cgi1Layout'
+                    description: Logged-in users only. Up to 10 collections the user viewed most recently, newest
+                      first ("Recently viewed" in the dataset collection selector).
                   folders:
                     type: array
                     items: {}
