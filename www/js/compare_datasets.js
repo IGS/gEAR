@@ -22,6 +22,9 @@ const STORED_SCALE_LABELS = {
 };
 let selectedGeneData;
 
+// Collection types that save only the genes selected in the plot
+const SELECTED_GENE_CART_TYPES = ["unweighted", "weighted-selected"];
+
 // imported from gene-collection-selector.js
 // let geneCollectionState.selectedGenes = new Set();
 
@@ -771,6 +774,10 @@ const plotDataToGraph = (data) => {
 
 	plotContainer.append(plotlyPreview);
 
+	// Without a height, Plotly uses 450px, which is short and wide for this x-vs-y comparison.
+	//  Make it about square, but not taller than most of the window.
+	layout.height = Math.max(450, Math.min(plotlyPreview.clientWidth, window.innerHeight * 0.8));
+
 	Plotly.purge("plotly-preview"); // clear old Plotly plots
 
 	Plotly.newPlot("plotly-preview", plotData, layout, config);
@@ -778,27 +785,22 @@ const plotDataToGraph = (data) => {
 	// Trigger resize to make sure it fits in the container
 	Plotly.Plots.resize(document.getElementById('plotly-preview'));
 
-	// Hide table when plot is first loaded
+	// Hide table when plot is first loaded. A new plot has no selection, so only "all genes" can be saved.
 	document.getElementById("tbl-selected-genes").classList.add("is-hidden");
+	setSelectedGeneCartTypesEnabled(false);
 
 	// If plot data is selected, create the right-column table and do other misc things
 	plotlyPreview.on("plotly_selected", (eventData) => {
 
-		// Hide selected genes table and disable unweighted radio button if no genes are selected
+		// Hide selected genes table and the selected-genes collection types if no genes are selected
 		document.getElementById("tbl-selected-genes").classList.add("is-hidden");
 		document.getElementById("download-selected-genes-btn").classList.add("is-hidden");
-		document.querySelector("input[name='genecart_type'][value='unweighted']").disabled = true;
-		document.querySelector("input[name='genecart_type'][value='unweighted']").parentElement.setAttribute("disabled", "disabled");
-		// click the weighted radio button
-		document.querySelector("input[name='genecart_type'][value='weighted']").click();
+		setSelectedGeneCartTypesEnabled(false);
 
 		if (eventData?.points.length) {
 			document.getElementById("tbl-selected-genes").classList.remove("is-hidden");
 			document.getElementById("download-selected-genes-btn").classList.remove("is-hidden");
-			document.querySelector("input[name='genecart_type'][value='unweighted']").disabled = false;
-			document.querySelector("input[name='genecart_type'][value='unweighted']").parentElement.removeAttribute("disabled");
-			// click the unweighted radio button
-			document.querySelector("input[name='genecart_type'][value='unweighted']").click();
+			setSelectedGeneCartTypesEnabled(true);
 
 			adjustGeneTableLabels();
 			populateGeneTable(eventData);
@@ -837,7 +839,10 @@ const plotDataToGraph = (data) => {
 	plotlyNote.innerHTML = `<p><strong>Tip:</strong> Use the Plotly box and lasso select tools (upper-right) to select genes to view as a table. Double-clicking clears any selections.</p>
 
 	<p>You can also click the plot title or axis labels to edit them. Hit Enter to apply edit.</p>`;
-	plotlyPreview.append(plotlyNote);
+	// The tip goes after the plot, not inside it: Plotly sizes the plot from its own div's height,
+	//  so a tip inside that div made the plot grow by the tip's height on every redraw, such as
+	//  choosing the lasso tool or selecting genes.
+	plotContainer.append(plotlyNote);
 }
 
 
@@ -874,7 +879,8 @@ const populateGeneTable = (data) => {
 			gene_symbol: pt.data.id[pt.pointNumber],
 			ensembl_id: pt.data.ensembl_id[pt.pointNumber], // Assuming Ensembl ID is stored in the same "id" property as gene symbol for simplicity; adjust if needed
 			pval: statisticalTest ? pt.data.pvals[pt.pointNumber].toExponential(2) : "NA",
-			foldchange: pt.data.foldchange[pt.pointNumber].toFixed(1),
+			foldchange: pt.data.foldchange[pt.pointNumber].toFixed(1),	// rounded, for the table and download
+			foldchangeValue: pt.data.foldchange[pt.pointNumber],	// full precision, saved as the gene's weight
 			x: pt.data.x[pt.pointNumber].toFixed(1),
 			y: pt.data.y[pt.pointNumber].toFixed(1)
 		});
@@ -938,7 +944,7 @@ const populatePostCompareBox = (scope, series, groups) => {
 	}
 }
 
-const saveGeneCart = () => {
+const saveGeneCart = async () => {
     // must have access to USER_SESSION_ID
     const gc = new GeneCart({
         session_id: getCurrentUser()?.session_id
@@ -956,10 +962,32 @@ const saveGeneCart = () => {
         gc.addGene(gene);
     }
 
-    gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
+    await gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
 }
 
-const saveWeightedGeneCart = () => {
+/**
+ * Enables or disables the collection types that save only the genes selected in the plot
+ * (unweighted, and weighted with fold changes). When disabled, "all genes" is chosen; when
+ * enabled, the unweighted type is chosen.
+ *
+ * @param {boolean} enabled - Whether genes are selected in the plot.
+ */
+const setSelectedGeneCartTypesEnabled = (enabled) => {
+	for (const value of SELECTED_GENE_CART_TYPES) {
+		const radio = document.querySelector(`input[name='genecart_type'][value='${value}']`);
+		radio.disabled = !enabled;
+		radio.parentElement.toggleAttribute("disabled", !enabled);
+	}
+	const chosenType = enabled ? "unweighted" : "weighted";
+	document.querySelector(`input[name='genecart_type'][value='${chosenType}']`).click();
+}
+
+/**
+ * Saves a weighted gene list, with each gene's fold change as its weight.
+ *
+ * @param {Array<{id: string, symbol: string, foldchange: number}>} genes - The genes to save.
+ */
+const saveWeightedGeneCart = async (genes) => {
 	// Saving raw FC by default so it is easy to transform weight as needed
 	const weightLabels = ["FC"];
 
@@ -972,18 +1000,26 @@ const saveWeightedGeneCart = () => {
 		, is_public: 0
 	}, weightLabels);
 
-	compareData.gene_ids.forEach((gene_id, i) => {
-		const weights = [compareData.fold_changes[i]];
+	for (const {id, symbol, foldchange} of genes) {
+		gc.addGene(new WeightedGene({id, gene_symbol: symbol}, [foldchange]));
+	}
 
-		const gene = new WeightedGene({
-			id: gene_id,
-			gene_symbol: compareData.symbols[i]
-		}, weights);
-		gc.addGene(gene);
-	});
-
-	gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
+	await gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
 }
+
+/** Every gene in the comparison, with its fold change. */
+const allComparedGenes = () => compareData.gene_ids.map((id, i) => ({
+	id,
+	symbol: compareData.symbols[i],
+	foldchange: compareData.fold_changes[i],
+}));
+
+/** The genes selected in the plot, with their fold changes. */
+const selectedGenesWithFoldchanges = () => selectedGeneData.map((gene) => ({
+	id: gene.ensembl_id,
+	symbol: gene.gene_symbol,
+	foldchange: gene.foldchangeValue,
+}));
 
 // Taken from https://www.w3schools.com/howto/howto_js_sort_table.asp
 const sortGeneTable = (mode) => {
@@ -1406,19 +1442,28 @@ document.getElementById("new-genecart-label").addEventListener("input", (event) 
     saveBtn.disabled = event.target.value ? false : true;
 });
 
-document.getElementById("save-genecart-btn").addEventListener("click", (event) => {
+document.getElementById("save-genecart-btn").addEventListener("click", async (event) => {
     event.preventDefault();
-    event.target.classList.add("is-loading");
-    // get value of genecart radio button group
-    const geneCartName = document.querySelector("input[name='genecart_type']:checked").value;
-    if (getCurrentUser()) {
+    const button = event.currentTarget;
+    if (!getCurrentUser()) return;
+
+    // Spin (and block a second click) until the server has saved the list
+    button.classList.add("is-loading");
+    button.disabled = true;
+    try {
+        const geneCartName = document.querySelector("input[name='genecart_type']:checked").value;
         if (geneCartName === "unweighted") {
-            saveGeneCart();
+            await saveGeneCart();
+        } else if (geneCartName === "weighted-selected") {
+            await saveWeightedGeneCart(selectedGenesWithFoldchanges());
         } else {
-            saveWeightedGeneCart();
+            await saveWeightedGeneCart(allComparedGenes());
         }
+    } finally {
+        button.classList.remove("is-loading");
+        // Saving needs a name; the name box's listener disables the button while it's empty
+        button.disabled = !document.getElementById("new-genecart-label").value;
     }
-    event.target.classList.remove("is-loading");
 });
 
 // handle when the dropdown-gene-list-search-input input box is changed
