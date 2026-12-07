@@ -21,6 +21,7 @@ import pandas as pd
 import spatialdata as sd
 import spatialdata_io as sdio
 import xarray
+from gear.metadata_fields import SPATIAL_NORMALIZATION_METHOD
 from gear.utils.gene_mapping import update_var_with_ensembl_ids
 from gear.utils.job_coordination import raise_if_upload_deleted
 from spatialdata.transformations import (
@@ -237,6 +238,10 @@ class SpatialHandler(ABC):
 
     Attributes:
         NORMALIZED_TABLE_NAME (str): Default name for the normalized table.
+        NORMALIZATION_METHOD (str): The dataset's normalization_method when compute_qc_and_embeddings()
+            normalizes the counts (#1407).
+        applied_normalize_and_log1p (bool): Whether compute_qc_and_embeddings() normalized and
+            natural-log transformed the table's values.
 
     Properties:
         normalized_table_name (str): Name of the normalized table.
@@ -258,11 +263,13 @@ class SpatialHandler(ABC):
     """
 
     NORMALIZED_TABLE_NAME = "table"
+    NORMALIZATION_METHOD = SPATIAL_NORMALIZATION_METHOD
 
     def __init__(self):
         self._adata = None
         self._sdata = None
         self._zarr_path = None
+        self.applied_normalize_and_log1p = False
 
     @property
     def normalized_table_name(self):
@@ -771,7 +778,7 @@ class SpatialHandler(ABC):
         self.compute_qc_and_embeddings()
         return self
 
-    def compute_qc_and_embeddings(self) -> "SpatialHandler":
+    def compute_qc_and_embeddings(self, already_logged: bool = False) -> "SpatialHandler":
         """
         Run single-cell QC and embedding steps on self.sdata.tables["table"] (AnnData object).
 
@@ -779,13 +786,21 @@ class SpatialHandler(ABC):
         calculate_qc_metrics, highly_variable_genes (top 2000), PCA, neighbors, UMAP.
         The processed AnnData replaces the original in self.sdata.tables["table"].
 
+        normalize_total and log1p are skipped when already_logged is True, so logged values are not
+        logged a second time (#1407). self.applied_normalize_and_log1p says whether they ran, so the
+        upload can record the dataset's log transformation and normalization.
+
         No-ops if "X_umap" is already present in obsm, so it's safe to call more
         than once (e.g. when re-processing an already-standardized dataset).
+
+        Args:
+            already_logged (bool): The uploader says the values are already log-transformed.
 
         Returns:
             SpatialHandler: Returns self to allow method chaining.
         """
         adata = self.sdata.tables["table"]
+        self.applied_normalize_and_log1p = False
 
         # Ensure Ensembl IDs are not duplicated, which will throw errors downstream
         adata.var_names_make_unique()
@@ -795,8 +810,10 @@ class SpatialHandler(ABC):
 
         import scanpy as sc
 
-        sc.pp.normalize_total(adata, inplace=True)
-        sc.pp.log1p(adata)
+        if not already_logged:
+            sc.pp.normalize_total(adata, inplace=True)
+            sc.pp.log1p(adata)
+            self.applied_normalize_and_log1p = True
 
         # Add qc-metrics (so we can filter on them later if desired)
         sc.pp.calculate_qc_metrics(adata, log1p=False, percent_top=None, inplace=True)

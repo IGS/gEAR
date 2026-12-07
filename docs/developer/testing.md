@@ -48,10 +48,13 @@ Use Python 3.14, the production version:
 python3.14 -m venv ~/venvs/gear-tests && source ~/venvs/gear-tests/bin/activate
 pip install -r tests/python/requirements.txt          # or requirements-spatial.txt for the spatial tests
 cd tests/python
-python -m pytest                    # all tests (the "core" CI job); spatial ones skip if spatialdata isn't installed
+python -m pytest                    # all tests; spatial ones skip if spatialdata isn't installed
+python -m pytest -m "not bin_script"   # what the "core" CI job runs: everything except tests of bin/ scripts
+python -m pytest -m bin_script      # only the tests of one-off bin/ scripts
 python -m pytest -m spatial         # only the tests marked "spatial"
 python -m pytest -m "not spatial"   # everything except the tests marked "spatial"
 python -m pytest -m "not slow"      # quick run: skips the CGI tests that import scanpy
+python -m pytest -n auto            # run in parallel, one worker per CPU (pytest-xdist)
 python -m pytest test_cgi_downloads.py -k owner -v
 ```
 
@@ -117,7 +120,7 @@ There are two kinds of marker.
 |---|---|---|
 | `spatial` | SpatialData, spatialdata-io | `requirements-spatial.txt` |
 
-A test that needs a stack gets its marker and an import check, so it is skipped instead of failing where the stack isn't installed. Without the stack, a plain `pytest` still runs every core test; that is what the core CI job runs. There are two ways to do this:
+A test that needs a stack gets its marker and an import check, so it is skipped instead of failing where the stack isn't installed. Without the stack, a plain `pytest` still runs every core test; the core CI job runs the same, minus the `bin_script` tests. There are two ways to do this:
 
 - **Whole module** (for example `test_spatial.py`): set `pytestmark = pytest.mark.spatial` near the top, and call `pytest.importorskip("spatialdata")` at module level.
 - **Single test** in an otherwise core module (for example `test_analysis_paths.py`): decorate the test with `@pytest.mark.spatial`, and call `pytest.importorskip("spatialdata")` as the test's first line. A module-level `importorskip` would skip the core tests too.
@@ -133,12 +136,16 @@ The core job doesn't change.
 
 **`slow`** is not a stack marker: the tests it tags need nothing extra and always run in CI. It marks tests that run a CGI which imports scanpy in a fresh subprocess, which takes a few seconds per test. It is only for a quick local run with `pytest -m "not slow"`. Mark a whole module with `pytestmark = pytest.mark.slow` (`test_cgi_workbench_steps.py`, `test_cgi_comparison.py`), or single tests and classes with `@pytest.mark.slow` (the weighted-list classes in `test_cgi_gene_list_edits.py`, and the workbench image and plot-step tests in `test_colorblind.py`). Add it to any new test that runs such a CGI.
 
+**`bin_script`** tags tests that only cover a one-off script in `bin/`, such as a migration or backfill (`test_migrate_legacy_plot_types.py`, `test_backfill_dataset_assay.py`). The core CI job runs `pytest -m "not bin_script"`, so these don't run on every push. Run them locally with `pytest -m bin_script` when you change such a script, and before running it on a server. Mark the whole module with `pytestmark = pytest.mark.bin_script`. Don't use it for tests of library code that a script happens to call.
+
 ### CI
 
 `.github/workflows/python_tests.yml` runs on push and pull request to `devel` and `main` when server-side code, docs, example files or the tests change. It can also be started by hand (`workflow_dispatch`). It has two jobs on Python 3.14:
 
-- **core:** `pip install -r tests/python/requirements.txt`, then `pytest` with no marker filter, so the `slow` tests run too. Tests for optional stacks skip themselves, and the skips are listed in the summary.
-- **spatial:** installs `requirements-spatial.txt`, then runs `pytest -m spatial` (only the tests marked `spatial`).
+- **core:** `pip install -r tests/python/requirements.txt`, then `pytest -n auto -m "not bin_script"`, so the `slow` tests run too and the tests of one-off `bin/` scripts are left out. Tests for optional stacks skip themselves, and the skips are listed in the summary.
+- **spatial:** installs `requirements-spatial.txt`, then runs `pytest -n auto -m spatial` (only the tests marked `spatial`).
+
+Both jobs run the tests in parallel with pytest-xdist (`-n auto`), so tests must not depend on each other or on running in a set order. A new push to the same branch or pull request cancels the run still in progress for it.
 
 Other workflows are not test suites:
 

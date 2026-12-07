@@ -17,7 +17,7 @@ pytest.importorskip("spatialdata")
 pytest.importorskip("spatialdata_io")
 
 import gear.spatial_processor as sp  # noqa: E402
-from gear.spatialhandler import SPATIALTYPE2CLASS  # noqa: E402
+from gear.spatialhandler import SPATIALTYPE2CLASS, SpatialHandler  # noqa: E402
 from gear.utils.job_coordination import UploadCancelledError  # noqa: E402
 
 pytestmark = pytest.mark.spatial
@@ -550,3 +550,154 @@ def test_truncated_archive_is_reported_as_incomplete(spatial_staging, extension,
     assert result["message"].startswith("The uploaded archive appears to be incomplete"), result["message"]
     status = json.loads((spatial_staging / "status.json").read_text())
     assert status["status"] == "error" and status["message"] == result["message"]
+
+
+# #1407: gEAR normalizes and logs spatial uploads, and records it
+# ---------------------------------------------------------------------------
+
+def raw_count_adata(n_cells=40, n_genes=30, seed=0):
+    """Raw spatial counts, as platform output is."""
+    import anndata
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(seed)
+    X = rng.poisson(3, size=(n_cells, n_genes)).astype(np.float32)
+    obs = pd.DataFrame(index=[f"c{i}" for i in range(n_cells)])
+    var = pd.DataFrame(index=[f"G{i}" for i in range(n_genes)])
+    return anndata.AnnData(X=X, obs=obs, var=var)
+
+
+def handler_with_table(adata):
+    import types
+
+    handler = SPATIALTYPE2CLASS["visium"]()
+    handler.sdata = types.SimpleNamespace(tables={"table": adata})
+    return handler
+
+
+class TestIssue1407ComputeQcAndEmbeddings:
+    def test_raw_counts_are_normalized_and_logged(self):
+        """Regression for #1407: raw counts get normalize_total + log1p, and the handler says it applied them."""
+        import numpy as np
+
+        handler = handler_with_table(raw_count_adata())
+        handler.compute_qc_and_embeddings()
+
+        X = handler.sdata.tables["table"].X
+        totals = np.expm1(np.asarray(X.todense() if hasattr(X, "todense") else X)).sum(axis=1)
+        assert totals == pytest.approx(np.full_like(totals, totals[0]), rel=1e-4)
+        assert handler.applied_normalize_and_log1p is True
+
+    def test_already_logged_values_are_not_logged_again(self):
+        """Regression for #1407: an upload the uploader says is logged keeps its values, but still gets QC and a UMAP."""
+        import numpy as np
+
+        adata = raw_count_adata()
+        adata.X = np.log2(adata.X + 1)
+        before = adata.X.copy()
+        handler = handler_with_table(adata)
+        handler.compute_qc_and_embeddings(already_logged=True)
+
+        table = handler.sdata.tables["table"]
+        assert np.asarray(table.X) == pytest.approx(before)
+        assert "X_umap" in table.obsm
+        assert handler.applied_normalize_and_log1p is False
+
+    def test_upload_with_umap_is_left_alone(self):
+        """Regression for #1407: an upload that already has a UMAP is not normalized, and the handler says so."""
+        import numpy as np
+
+        adata = raw_count_adata()
+        adata.obsm["X_umap"] = np.zeros((adata.n_obs, 2))
+        before = adata.X.copy()
+        handler = handler_with_table(adata)
+        handler.compute_qc_and_embeddings()
+
+        assert np.asarray(handler.sdata.tables["table"].X) == pytest.approx(before)
+        assert handler.applied_normalize_and_log1p is False
+
+
+class FakeSpatialHandler:
+    """Stands in for a SpatialHandler in process_spatial_synchronously, recording compute_qc_and_embeddings."""
+
+    NORMALIZATION_METHOD = SpatialHandler.NORMALIZATION_METHOD
+    applies_normalization = True
+    calls = []
+
+    def __init__(self):
+        import types
+
+        self.sdata = types.SimpleNamespace(tables={"table": raw_count_adata(n_cells=4, n_genes=3)})
+        self.applied_normalize_and_log1p = False
+
+    def process_file(self, *args, **kwargs):
+        return self
+
+    def subset_sdata(self):
+        return self
+
+    def scale_and_translate_sdata(self):
+        return self
+
+    def merge_centroids_with_obs(self):
+        return self
+
+    def compute_qc_and_embeddings(self, already_logged=False):
+        FakeSpatialHandler.calls.append(already_logged)
+        self.applied_normalize_and_log1p = self.applies_normalization and not already_logged
+        return self
+
+    def write_to_zarr(self, filepath=None, overwrite=False):
+        return self
+
+
+class TestIssue1407SpatialUploadRecordsLog:
+    """process_spatial_synchronously passes the uploader's answer on, and records what gEAR applied in metadata.json."""
+
+    # What gEAR's normalize_total does, as recorded in normalization_method
+    GEAR_METHOD = "Total-count normalization to the median cell total (scanpy normalize_total)"
+
+    @pytest.fixture
+    def run(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sp.geardb, "get_organism_id_by_taxon_id", lambda taxid: 1)
+        monkeypatch.setattr(sp, "SPATIALTYPE2CLASS", {"visium": FakeSpatialHandler})
+        FakeSpatialHandler.calls = []
+        FakeSpatialHandler.applies_normalization = True
+
+        def run(log_transformation, normalization_method="None (raw counts)", applies_normalization=True):
+            FakeSpatialHandler.applies_normalization = applies_normalization
+            staging = tmp_path / "sess" / "SHARE"
+            staging.mkdir(parents=True, exist_ok=True)
+            (staging / "SHARE.tar").write_bytes(b"")
+            metadata = {"sample_taxid": 10090, "normalization_method": normalization_method}
+            if log_transformation is not None:
+                metadata["log_transformation"] = log_transformation
+            (staging / "metadata.json").write_text(json.dumps(metadata))
+            result = sp.process_spatial_synchronously("job-1", "SHARE", staging, staging / "status.json", "visium", False)
+            assert result["success"] == 1, result
+            return json.loads((staging / "metadata.json").read_text())
+
+        return run
+
+    @pytest.mark.parametrize("stated", ["No Transformation", None])
+    def test_raw_upload_is_recorded_as_natural_log(self, run, stated):
+        """Regression for #1407: when gEAR normalizes and logs an upload, the dataset records natural log and gEAR's normalization."""
+        saved = run(stated)
+        assert FakeSpatialHandler.calls == [False]
+        assert saved["log_transformation"] == "natural log transformation"
+        assert saved["normalization_method"] == self.GEAR_METHOD
+
+    @pytest.mark.parametrize("stated", ["natural log transformation", "log2 transformation", "log10 transformation"])
+    def test_logged_upload_is_not_logged_again(self, run, stated):
+        """Regression for #1407: an upload stated as logged skips gEAR's normalization and keeps the uploader's answers."""
+        saved = run(stated, normalization_method="CPM")
+        assert FakeSpatialHandler.calls == [True]
+        assert saved["log_transformation"] == stated
+        assert saved["normalization_method"] == "CPM"
+
+    def test_upload_gear_did_not_normalize_keeps_answers(self, run):
+        """Regression for #1407: if gEAR skipped normalization (the upload has a UMAP), the uploader's answers stay."""
+        saved = run("No Transformation", applies_normalization=False)
+        assert saved["log_transformation"] == "No Transformation"
+        assert saved["normalization_method"] == "None (raw counts)"

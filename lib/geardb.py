@@ -131,8 +131,8 @@ def get_dataset_by_id(d_id=None, include_shape=None) -> "Dataset | None":
 
     qry = """
          SELECT id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc, date_added,
-                dtype, schematic_image, share_id, math_default, marked_for_removal, load_status,
-                has_h5ad
+                dtype, schematic_image, share_id, marked_for_removal, load_status,
+                has_h5ad, log_transformation
            FROM dataset
           WHERE id = %s
     """
@@ -155,10 +155,10 @@ def get_dataset_by_id(d_id=None, include_shape=None) -> "Dataset | None":
             dtype,
             schematic_image,
             share_id,
-            math_default,
             marked_for_removal,
             load_status,
             has_h5ad,
+            log_transformation,
         ) = row
         dataset = Dataset(
             id=d_id,
@@ -174,10 +174,10 @@ def get_dataset_by_id(d_id=None, include_shape=None) -> "Dataset | None":
             dtype=dtype,
             schematic_image=schematic_image,
             share_id=share_id,
-            math_default=math_default,
             marked_for_removal=marked_for_removal,
             load_status=load_status,
             has_h5ad=has_h5ad,
+            log_transformation=log_transformation,
         )
 
     if include_shape == "1" and dataset:
@@ -202,8 +202,8 @@ def get_dataset_by_share_id(share_id=None, include_shape=None) -> "Dataset | Non
 
     qry = """
          SELECT id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc, date_added,
-                dtype, schematic_image, share_id, math_default, marked_for_removal, load_status,
-                has_h5ad
+                dtype, schematic_image, share_id, marked_for_removal, load_status,
+                has_h5ad, log_transformation
            FROM dataset
           WHERE share_id = %s
     """
@@ -226,10 +226,10 @@ def get_dataset_by_share_id(share_id=None, include_shape=None) -> "Dataset | Non
             dtype,
             schematic_image,
             share_id,
-            math_default,
             marked_for_removal,
             load_status,
             has_h5ad,
+            log_transformation,
         ) = row
         dataset = Dataset(
             id=d_id,
@@ -245,10 +245,10 @@ def get_dataset_by_share_id(share_id=None, include_shape=None) -> "Dataset | Non
             dtype=dtype,
             schematic_image=schematic_image,
             share_id=share_id,
-            math_default=math_default,
             marked_for_removal=marked_for_removal,
             load_status=load_status,
             has_h5ad=has_h5ad,
+            log_transformation=log_transformation,
         )
 
     if include_shape == "1" and dataset:
@@ -275,7 +275,7 @@ def get_dataset_by_title(title=None, include_shape=None) -> "Dataset | None":
 
     qry = """
          SELECT id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc, date_added,
-                dtype, schematic_image, share_id, math_default, marked_for_removal, load_status,
+                dtype, schematic_image, share_id, marked_for_removal, load_status,
                 has_h5ad
            FROM dataset
           WHERE title = %s
@@ -306,7 +306,6 @@ def get_dataset_by_title(title=None, include_shape=None) -> "Dataset | None":
         dtype,
         schematic_image,
         share_id,
-        math_default,
         marked_for_removal,
         load_status,
         has_h5ad,
@@ -325,7 +324,6 @@ def get_dataset_by_title(title=None, include_shape=None) -> "Dataset | None":
             dtype=dtype,
             schematic_image=schematic_image,
             share_id=share_id,
-            math_default=math_default,
             marked_for_removal=marked_for_removal,
             load_status=load_status,
             has_h5ad=has_h5ad,
@@ -377,73 +375,79 @@ def get_dtype_by_share_id(share_id=None):
 
 def get_metadata_by_share_id(share_id=None):
     """
-    Given a dataset share ID string this returns a Dataset object with all attributes
-    populated which come directly from the table.
+    Given a dataset share ID string this returns the dataset's metadata as CSV text
+    (field,value rows), for downloading alongside the data.
 
     Returns None if no dataset of that shareID is found.
     """
 
     conn = Connection()
-    cursor = conn.get_cursor()
+    cursor = conn.get_cursor(use_dict=True)
 
     qry = """
-         SELECT title, organism_id, pubmed_id, geo_id, ldesc, dtype, share_id, platform_id, instrument_model,
+         SELECT id, title, organism_id, pubmed_id, geo_id, ldesc, dtype, share_id, platform_id, instrument_model,
                 library_selection, library_source, library_strategy, contact_email, contact_institute, contact_name,
-                annotation_source, annotation_release
+                annotation_source, annotation_release, repository_accession, device, assay, library_cons_method,
+                rna_extraction_method, microarray_hybridization_protocol, normalization_method, log_transformation,
+                primary_analysis_completed, file_format, pi_name
            FROM dataset
           WHERE share_id = %s
     """
 
     cursor.execute(qry, (share_id,))
-    metadata = None
-
     row = cursor.fetchone()
-    if row:
-        (
-            title,
-            organism_id,
-            pubmed_id,
-            geo_id,
-            ldesc,
-            dtype,
-            share_id,
-            platform_id,
-            instrument_model,
-            library_selection,
-            library_source,
-            library_strategy,
-            contact_email,
-            contact_institute,
-            contact_name,
-            annotation_source,
-            annotation_release
-        ) = row
+    if not row:
+        cursor.close()
+        conn.close()
+        return None
 
-        metadata = {
-            "title": title,
-            "organism": get_organism_label(organism_id),
-            "pubmed_id": pubmed_id,
-            "geo_id": geo_id,
-            "description": ldesc,
-            "datatype": dtype,
-            "permalink": f"{this.domain_url}/p?s={share_id}",
-            "platform_id": platform_id,
-            "instrument_model": instrument_model,
-            "library_selection": library_selection,
-            "library_source": library_source,
-            "library_strategy": library_strategy,
-            "contact_email": contact_email,
-            "contact_institute": contact_institute,
-            "contact_name": contact_name,
-            "annotation_source": annotation_source,
-            "annotation_release": annotation_release
-        }
-
+    terms = get_dataset_ontology_terms(row["id"], cursor=cursor)
+    ontology_labels = get_ontology_term_labels([row["device"], row["assay"]] + [t for ts in terms.values() for t in ts],
+                                               cursor=cursor)
     cursor.close()
     conn.close()
 
-    if not metadata:
-        return None
+    def with_label(term_id):
+        if not term_id:
+            return None
+        label = ontology_labels.get(term_id)
+        return f"{term_id} ({label})" if label else term_id
+
+    primary_analysis = {1: "Yes", 0: "No"}.get(row["primary_analysis_completed"])
+
+    metadata = {
+        "title": row["title"],
+        "organism": get_organism_label(row["organism_id"]),
+        "pubmed_id": row["pubmed_id"],
+        "geo_id": row["geo_id"],
+        "repository_accession": row["repository_accession"],
+        "description": row["ldesc"],
+        "datatype": row["dtype"],
+        "permalink": f"{this.domain_url}/p?s={row['share_id']}",
+        "contact_email": row["contact_email"],
+        "contact_institute": row["contact_institute"],
+        "contact_name": row["contact_name"],
+        "pi_name": row["pi_name"],
+        "annotation_source": row["annotation_source"],
+        "annotation_release": row["annotation_release"],
+        "assay": with_label(row["assay"]),
+        "device": with_label(row["device"]),
+        "library_cons_method": row["library_cons_method"],
+        "rna_extraction_method": row["rna_extraction_method"],
+        "microarray_hybridization_protocol": row["microarray_hybridization_protocol"],
+        "normalization_method": row["normalization_method"],
+        "log_transformation": row["log_transformation"],
+        "primary_analysis_completed": primary_analysis,
+        "file_format": row["file_format"],
+        "tissue_type": "; ".join(with_label(t) for t in terms.get("tissue_type", [])) or None,
+        "cell_type": "; ".join(with_label(t) for t in terms.get("cell_type", [])) or None,
+        # Fields of the v1 metadata template, kept for older datasets
+        "platform_id": row["platform_id"],
+        "instrument_model": row["instrument_model"],
+        "library_selection": row["library_selection"],
+        "library_source": row["library_source"],
+        "library_strategy": row["library_strategy"],
+    }
 
     output = io.StringIO()
     writer = csv.writer(output)
@@ -452,6 +456,53 @@ def get_metadata_by_share_id(share_id=None):
         writer.writerow([key, "N/A" if value is None else value])
 
     return output.getvalue()
+
+
+def get_dataset_ontology_terms(dataset_id, cursor=None) -> dict:
+    """
+    Return a dataset's ontology terms from dataset_ontology_term, like
+    {'tissue_type': ['UBERON:0002227'], 'cell_type': ['CL:0000601', ...]}.
+    """
+    conn = None
+    if cursor is None:
+        conn = Connection()
+        cursor = conn.get_cursor(use_dict=True)
+
+    cursor.execute("SELECT field, term_id FROM dataset_ontology_term WHERE dataset_id = %s ORDER BY field, term_id",
+                   (dataset_id,))
+    terms = defaultdict(list)
+    for row in cursor.fetchall():
+        field_name, term_id = (row["field"], row["term_id"]) if isinstance(row, dict) else row
+        terms[field_name].append(term_id)
+
+    if conn:
+        cursor.close()
+        conn.close()
+    return dict(terms)
+
+
+def get_ontology_term_labels(term_ids, cursor=None) -> dict:
+    """Return {term_id: label} for the given term IDs that are in the ontology_term cache."""
+    term_ids = sorted({t for t in term_ids if t})
+    if not term_ids:
+        return {}
+
+    conn = None
+    if cursor is None:
+        conn = Connection()
+        cursor = conn.get_cursor(use_dict=True)
+
+    placeholders = ", ".join(["%s"] * len(term_ids))
+    cursor.execute(f"SELECT term_id, label FROM ontology_term WHERE term_id IN ({placeholders})", tuple(term_ids))
+    labels = {}
+    for row in cursor.fetchall():
+        term_id, label = (row["term_id"], row["label"]) if isinstance(row, dict) else row
+        labels[term_id] = label
+
+    if conn:
+        cursor.close()
+        conn.close()
+    return labels
 
 def get_dataset_collection(ids=None):
     """
@@ -2376,7 +2427,6 @@ class Dataset:
     dtype: str | None = None
     schematic_image: str | None = None
     share_id: str | None = None
-    math_default: str | None = None
     marked_for_removal: int | None = None
     load_status: str | None = None
     has_h5ad: int | None = None
@@ -2390,7 +2440,23 @@ class Dataset:
     contact_name: str | None = None
     annotation_source: str | None = None
     plot_default: str | None = None
-    annotation_release: int | None = None
+    annotation_release: str | None = None
+    user_pii_affirmed: int | None = None
+    # v2 metadata template fields (#390), see lib/gear/metadata_fields.py
+    repository_accession: str | None = None
+    device: str | None = None
+    assay: str | None = None
+    library_cons_method: str | None = None
+    rna_extraction_method: str | None = None
+    microarray_hybridization_protocol: str | None = None
+    normalization_method: str | None = None
+    log_transformation: str | None = None
+    primary_analysis_completed: int | None = None
+    file_format: str | None = None
+    metadata_version: str | None = None
+    metadata_source: str | None = None
+    curation_flags: str | None = None
+    pi_name: str | None = None
     # derived, here for convenience
     gene_count: int | None = None
     obs_count: int | None = None
@@ -2407,7 +2473,6 @@ class Dataset:
     access: str | None = None  # access level
     dataset_id: str | None = None
     user_id: int | None = None
-    math_format: str | None = None
     preview_image_url: str | None = None
     mg_preview_image_url: str | None = None
     is_owner: bool = False
@@ -2838,7 +2903,7 @@ class DatasetCollection:
         qry = """
            SELECT d.id, d.title, o.label, d.pubmed_id, d.geo_id, d.is_public, d.is_downloadable, d.ldesc,
                   d.dtype, u.id, u.user_name, d.schematic_image, d.share_id,
-                  d.math_default, d.marked_for_removal, d.date_added, d.load_status,
+                  d.marked_for_removal, d.date_added, d.load_status,
                   IFNULL(GROUP_CONCAT(t.label), 'NULL') as tags,
                   d.annotation_source, d.annotation_release, d.organism_id
              FROM dataset d
@@ -2850,7 +2915,7 @@ class DatasetCollection:
               AND d.marked_for_removal != 1
         GROUP BY d.id, d.title, o.label, d.pubmed_id, d.geo_id, d.is_public, d.is_downloadable, d.ldesc,
                    d.dtype, u.id, u.user_name, d.schematic_image, d.share_id,
-                   d.math_default, d.marked_for_removal, d.date_added, d.load_status,
+                   d.marked_for_removal, d.date_added, d.load_status,
                    d.annotation_source, d.annotation_release, d.organism_id
         """
         for id in ids:
@@ -2868,12 +2933,12 @@ class DatasetCollection:
                 else:
                     pubmed_id = None
 
-                date_added = row[15].isoformat()
+                date_added = row[14].isoformat()
 
                 dataset = Dataset(
                     id=row[0],
                     title=row[1],
-                    organism_id=row[20],
+                    organism_id=row[19],
                     pubmed_id=pubmed_id,
                     geo_id=row[4],
                     is_public=row[5],
@@ -2883,16 +2948,15 @@ class DatasetCollection:
                     owner_id=row[9],
                     schematic_image=row[11],
                     share_id=row[12],
-                    math_default=row[13],
                     date_added=date_added,
-                    load_status=row[16],
-                    annotation_source=row[18],
-                    annotation_release=row[19],
+                    load_status=row[15],
+                    annotation_source=row[17],
+                    annotation_release=row[18],
                 )
 
                 # Add supplemental attributes this method created previously
                 dataset.organism = row[2]
-                dataset.tags = row[17].split(",")
+                dataset.tags = row[16].split(",")
                 dataset.access = "access_level"
                 dataset.user_name = row[10]
 
@@ -2913,7 +2977,6 @@ class DatasetCollection:
                 #  TODO: These all need to be tracked through the code and removed
                 dataset.dataset_id = dataset.id
                 dataset.user_id = dataset.owner_id
-                dataset.math_format = dataset.math_default
                 # plot_default needs to be removed everywhere
                 # load_status needs to be removed everywhere
                 # schematic_image ?
@@ -2950,8 +3013,8 @@ class DatasetCollection:
 
         qry = """
               SELECT id, owner_id, title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc,
-                     date_added, dtype, schematic_image, share_id, math_default, marked_for_removal,
-                     load_status, has_h5ad
+                     date_added, dtype, schematic_image, share_id, marked_for_removal,
+                     load_status, has_h5ad, log_transformation
                 FROM dataset d
                WHERE d.is_public = 1
                  AND d.marked_for_removal = 0
@@ -2994,10 +3057,10 @@ class DatasetCollection:
                 dtype=r["dtype"],
                 schematic_image=r["schematic_image"],
                 share_id=r["share_id"],
-                math_default=r["math_default"],
                 marked_for_removal=r["marked_for_removal"],
                 load_status=r["load_status"],
                 has_h5ad=r["has_h5ad"],
+                log_transformation=r["log_transformation"],
             )
             self.datasets.append(dataset)
 
@@ -3029,8 +3092,8 @@ class DatasetCollection:
 
         qry = """
               SELECT d.id, d.owner_id, d.title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc,
-                     date_added, dtype, schematic_image, share_id, math_default, marked_for_removal,
-                     load_status, has_h5ad
+                     date_added, dtype, schematic_image, share_id, marked_for_removal,
+                     load_status, has_h5ad, log_transformation
                 FROM dataset d
                WHERE d.owner_id = %s
                  AND d.marked_for_removal = 0
@@ -3067,10 +3130,10 @@ class DatasetCollection:
                 dtype=r["dtype"],
                 schematic_image=r["schematic_image"],
                 share_id=r["share_id"],
-                math_default=r["math_default"],
                 marked_for_removal=r["marked_for_removal"],
                 load_status=r["load_status"],
                 has_h5ad=r["has_h5ad"],
+                log_transformation=r["log_transformation"],
             )
             self.datasets.append(dataset)
 
@@ -3102,8 +3165,8 @@ class DatasetCollection:
 
         qry = """
               SELECT d.id, d.owner_id, d.title, organism_id, pubmed_id, geo_id, is_public, is_downloadable, ldesc,
-                     date_added, dtype, schematic_image, share_id, math_default, marked_for_removal,
-                     load_status, has_h5ad
+                     date_added, dtype, schematic_image, share_id, marked_for_removal,
+                     load_status, has_h5ad, log_transformation
                 FROM dataset d
                      JOIN dataset_shares ds ON d.id=ds.dataset_id
                WHERE ds.user_id = %s
@@ -3141,10 +3204,10 @@ class DatasetCollection:
                 dtype=r["dtype"],
                 schematic_image=r["schematic_image"],
                 share_id=r["share_id"],
-                math_default=r["math_default"],
                 marked_for_removal=r["marked_for_removal"],
                 load_status=r["load_status"],
                 has_h5ad=r["has_h5ad"],
+                log_transformation=r["log_transformation"],
             )
             self.datasets.append(dataset)
 

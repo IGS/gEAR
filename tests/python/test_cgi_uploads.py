@@ -245,6 +245,7 @@ class TestProcessUploadedExpressionDataset:
         **SPATIAL_FAKE,
         "gear.anndata_processor": FAKES_DIR / "uploads_processors.py",
         "gear.spatial_processor": FAKES_DIR / "uploads_processors.py",
+        "gearqueue": FAKES_DIR / "uploads_processors.py",  # used if the local gear.ini enables the queue
     }
 
     def run(self, upload_session, dataset_type, dataset_format="h5ad", spatial_format=None):
@@ -275,3 +276,5 @@ class TestProcessUploadedExpressionDataset:
         result, metadata = self.run(upload_session, "spatial", dataset_format="spatial", spatial_format="visium")
         assert result.json()["success"] == 1, result.stderr[-2000:]
         assert metadata["perform_primary_analysis"] is False
+        # Saved so the dataset's assay can be filled in from the platform (#390)
+        assert metadata["spatial_format"] == "visium"

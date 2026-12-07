@@ -23,5 +23,6 @@ tables==3.11.1       # gear.orthology (pandas HDF5 ortholog files)
 
 # Test tooling (not used in production)
 pytest>=8
+pytest-xdist>=3   # pytest -n auto: run tests in parallel
 openapi-spec-validator>=0.7
 PyYAML>=6

@@ -57,12 +57,13 @@ Related pages: [API reference](./api_reference.md), [upload pipeline](./upload_p
 | `anndata_processor.py` | `AnndataProcessor` converts uploads (H5AD, 3-tab, Excel, MEX, Seurat RDS) to H5AD. `process_anndata_synchronously()` and `write_status()` | `process_uploaded_expression_dataset.cgi`, `listeners/anndata_upload_consumer.py`, `spatial_processor.py` |
 | `cosmx_reader.py` | `read_cosmx()` reads CosMx data in chunks, adapted from `spatialdata_io` so large expression matrices do not run out of memory | `spatialhandler.py` (`CosMxHandler`) |
 | `db.py` | `MySQLDB.connect()` builds a `mysql.connector` connection from the `[database]` section of `gear.ini` | `geardb.Connection`, a few `bin/` scripts |
+| `expression_scale.py` | `expression_scale()` returns the log scale a plot shows (`log_base`, a short `label` such as "log2", and whether it was `stored` or `applied`), or `None` when unknown (#1406). `analysis_expression_scale()` does the same for workbench analyses, including values adjusted after logging, and helpers label scanpy figures with it (#1407) | `www/api/resources/plotly_data.py`, `tsne_data.py`, `mg_plotly_data.py`, `svg_data.py`, `get_dataset_comparison.cgi`, and the workbench's `h5ad_identify_variable_genes.cgi`, `h5ad_generate_pca.cgi`, `h5ad_generate_tsne.cgi`, `h5ad_generate_marker_gene_visualization.cgi`, `h5ad_compare_genes.cgi` |
 | `fromgeo.py` | `FromGeo.get_geo_data()` fetches GEO (GSE/GSM) metadata | `metadata.py`, `get_metadata_from_geo.cgi` |
 | `metadata.py` | `Metadata` reads an uploaded metadata XLSX/JSON, validates it and saves it to MySQL | `upload_expression_metadata.cgi`, `finalize_uploaded_expression_dataset.cgi`, `bin/add_excel_metadata_to_db.py` |
 | `metadatavalidator.py` | `MetadataValidator`: lists of required attributes and per-field validators | `metadata.py` only |
 | `mg_plotting.py` | Multi-gene Plotly builders: dot plot, heatmap (with dendrograms and cluster bars), quadrant, (stacked) violin and volcano, plus the matching `prep_*` / `validate_*` helpers | `www/api/resources/mg_plotly_data.py` |
 | `orthology.py` | Maps genes between organisms using the HDF5 ortholog files (`map_single_gene`, `map_multiple_genes`, `map_dataframe_genes`, `get_ortholog_file`) | `resources/orthologs.py`, `resources/projectr.py` |
-| `plotting.py` | Single-gene Plotly figures: `generate_plot()` (bar, box, histogram, line, scatter, 3-D scatter, strip and violin) and `plotly_color_map()` | `resources/plotly_data.py`, `svg_data.py`, `tsne_data.py`, `spatial_scanpy_data.py`, `common.py`, `get_h5ad_plot.cgi` |
+| `plotting.py` | Single-gene Plotly figures: `generate_plot()` (bar, box, histogram, line, scatter, 3-D scatter, strip and violin) and `plotly_color_map()` | `resources/plotly_data.py`, `svg_data.py`, `tsne_data.py`, `common.py`, `get_h5ad_plot.cgi` |
 | `plot_types.py` | Lookups into the shared plot-type registry `www/plot_types.json`: `normalize()` (canonical name from a name or legacy alias), `family()`, `is_multigene()`, `is_full_width()`, `embedding_basis()`, `preview_endpoint()` and `names()`. Reads the file on first use | `geardb.py`, `save_dataset_display.cgi`, `resources/plotly_data.py`, `resources/tsne_data.py`, `bin/generate_static_display_images.py` |
 | `primary_analysis.py` | `add_primary_analysis_to_dataset()` detects or adds clustering, tSNE and UMAP, and creates composition plots | `anndata_processor.py` |
 | `queue.py` | Low-level pika helpers: `get_connection()`, `get_async_connection()` and `RabbitMQQueue` | `lib/gearqueue.py` only (see the overlap note below) |
@@ -112,7 +113,7 @@ These are cross-cutting helpers. Import the specific submodule, for example `fro
 
 - `www/api/api.wsgi` is the mod_wsgi entry point. It adds its own directory to `sys.path` and imports `app` from `api.py` as `application`.
 - `www/api/api.py` creates the Flask app and a `flask_restful.Api`, adds `lib/` to `sys.path` and registers every resource with `api.add_resource(...)`. Route groups:
-  - `/plot/<dataset_id>/...` (plotly, mg_plotly, svg, tsne, mg_tsne, gosling, spatialpanel, spatial_scanpy)
+  - `/plot/<dataset_id>/...` (plotly, mg_plotly, svg, tsne, mg_tsne, gosling, spatialpanel)
   - `/h5ad/<dataset_id>/...` (genes, analyses, aggregations, orthologs, available display types)
   - `/projectr/...`
   - `/import/trackhub/<share_uid>/copy` and `/import/dataset/<share_uid>/status`

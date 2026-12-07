@@ -69,7 +69,9 @@ def client(monkeypatch):
     mod = plotly_data
     monkeypatch.setattr(
         mod.geardb, "get_dataset_by_id",
-        lambda dataset_id, *a, **k: types.SimpleNamespace(id=dataset_id, dtype="single-cell-rnaseq"),
+        lambda dataset_id, *a, **k: types.SimpleNamespace(
+            id=dataset_id, dtype="single-cell-rnaseq", log_transformation=None,
+        ),
     )
     monkeypatch.setattr(mod, "get_adata_from_analysis", lambda *a, **k: build_adata())
 

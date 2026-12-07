@@ -32,6 +32,8 @@ from flask_restful import Resource, inputs, reqparse
 from gear import plot_types
 from gear.analysis import SpatialAnalysis, get_analysis
 from gear.colorblind import CONTINUOUS_CMAP, categorical_colors
+from gear.expression_scale import create_colorscale_with_zero_gray
+from gear.expression_scale import expression_scale as get_expression_scale
 from gear.plotting import PlotError
 
 if typing.TYPE_CHECKING:
@@ -300,31 +302,6 @@ def create_bluered_colorscale() -> None:
     # register the color map with matplotlib
     register_colormap("bluered", bluered)
     register_colormap("bluered_r", bluered_r)
-
-
-def create_colorscale_with_zero_gray(colorscale: str) -> mcolors.ListedColormap:
-    """
-    Create a custom colormap based on a predefined colorscale, replacing the color for the lowest value (0.0) with gray.
-
-    Args:
-        colorscale (str): The name of a predefined matplotlib colormap.
-
-    Returns:
-        matplotlib.colors.ListedColormap: A new colormap identical to the input, except the color at the 0.0 level is gray.
-
-    Example:
-        >>> cmap = create_colorscale_with_zero_gray('viridis')
-    """
-
-    # Create custom colorscale with gray at the 0.0 level
-    # Src: https://matplotlib.org/tutorials/colors/colormap-manipulation.html
-    cmap = plt.get_cmap(colorscale, 256)
-    newcolors = cmap(
-        np.linspace(0, 1, 256)
-    )  # split colormap into 256 parts over 0:1 range
-    gray = np.array([192 / 256, 192 / 256, 192 / 256, 1])
-    newcolors[0, :] = gray
-    return mcolors.ListedColormap(newcolors)
 
 
 def create_bublrd_colorscale() -> None:
@@ -610,6 +587,8 @@ def validate_args(
         "message": "Validation successful.",
         "adata": adata,
         "ana": ana,
+        # Projections color by pattern weights, not expression, so they have no expression scale (#1406)
+        "expression_scale": None if projection_id else get_expression_scale(ds.log_transformation),
     }
 
 
@@ -886,6 +865,7 @@ def generate_tsne_figure(
     plot_by_group=None,
     hide_group_nonmembers=False,
     two_way_palette=None,
+    expression_scale=None,
 ) -> dict:
     """
     Generates a t-SNE (or other embedding) figure for single-cell gene expression data.
@@ -958,6 +938,9 @@ def generate_tsne_figure(
         Whether to hide data points that are not members of a particular group when using plot_by_group.
     two_way_palette : str or None, optional
         Name of a two-way color palette for special sorting.
+    expression_scale : dict or None, optional
+        Log scale of the expression values, from gear.expression_scale (#1406). When set, each
+        expression colorbar is titled with its "label" ("natural log", "log2" or "log10").
 
     Returns
     -------
@@ -966,6 +949,7 @@ def generate_tsne_figure(
         - 'success': int, 1 if successful, -1 if an error occurred.
         - 'message': str, error or status message.
         - 'image': str, base64-encoded image of the plot (if successful).
+        - 'expression_scale': dict or None, the scale passed in (if successful).
     """
     # --- Validation and preparation ---
 
@@ -1242,6 +1226,17 @@ def generate_tsne_figure(
         shown_palette = CONTINUOUS_CMAP if colorblind_mode else expression_palette
         apply_annotation_colormap(ax, annotation_colormap(shown_palette), na_color)
 
+    # Name the scale above each expression colorbar (#1406). Panel titles already name the gene.
+    # A title on top reads more easily than a rotated side label, and uses the axis label size.
+    # scanpy adds each colorbar right after its panel, so the colorbars follow the panel order.
+    if expression_scale:
+        colorbar_axes = [a for a in io_fig.get_axes() if a.get_label() == "<colorbar>"]
+        if continuous_colorize:
+            # The colorize_by panel is last, and its values are not expression
+            colorbar_axes = colorbar_axes[:-1]
+        for colorbar_ax in colorbar_axes:
+            colorbar_ax.set_title(expression_scale["label"], fontsize=label_scale, color="#333333", pad=8)
+
     # Axes/legend logic (shared)
     if isinstance(ax, list):
         for f in ax:
@@ -1350,7 +1345,13 @@ def generate_tsne_figure(
         plt.close()
         image = base64.b64encode(io_pic.read()).decode("utf-8")
 
-    return {"success": success, "message": message, "image": image, "image_format": image_format}
+    return {
+        "success": success,
+        "message": message,
+        "image": image,
+        "image_format": image_format,
+        "expression_scale": expression_scale,
+    }
 
 
 # --- Resource classes ---
@@ -1405,7 +1406,8 @@ class MGTSNEData(Resource):
             args.get("horizontal_legend", False),
             args.get("expression_min_clip", None),
             args.get("make_zero_gray", True),
-            args.get("enforce_equal_aspect", False)
+            args.get("enforce_equal_aspect", False),
+            expression_scale=validation["expression_scale"],
         )
 
 
@@ -1463,4 +1465,5 @@ class TSNEData(Resource):
             args.get("plot_by_group", None),
             args.get("hide_group_nonmembers", False),
             args.get("two_way_palette", False),
+            expression_scale=validation["expression_scale"],
         )

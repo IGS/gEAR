@@ -42,6 +42,11 @@ on:
 permissions:
   contents: read
 
+# A new push to the same branch or pull request cancels the run it replaces
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   core:
     name: Core (CGI, API, processors, docs)
@@ -61,10 +66,11 @@ jobs:
 
       - name: Run tests
         working-directory: tests/python
-        # No -m filter: tests for optional stacks (marked e.g. "spatial" in pytest.ini) skip
-        #  themselves because only requirements.txt is installed here, so new stacks need no
-        #  change to this job. The skips are listed in the test summary.
-        run: python -m pytest
+        # Tests for optional stacks (marked e.g. "spatial" in pytest.ini) skip themselves because
+        #  only requirements.txt is installed here, so new stacks need no change to this job. The
+        #  skips are listed in the test summary. Tests of one-off bin/ scripts are left out.
+        #  -n auto runs the tests in parallel, one worker per CPU (pytest-xdist).
+        run: python -m pytest -n auto -m "not bin_script"
 
   spatial:
     name: Spatial handlers
@@ -85,4 +91,4 @@ jobs:
       - name: Run tests
         working-directory: tests/python
         # -m spatial selects only the tests marked @pytest.mark.spatial (see pytest.ini)
-        run: python -m pytest -m spatial
+        run: python -m pytest -n auto -m spatial

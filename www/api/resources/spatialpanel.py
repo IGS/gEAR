@@ -41,6 +41,7 @@ PROJECTIONS_BASE_DIR = ABS_PATH_WWW.joinpath("projections")
 GEAR_ROOT = ABS_PATH_WWW.parent
 LIB_PATH = GEAR_ROOT.joinpath("lib")
 sys.path.append(str(LIB_PATH))
+from gear.expression_scale import expression_scale
 from gear.spatialhandler import SPATIALTYPE2CLASS
 
 if typing.TYPE_CHECKING:
@@ -405,7 +406,8 @@ class SpatialPanel(Resource):
         expression_min_clip, vmin, vmax, disable_save, and x/y range start/end.
 
         Returns:
-            dict: "script" (embed script or None), "success", and "message".
+            dict: "script" (embed script or None), "success", and "message"; on success also
+            "expression_scale" (from gear.expression_scale, None for a projection or an unknown scale).
         """
 
         req = request.get_json()
@@ -488,6 +490,13 @@ class SpatialPanel(Resource):
             response["message"] = "Invalid gene symbol."
             return response
 
+        # The viewer titles its expression colorbars with the scale (#1406). Projections show pattern
+        #  weights, not expression, and an unknown scale gets no label rather than a guess.
+        dataset = geardb.get_dataset_by_id(dataset_id)
+        scale = None if projection_id or not dataset else expression_scale(dataset.log_transformation)
+        if scale:
+            config["scale_label"] = scale["label"]
+
         DATASET_DIR = PANEL_CSV_CACHE_DIR / dataset_id
         DATASET_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -559,6 +568,7 @@ class SpatialPanel(Resource):
         try:
             response["script"]  = get_viewer_script(is_zoomed, config)
             response["success"] = 1
+            response["expression_scale"] = scale
         except Exception as e:
             response["message"] += f" Error generating viewer script: {e}"
 

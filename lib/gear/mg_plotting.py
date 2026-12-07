@@ -22,6 +22,7 @@ from scipy.spatial.distance import pdist
 from scipy.cluster.hierarchy import linkage, leaves_list
 
 from gear.colorblind import CATEGORICAL_PALETTE
+from gear.metadata_fields import LOG_BASES
 
 ALPHABET_COLORS = px.colors.qualitative.Alphabet
 BOLD_COLORS = px.colors.qualitative.Bold
@@ -49,6 +50,34 @@ PALETTE_CYCLER = [DARK24_COLORS, ALPHABET_COLORS, LIGHT24_COLORS, VIVID_COLORS]
 
 # Fractional count to add to all values so log can be computed on non-expressed (0) values
 LOG_COUNT_ADJUSTER = 1
+
+# Most plots here take a log_base: the log scale the values are already on ("e", "2" or "10", as in
+#  gear.metadata_fields.LOG_BASE_NAMES), or None for unlogged values, which are log2(x+1)-transformed.
+# The expression plots also take an expression_scale (from gear.expression_scale) to name in their
+#  labels, which can differ from log_base: projections are never transformed but have no scale.
+
+
+def with_scale(text: str, expression_scale: dict | None) -> str:
+    """Append the plotted expression scale to a label, e.g. "Expression (log2)" (#1406)."""
+    return f"{text} ({expression_scale['label']})" if expression_scale else text
+
+
+def _prepare_for_de_test(adata: ad.AnnData, log_base: str | None) -> bool:
+    """
+    Get the values of a differential expression test's AnnData ready for diffxpy, in place.
+
+    diffxpy takes logged values to be natural logs (its log fold change is the difference of the
+    means, divided by ln(2) for log2fc), so log2 and log10 values are converted to natural log, an
+    exact change of base. Unlogged values get LOG_COUNT_ADJUSTER added, as before.
+
+    Returns:
+        bool: Whether the values are logged, for diffxpy's is_logged.
+    """
+    if log_base:
+        adata.X = adata.X * np.log(LOG_BASES[log_base])
+        return True
+    adata.X = adata.X + LOG_COUNT_ADJUSTER
+    return False
 
 class PlotError(Exception):
     """Error based on plotting issues."""
@@ -91,8 +120,8 @@ def _heatmap_colorscale_bounds(values_max: float, center_around_zero: bool=False
 
 ### Dotplot fxns
 
-def create_dot_plot(df:pd.DataFrame, groupby_filters:list, is_log10:bool=False, plot_title:str|None=None, colorscale:str|None="Magma", reverse_colorscale:bool=False, non_interactive:bool=False,
-                    vmin:float|None=None, vmax:float|None=None):
+def create_dot_plot(df:pd.DataFrame, groupby_filters:list, log_base:str|None=None, plot_title:str|None=None, colorscale:str|None="Magma", reverse_colorscale:bool=False, non_interactive:bool=False,
+                    vmin:float|None=None, vmax:float|None=None, expression_scale:dict|None=None):
     """Creates a dot plot.  Returns the figure.
 
     vmin and vmax are user-defined colorscale bounds in the log-transformed units shown on the colorbar.
@@ -110,10 +139,8 @@ def create_dot_plot(df:pd.DataFrame, groupby_filters:list, is_log10:bool=False, 
 
     multicategory = create_multicategory_axis_labels(groupby_filters, df)
 
-    # log-transform dataset if it came in raw
-    mean = np.log2(df['mean'] + LOG_COUNT_ADJUSTER)
-    if is_log10:
-        mean = df['mean']
+    # log2-transform the means if the data came in unlogged
+    mean = df['mean'] if log_base else np.log2(df['mean'] + LOG_COUNT_ADJUSTER)
 
     # In case colorscale is an empty string
     if not colorscale:
@@ -142,7 +169,7 @@ def create_dot_plot(df:pd.DataFrame, groupby_filters:list, is_log10:bool=False, 
             , sizemode="area"
             , colorbar=dict(
                 title=dict(
-                    text="Log10 Mean Expression" if is_log10 else "Log2 Mean Expression"
+                    text=with_scale("Mean Expression", expression_scale)
                     , font=dict(family="Roboto", size=12)
                     , side="right"
                 )
@@ -564,25 +591,27 @@ def calculate_y_domains(show_dendrogram=True, gene_domain_ratio=1.0):
         }
     }
 
-def create_heatmap(df:pd.DataFrame, groupby_filters:list=[], clusterbar_fields:list=[], is_log10:bool=False, cluster_obs:bool=False,
+def create_heatmap(df:pd.DataFrame, groupby_filters:list=[], clusterbar_fields:list=[], log_base:str|None=None, cluster_obs:bool=False,
                     cluster_genes:bool=False, flip_axes:bool=False, center_around_zero:bool=False,
                     distance_metric:str="euclidean", colorscale:str|None="cividis", reverse_colorscale:bool=False,
                     title:str|None=None, hide_obs_labels:bool=False, hide_gene_labels:bool=False,
                     obs_index_col:str|None=None, colorblind:bool=False,
                     vmin:float|None=None, vmax:float|None=None,
+                    expression_scale:dict|None=None,
                     ) -> go.Figure:
     """
     Create a gene-by-observation expression heatmap, with optional dendrograms and clusterbars.
 
     Expression values are log2-transformed (after adding LOG_COUNT_ADJUSTER) unless already
-    log10, then pivoted so genes form one axis and groupby/clusterbar categories the other.
+    logged, then pivoted so genes form one axis and groupby/clusterbar categories the other.
     Note that df["value"] is overwritten with the transformed values.
 
     Args:
         df (pd.DataFrame): Long-form dataframe with "gene_symbol", "value" and any groupby or clusterbar columns.
         groupby_filters (list, optional): Obs fields that define the observation columns.
         clusterbar_fields (list, optional): Obs fields to draw as clusterbars alongside the heatmap.
-        is_log10 (bool, optional): If True, values are already log10 and are not transformed. Defaults to False.
+        log_base (str, optional): Log scale the values are already on ("e", "2" or "10"); they are then
+            not transformed. None (the default) means unlogged.
         cluster_obs (bool, optional): Cluster observations and draw their dendrogram. Defaults to False.
         cluster_genes (bool, optional): Cluster genes and draw their dendrogram. Defaults to False.
         flip_axes (bool, optional): Put genes on the x-axis instead of the y-axis. Defaults to False.
@@ -591,7 +620,7 @@ def create_heatmap(df:pd.DataFrame, groupby_filters:list=[], clusterbar_fields:l
         colorscale (str, optional): Plotly colorscale name; if empty, "RdYlBu" or "Reds" is chosen
             based on center_around_zero. Defaults to "cividis".
         reverse_colorscale (bool, optional): Reverse the colorscale. Defaults to False.
-        title (str, optional): Plot title; defaults to a log2/log10 expression title.
+        title (str, optional): Plot title; defaults to an expression title naming the expression scale.
         hide_obs_labels (bool, optional): Hide observation axis tick labels. Defaults to False.
         hide_gene_labels (bool, optional): Hide gene axis tick labels. Defaults to False.
         obs_index_col (str, optional): Column that uniquely identifies observations, to plot each
@@ -601,6 +630,8 @@ def create_heatmap(df:pd.DataFrame, groupby_filters:list=[], clusterbar_fields:l
         vmax (float, optional): User-defined colorscale maximum, in the log-transformed units shown on the colorbar.
             When centering around zero, a single bound is mirrored (i.e. vmax=2 gives -2 to 2), and
             two bounds must be on either side of zero.
+        expression_scale (dict, optional): Scale to name in the default title and the colorbar
+            title, from gear.expression_scale. None leaves the scale out.
 
     Returns:
         go.Figure: The heatmap figure.
@@ -618,13 +649,10 @@ def create_heatmap(df:pd.DataFrame, groupby_filters:list=[], clusterbar_fields:l
 
     rows = list(df.index)
 
-    values = df.loc[rows, "value"].to_numpy() + LOG_COUNT_ADJUSTER
-    if is_log10:
-        # Already log-10 transformed
-        values = df.loc[rows, "value"].to_numpy()
-    else:
+    values = df.loc[rows, "value"].to_numpy()
+    if not log_base:
         # log-transform to base-2
-        values = np.log2(values)
+        values = np.log2(values + LOG_COUNT_ADJUSTER)
 
     df["value"] = values
 
@@ -758,11 +786,8 @@ def create_heatmap(df:pd.DataFrame, groupby_filters:list=[], clusterbar_fields:l
         # In the default colorscheme, reversing the scheme depends on if the plot centers around zero.
         reverse_colorscale = center_around_zero
 
-    title_text = "Log2 Gene Expression"
-    colorbar_title = "Log2 Expr."
-    if is_log10:
-        title_text = "Log10 Gene Expression"
-        colorbar_title = "Log10 Expr."
+    title_text = with_scale("Gene Expression", expression_scale)
+    colorbar_title = with_scale("Expr.", expression_scale)
     if title:
         title_text = title
 
@@ -1073,7 +1098,7 @@ def create_quadrant_plot(df, control_val, compare1_val, compare2_val, colorscale
         )
     return fig
 
-def prep_quadrant_dataframe(adata, key, control_val, compare1_val, compare2_val, de_test_algo="t-test", fc_threshold: float=2, fdr_threshold=0.05, include_zero_fc=True, is_log10=False):
+def prep_quadrant_dataframe(adata, key, control_val, compare1_val, compare2_val, de_test_algo="t-test", fc_threshold: float=2, fdr_threshold=0.05, include_zero_fc=True, log_base=None):
     """Prep the AnnData object to be a viable dataframe to use for making volcano plots."""
 
     # Create some filtered AnnData objects based on each individual comparision group
@@ -1087,9 +1112,8 @@ def prep_quadrant_dataframe(adata, key, control_val, compare1_val, compare2_val,
     de_selected1 = ad.concat([selected3, selected1], merge="same")
     de_selected2 = ad.concat([selected3, selected2], merge="same")
 
-    if not is_log10:
-        de_selected1.X = de_selected1.X + LOG_COUNT_ADJUSTER
-        de_selected2.X = de_selected2.X + LOG_COUNT_ADJUSTER
+    is_logged = _prepare_for_de_test(de_selected1, log_base)
+    _prepare_for_de_test(de_selected2, log_base)
 
     # Use diffxpy to compute DE statistics for each comparison
     # Wanted to use Wald test, which is generally better. But it requires raw counts
@@ -1101,13 +1125,13 @@ def prep_quadrant_dataframe(adata, key, control_val, compare1_val, compare2_val,
         de_selected1
         , grouping=key
         , gene_names=de_selected1.var["gene_symbol"]
-        , is_logged=is_log10
+        , is_logged=is_logged
     )
     de_results2 = de_test_func(
         de_selected2
         , grouping=key
         , gene_names=de_selected2.var["gene_symbol"]
-        , is_logged=is_log10
+        , is_logged=is_logged
     )
 
     # Cols - ['gene', 'pval', 'qval', 'log2fc', 'mean', 'zero_mean', 'zero_variance']
@@ -1176,7 +1200,8 @@ def build_violin_x_title(groupby_filters):
     x_title = underscore_to_space(x_title)
     return x_title
 
-def create_stacked_violin_plot(df: pd.DataFrame, groupby_filters:list, is_log10: bool=False, colorscale: str | None=None, reverse_colorscale: bool=False, non_interactive: bool=False):
+def create_stacked_violin_plot(df: pd.DataFrame, groupby_filters:list, log_base: str | None=None, colorscale: str | None=None, reverse_colorscale: bool=False, non_interactive: bool=False,
+                               expression_scale: dict | None=None):
     """Create a stacked violin plot.  Returns the figure."""
 
     # Preserve sort order passed to plot, and assign colors to primary category groups
@@ -1215,7 +1240,7 @@ def create_stacked_violin_plot(df: pd.DataFrame, groupby_filters:list, is_log10:
         , column_titles=col_titles
         , shared_yaxes="all"    # to keep the scale the same for all row facets
         , x_title=None    # This title can sometimes run into gene names + it's implied these are genes
-        , y_title="Log10 Expression" if is_log10 else "Log2 Expression"
+        , y_title=with_scale("Expression", expression_scale)
         )
 
     groupby = ["gene_symbol"]
@@ -1243,7 +1268,7 @@ def create_stacked_violin_plot(df: pd.DataFrame, groupby_filters:list, is_log10:
         col_idx = facet_col_indexes[secondary_val] if secondary_val is not None else 1
 
         # log-transform dataset if it came in raw
-        if not is_log10:
+        if not log_base:
             group['value'] = np.log2(group['value'] + LOG_COUNT_ADJUSTER)
 
         fig.add_violin(
@@ -1300,7 +1325,8 @@ def create_stacked_violin_plot(df: pd.DataFrame, groupby_filters:list, is_log10:
 
     return fig
 
-def create_violin_plot(df: pd.DataFrame, groupby_filters:list, is_log10: bool=False, colorscale: str | None=None, reverse_colorscale:bool=False, non_interactive:bool=False):
+def create_violin_plot(df: pd.DataFrame, groupby_filters:list, log_base: str | None=None, colorscale: str | None=None, reverse_colorscale:bool=False, non_interactive:bool=False,
+                       expression_scale: dict | None=None):
     """Creates a violin plot.  Returns the figure."""
 
     try:
@@ -1337,7 +1363,7 @@ def create_violin_plot(df: pd.DataFrame, groupby_filters:list, is_log10: bool=Fa
         multicategory = create_multicategory_axis_labels(groupby_filters, group)
 
         # log-transform dataset if it came in raw
-        if not is_log10:
+        if not log_base:
             group['value'] = np.log2(group['value'] + LOG_COUNT_ADJUSTER)
 
         # If name is a tuple, create a string name for the scalegroup
@@ -1362,11 +1388,8 @@ def create_violin_plot(df: pd.DataFrame, groupby_filters:list, is_log10: bool=Fa
             , spanmode="hard"   # Do not extend violin tails beyond the min/max values
         )
 
-    title_text = "Log2 Gene Expression"
-    y_title = "Log2 Expression"
-    if is_log10:
-        title_text = "Log10 Gene Expression"
-        y_title = "Log10 Expression"
+    title_text = with_scale("Gene Expression", expression_scale)
+    y_title = with_scale("Expression", expression_scale)
 
     fig.update_layout(
         # Since each gene/groupby filter is on its own trace,
@@ -1541,7 +1564,7 @@ def create_volcano_plot(df, query, ref, pval_threshold, logfc_bounds, use_adj_pv
 
     return fig
 
-def prep_volcano_dataframe(adata, key, query_val, ref_val, de_test_algo="t-test", is_log10=False, use_adj_pvals=False, pval_threshold=0.05, logfc_bounds=[-1, 1]):
+def prep_volcano_dataframe(adata, key, query_val, ref_val, de_test_algo="t-test", log_base=None, use_adj_pvals=False, pval_threshold=0.05, logfc_bounds=[-1, 1]):
     """Prep the AnnData object to be a viable dataframe to use for making volcano plots."""
     de_filter1 = adata.obs[key].isin([query_val])
     selected1 = adata[de_filter1, :]
@@ -1554,8 +1577,7 @@ def prep_volcano_dataframe(adata, key, query_val, ref_val, de_test_algo="t-test"
     # Query needs to be appended onto ref to ensure the test results are not flipped
     de_selected = ad.concat([selected2, selected1], merge="same")
 
-    if not is_log10:
-        de_selected.X = de_selected.X + LOG_COUNT_ADJUSTER
+    is_logged = _prepare_for_de_test(de_selected, log_base)
 
     # Use diffxpy to compute DE statistics for each comparison
     # Wanted to use Wald test, which is generally better. But it requires raw counts
@@ -1567,7 +1589,7 @@ def prep_volcano_dataframe(adata, key, query_val, ref_val, de_test_algo="t-test"
         de_selected
         , grouping=key
         , gene_names=de_selected.var["gene_symbol"]
-        , is_logged=is_log10
+        , is_logged=is_logged
     )
 
     # Cols - ['gene', 'pval', 'qval', 'log2fc', 'mean', 'zero_mean', 'zero_variance']

@@ -360,6 +360,19 @@ class TestH5adDatasetListShareId:
         assert self.ids(result.json()) == {"user": [], "public": ["PUB"], "shared_with_user": []}
 
 
+class TestIssue1385DatasetListLogTransformation:
+    DB = {"sessions": SESSIONS, "datasets": [
+        {"id": "LOG10", "owner_id": 1, "dtype": "bulk-rnaseq", "log_transformation": "log10 transformation"},
+        {"id": "UNKNOWN", "owner_id": 1, "dtype": "bulk-rnaseq"},
+    ]}
+
+    def test_datasets_carry_their_log_transformation(self):
+        """Regression for #1385: the comparison page locks "Report output as" from each listed dataset's log_transformation."""
+        body = run_cgi("get_h5ad_dataset_list.cgi", db=self.DB, query={"session_id": "owner", "tool": "compare-tool"}).json()
+        listed = {d["id"]: d["log_transformation"] for d in body["user"]["datasets"]}
+        assert listed == {"LOG10": "log10 transformation", "UNKNOWN": None}
+
+
 class TestH5adDatasetListTypes:
     """Each tool passes its name so only the dataset types it supports are listed (lib/gear/analysis_tools.py)."""
     DB = {"sessions": SESSIONS, "datasets": [
@@ -467,3 +480,300 @@ class TestSearchDatasetsSortOrder:
         result = self.run(sort_by=sort_by)
         (lookup,) = result.logged("dataset_collection.get_by_dataset_ids")
         assert lookup["ids"] == ["B", "A", "C"]
+
+
+class TestIssue1407WorkbenchVariableGenes:
+    """
+    The workbench's "Identify variable genes" step normalizes and natural-logs the data before flagging
+    highly variable genes. Data that are already logged, whether before upload or by gEAR (spatial
+    uploads, or an earlier run of this step), must not be normalized and logged again.
+    """
+
+    FAKES = Path(__file__).resolve().parent / "fakes"
+    QUERY = {"dataset_id": "DS1", "analysis_id": "A1", "session_id": "owner", "norm_counts_per_cell": "1e4",
+             "flavor": "seurat", "n_top_genes": "5", "min_mean": "0.0125", "max_mean": "3",
+             "min_dispersion": "0.5", "save_dataset": "1"}
+
+    pytestmark = pytest.mark.slow
+
+    @pytest.fixture(autouse=True)
+    def needs_scanpy(self):
+        pytest.importorskip("scanpy")
+
+    def run(self, tmp_path, log_transformation, analysis_type="primary"):
+        db = {"sessions": {"owner": 1},
+              "datasets": [{"id": "DS1", "owner_id": 1, "log_transformation": log_transformation}]}
+        result = run_cgi("h5ad_identify_variable_genes.cgi", db=db,
+                         query={**self.QUERY, "analysis_type": analysis_type},
+                         fake_modules={"gear.analysis": self.FAKES / "cgi_wb_analysis.py"},
+                         env={"GEAR_TEST_ANALYSIS_DIR": str(tmp_path)})
+        assert result.returncode == 0, result.stderr[-3000:]
+        return result.json()
+
+    @staticmethod
+    def saved_x(tmp_path):
+        import anndata
+        return anndata.read_h5ad(tmp_path / "user_unsaved" / "owner" / "A1" / "DS1.h5ad").X
+
+    @pytest.mark.parametrize("log_transformation, log_base, label", [
+        ("natural log transformation", "e", "natural log"),
+        ("log2 transformation", "2", "log2"),
+        ("log10 transformation", "10", "log10"),
+    ])
+    def test_logged_dataset_is_not_logged_again(self, tmp_path, log_transformation, log_base, label):
+        """Regression for #1407: a dataset stored logged keeps its values and reports its stored scale."""
+        import numpy as np
+        from fakes.cgi_wb_analysis import build_adata
+        body = self.run(tmp_path, log_transformation)
+        assert body["success"] == 1
+        assert np.allclose(self.saved_x(tmp_path), build_adata().X)
+        assert body["normalized_and_logged"] == 0
+        assert body["expression_scale"] == {"log_base": log_base, "label": label, "source": "stored"}
+
+    def test_analysis_already_logged_by_gear_is_not_logged_again(self, tmp_path):
+        """Regression for #1407: data gEAR already logged (scanpy's uns["log1p"] marker) are not logged again."""
+        import numpy as np
+        import scanpy as sc
+        from fakes.cgi_wb_analysis import build_adata
+        adata = build_adata()
+        sc.pp.normalize_total(adata)
+        sc.pp.log1p(adata)
+        path = tmp_path / "user_unsaved" / "owner" / "A1" / "DS1.h5ad"
+        path.parent.mkdir(parents=True)
+        adata.write_h5ad(path)
+        body = self.run(tmp_path, None, analysis_type="user_unsaved")
+        assert body["success"] == 1
+        assert np.allclose(self.saved_x(tmp_path), adata.X)
+        assert body["normalized_and_logged"] == 0
+        assert body["expression_scale"] == {"log_base": "e", "label": "natural log", "source": "applied"}
+
+    @pytest.mark.parametrize("log_transformation", ["No Transformation", None])
+    def test_unlogged_dataset_is_normalized_and_logged(self, tmp_path, log_transformation):
+        """Regression for #1407: unlogged data are still normalized and natural-logged, and the response says so."""
+        import numpy as np
+        import scanpy as sc
+        from fakes.cgi_wb_analysis import build_adata
+        expected = build_adata()
+        sc.pp.normalize_total(expected, target_sum=1e4)
+        sc.pp.log1p(expected)
+        body = self.run(tmp_path, log_transformation)
+        assert body["success"] == 1
+        assert np.allclose(self.saved_x(tmp_path), expected.X)
+        assert body["normalized_and_logged"] == 1
+        assert body["expression_scale"] == {"log_base": "e", "label": "natural log", "source": "applied"}
+
+
+    @pytest.mark.parametrize("log_transformation, base", [("log2 transformation", 2), ("log10 transformation", 10)])
+    def test_stored_log_base_is_used_to_measure_dispersion(self, tmp_path, log_transformation, base):
+        """
+        Regression for #1407: the "seurat" flavor un-logs data to measure dispersion. Data stored as log2 or
+        log10 get the same dispersions as the same values in natural log, and no gEAR log marker is saved.
+        """
+        import anndata
+        import numpy as np
+        import scanpy as sc
+        from fakes.cgi_wb_analysis import build_adata
+        natural = build_adata()
+        sc.pp.normalize_total(natural, target_sum=1e4)
+        sc.pp.log1p(natural)
+        del natural.uns["log1p"]
+
+        dispersions = {}
+        for name, log_name, divisor in [("ln", "natural log transformation", 1),
+                                        ("stored", log_transformation, np.log(base))]:
+            adata = natural.copy()
+            adata.X = adata.X / divisor
+            path = tmp_path / name / "user_unsaved" / "owner" / "A1" / "DS1.h5ad"
+            path.parent.mkdir(parents=True)
+            adata.write_h5ad(path)
+            assert self.run(tmp_path / name, log_name, analysis_type="user_unsaved")["success"] == 1
+            saved = anndata.read_h5ad(path)
+            assert "log1p" not in saved.uns
+            dispersions[name] = saved.var["dispersions_norm"].to_numpy()
+
+        assert np.allclose(dispersions["stored"], dispersions["ln"], equal_nan=True)
+
+    def test_suggested_genes_skip_rarely_detected_genes(self, tmp_path):
+        """
+        Regression for #1407: the suggested highly variable genes leave out genes detected in under 1% of
+        cells. Genes like hemoglobin, high in a handful of cells, otherwise top the list but show nothing
+        when they color the PCA or UMAP.
+        """
+        import anndata
+        import numpy as np
+        import pandas as pd
+        rng = np.random.default_rng(0)
+        n_cells = 200
+        common = rng.poisson(3, size=(n_cells, 40)).astype(np.float32)
+        common[:100, :5] += rng.poisson(20, size=(100, 5))
+        low = rng.poisson(0.2, size=(n_cells, 20)).astype(np.float32)
+        # Each detected in a single cell (0.5%), at a level that puts them among the most variable genes
+        rare = np.zeros((n_cells, 3), dtype=np.float32)
+        for gene in range(3):
+            rare[gene, gene] = 90
+        rare_symbols = ["Hba-a1", "Hba-a2", "Hbb-bs"]
+        symbols = [f"G{i}" for i in range(60)] + rare_symbols
+        adata = anndata.AnnData(X=np.hstack([common, low, rare]),
+                                var=pd.DataFrame({"gene_symbol": symbols},
+                                                 index=[f"ENSG{i:04d}" for i in range(len(symbols))]))
+        path = tmp_path / "user_unsaved" / "owner" / "A1" / "DS1.h5ad"
+        path.parent.mkdir(parents=True)
+        adata.write_h5ad(path)
+
+        body = self.run(tmp_path, None, analysis_type="user_unsaved")
+        assert body["success"] == 1
+        suggested = body["top_genes"].split(", ")
+        assert suggested and not set(suggested) & set(rare_symbols)
+
+
+class TestIssue1407WorkbenchPlotScale:
+    """
+    Workbench plots of expression (PCA and tSNE/UMAP gene colors, marker-gene dot plot and stacked violin,
+    compare-genes violins) name the scale of the values they show, and their responses return it.
+    """
+
+    FAKES = Path(__file__).resolve().parent / "fakes"
+    PLOTS = {
+        "h5ad_generate_pca.cgi": {"compute_pca": "true", "genes_to_color": "G0"},
+        "h5ad_generate_tsne.cgi": {"n_pcs": "5", "n_neighbors": "5", "random_state": "0", "genes_to_color": "G0",
+                                   "compute_neighbors": "0", "compute_tsne": "0",
+                                   "compute_umap": "0", "plot_tsne": "1", "plot_umap": "0"},
+        "h5ad_generate_marker_gene_visualization.cgi": {"marker_genes": '["G0", "G1"]'},
+        "h5ad_compare_genes.cgi": {"query_cluster": "g1", "reference_cluster": "g2", "n_genes": "3",
+                                   "method": "t-test", "corr_method": "benjamini-hochberg"},
+    }
+    LN_APPLIED = {"log_base": "e", "label": "natural log", "source": "applied"}
+
+    pytestmark = pytest.mark.slow
+
+    @pytest.fixture(autouse=True)
+    def needs_scanpy(self):
+        pytest.importorskip("scanpy")
+
+    def write_analysis(self, tmp_path, logged=True, scaled=False, keep_raw=True):
+        """
+        Store a user's unsaved analysis as the "Identify variable genes" step leaves it. scaled=True makes one
+        from before July 2024, when that step scaled the logged values. G5 is not expressed in half the cells.
+        """
+        import numpy as np
+        import scanpy as sc
+        from fakes.cgi_wb_analysis import build_adata
+        adata = build_adata()
+        adata.X[30:, 5] = 0
+        if logged:
+            sc.pp.normalize_total(adata, target_sum=1e4)
+            sc.pp.log1p(adata)
+            adata.raw = adata
+        if scaled:
+            sc.pp.scale(adata, max_value=10)
+        if not keep_raw:
+            del adata.raw
+        adata.obsm["X_tsne"] = np.random.default_rng(0).normal(size=(adata.n_obs, 2))
+        path = tmp_path / "user_unsaved" / "owner" / "A1" / "DS1.h5ad"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        adata.write_h5ad(path)
+
+    def run(self, tmp_path, script, log_transformation=None, **query):
+        db = {"sessions": {"owner": 1},
+              "datasets": [{"id": "DS1", "owner_id": 1, "log_transformation": log_transformation}]}
+        query = {"dataset_id": "DS1", "analysis_id": "A1", "analysis_type": "user_unsaved", "session_id": "owner",
+                 **self.PLOTS[script], **query}
+        result = run_cgi(script, db=db, query=query,
+                         fake_modules={"gear.analysis": self.FAKES / "cgi_wb_analysis.py"},
+                         env={"GEAR_TEST_ANALYSIS_DIR": str(tmp_path)})
+        assert result.returncode == 0, result.stderr[-3000:]
+        body = result.json()
+        assert body["success"] == 1, result.stderr[-3000:]
+        return body
+
+    @pytest.mark.parametrize("script", list(PLOTS))
+    def test_data_logged_by_the_workbench(self, tmp_path, script):
+        """Regression for #1407: after the workbench logged the data, each plot reports the natural log."""
+        self.write_analysis(tmp_path)
+        assert self.run(tmp_path, script)["expression_scale"] == self.LN_APPLIED
+
+    @pytest.mark.parametrize("script", list(PLOTS))
+    def test_unlogged_data_have_no_scale(self, tmp_path, script):
+        """Regression for #1407: raw values, before the variable genes step, get no scale rather than a guess."""
+        self.write_analysis(tmp_path, logged=False)
+        assert self.run(tmp_path, script)["expression_scale"] is None
+
+    def test_stored_log_is_reported(self, tmp_path):
+        """Regression for #1407: data stored logged report their stored scale."""
+        self.write_analysis(tmp_path, logged=False)
+        body = self.run(tmp_path, "h5ad_generate_marker_gene_visualization.cgi", "log2 transformation")
+        assert body["expression_scale"] == {"log_base": "2", "label": "log2", "source": "stored"}
+
+    @pytest.mark.parametrize("script", ["h5ad_generate_marker_gene_visualization.cgi", "h5ad_compare_genes.cgi"])
+    def test_adjusted_data_are_labeled_adjusted(self, tmp_path, script):
+        """
+        Regression for #1407: plots of an older analysis's scaled values (logged values below zero) say they
+        were adjusted instead of naming a log.
+        """
+        self.write_analysis(tmp_path, scaled=True)
+        assert self.run(tmp_path, script)["expression_scale"] == \
+            {"log_base": None, "label": "adjusted", "source": "adjusted"}
+
+    def test_pca_colors_show_logged_values(self, tmp_path):
+        """Regression for #1407: PCA gene colors come from adata.raw, the logged values from before scaling."""
+        self.write_analysis(tmp_path, scaled=True)
+        assert self.run(tmp_path, "h5ad_generate_pca.cgi")["expression_scale"] == self.LN_APPLIED
+
+    def test_tsne_shows_logged_values(self, tmp_path):
+        """Regression for #1407: tSNE/UMAP gene colors come from adata.raw, the logged values from before scaling."""
+        self.write_analysis(tmp_path, scaled=True)
+        assert self.run(tmp_path, "h5ad_generate_tsne.cgi")["expression_scale"] == self.LN_APPLIED
+
+    @staticmethod
+    def gray_pixels(tmp_path, name):
+        """Count the pixels of a saved plot drawn in the zero-expression gray (192/256 in each channel)."""
+        import matplotlib.image as mpimg
+        import numpy as np
+        rgb = mpimg.imread(tmp_path / "user_unsaved" / "owner" / "A1" / "figures" / f"{name}.png")[..., :3]
+        return int(np.all(np.abs(rgb - 0.75) < 0.01, axis=-1).sum())
+
+    @pytest.mark.parametrize("script, name", [("h5ad_generate_pca.cgi", "pca"), ("h5ad_generate_tsne.cgi", "tsne")])
+    def test_cells_without_expression_are_gray(self, tmp_path, script, name):
+        """Regression for #1407: cells that don't express a colored gene are gray, as in the tSNE curations."""
+        self.write_analysis(tmp_path)
+        self.run(tmp_path, script, genes_to_color="G5")
+        assert self.gray_pixels(tmp_path, name) > 1000
+
+    def test_scaled_values_have_no_gray(self, tmp_path):
+        """
+        Regression for #1407: scaled values have no "no expression" level, so none of their cells are gray.
+        Plots show scaled values only for an analysis without adata.raw.
+        """
+        self.write_analysis(tmp_path, scaled=True, keep_raw=False)
+        self.run(tmp_path, "h5ad_generate_tsne.cgi", genes_to_color="G5")
+        assert self.gray_pixels(tmp_path, "tsne") < 100
+
+
+class TestIssue1407WorkbenchImageFilenames:
+    """Workbench images download under a name that says which plot and analysis they are."""
+
+    FAKES = Path(__file__).resolve().parent / "fakes"
+    DB = {"sessions": {"owner": 1}, "datasets": [{"id": "DS1", "owner_id": 1}]}
+
+    pytestmark = pytest.mark.slow
+
+    def run(self, tmp_path, **query):
+        figures = tmp_path / "user_unsaved" / "figures"
+        figures.mkdir(parents=True, exist_ok=True)
+        for name in ("pca", "tsne", "tsne_colorblind"):
+            (figures / f"{name}.png").write_bytes(b"png")
+        query = {"dataset_id": "DS1", "analysis_id": "A1", "analysis_type": "user_unsaved",
+                 "session_id": "owner", **query}
+        return run_cgi("get_analysis_image.cgi", db=self.DB, query=query,
+                       fake_modules={"gear.analysis": self.FAKES / "workbench_analysis.py"},
+                       env={"GEAR_TEST_ANALYSIS_DIR": str(tmp_path)})
+
+    def test_image_is_named_for_its_plot_and_analysis(self, tmp_path):
+        """Regression for #1407: a saved workbench image is named for its plot and analysis, not the script."""
+        result = self.run(tmp_path, analysis_name="pca")
+        assert result.headers.get("content-disposition") == 'inline; filename="pca_A1.png"'
+
+    def test_colorblind_copy_says_so(self, tmp_path):
+        """Regression for #1407: the colorblind copy of an image keeps "colorblind" in its name."""
+        result = self.run(tmp_path, analysis_name="tsne", colorblind_mode="true")
+        assert result.headers.get("content-disposition") == 'inline; filename="tsne_colorblind_A1.png"'

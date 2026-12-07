@@ -65,9 +65,7 @@
     "n_top_genes": null,
     "min_mean": null,
     "max_mean": null,
-    "min_dispersion": null,
-    "regress_out": true,
-    "scale_unit_variance": true
+    "min_dispersion": null
   },
   "gene_comparison": {
     "calculated": false,
