@@ -854,16 +854,6 @@ Scripts for performance profiling and generating statistics.
 
 ### Performance Profiling
 
-#### `profile_single_heatmap_run.py`
-
-Profiles a single heatmap rendering for performance.
-
-**Use case**: Debugging slow heatmap rendering
-
-```bash
-./bin/profile_single_heatmap_run.py -d dataset_id -g gene_list
-```
-
 #### `profile_single_projectr_tsne_run.py`
 
 Profiles ProjectR tSNE computation.

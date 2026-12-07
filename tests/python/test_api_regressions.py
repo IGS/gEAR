@@ -27,7 +27,6 @@ from resources import (
     gene_symbols,
     h5ad,
     plotly_data,
-    spatial_scanpy_data,
     svg_data,
     tsne_data,
 )
@@ -608,8 +607,6 @@ ANALYSIS_PARAM_ROUTES = [
      {"json": {"gene_symbol": "G1", "plot_type": "tsne_static", "analysis": ANALYSIS_OBJECT}}),
     ("mg_tsne", "tsne_data", "MGTSNEData", "/plot/<dataset_id>/mg_tsne", "DS1", "post",
      {"json": {"gene_symbols": ["G1", "G2"], "plot_type": "tsne_static", "analysis": ANALYSIS_OBJECT}}),
-    ("spatial_scanpy", "spatial_scanpy_data", "SpatialScanpyData", "/plot/<dataset_id>/spatial_scanpy", "SP1", "post",
-     {"json": {"gene_symbols": ["G1"], "analysis": ANALYSIS_OBJECT}}),
     ("aggregations", "aggregations", "Aggregations", "/h5ad/<dataset_id>/aggregations", "DS1", "post",
      {"json": {"dataset_id": "DS1", "analysis_id": "A1", "filters": {}}}),
     ("aggregations-filtered", "aggregations", "Aggregations", "/h5ad/<dataset_id>/aggregations", "DS1", "post",
@@ -640,7 +637,6 @@ class TestAnalysisParamContract:
         "gene_symbols": gene_symbols,
         "h5ad": h5ad,
         "plotly_data": plotly_data,
-        "spatial_scanpy_data": spatial_scanpy_data,
         "tsne_data": tsne_data,
     }
     LOADERS = ("get_adata_from_analysis", "get_adata_shadow", "get_spatial_adata")

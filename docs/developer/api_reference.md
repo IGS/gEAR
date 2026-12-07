@@ -35,7 +35,7 @@ There is no token auth layer. Handlers identify the user by the gEAR session ID 
 
 | Source | Used by |
 |---|---|
-| Cookie `gear_session_id` (`request.cookies.get("gear_session_id")`) | Most resources: `PlotlyData`, `MGPlotlyData`, `TSNEData`, `MGTSNEData`, `SpatialScanpyData`, `H5ad`, `GeneSymbols`, `Aggregations`, `Analyses`, `Orthologs`, `ProjectR`, `TrackHubCopy`, `DatasetProcessingStatus`, `UnifiedSearch` |
+| Cookie `gear_session_id` (`request.cookies.get("gear_session_id")`) | Most resources: `PlotlyData`, `MGPlotlyData`, `TSNEData`, `MGTSNEData`, `H5ad`, `GeneSymbols`, `Aggregations`, `Analyses`, `Orthologs`, `ProjectR`, `TrackHubCopy`, `DatasetProcessingStatus`, `UnifiedSearch` |
 | JSON body key `session_id` | `AvailableDisplayTypes`, `MGAvailableDisplayTypes` |
 | Form field `session_id` | `TopPCAGenes` |
 
@@ -77,7 +77,6 @@ All helpers normalize the `analysis` argument with `gear.analysis.normalize_anal
 | `/plot/<dataset_id>/mg_tsne` | POST | `MGTSNEData` | `resources/tsne_data.py` |
 | `/plot/<dataset_id>/gosling` | GET (POST, PUT, DELETE are stubs) | `GoslingSpec` | `resources/gosling_spec.py` |
 | `/plot/<dataset_id>/spatialpanel` | POST | `SpatialPanel` | `resources/spatialpanel.py` |
-| `/plot/<dataset_id>/spatial_scanpy` | POST | `SpatialScanpyData` | `resources/spatial_scanpy_data.py` |
 | `/higlass/genes/<gene_symbol>` | GET | `HiGlassGene` | `resources/higlass.py` |
 | `/projectr/<dataset_id>` | POST | `ProjectR` | `resources/projectr.py` |
 | `/projectr/<dataset_id>/output_file` | POST | `ProjectROutputFile` | `resources/projectr.py` |
@@ -185,14 +184,6 @@ JSON body keys: `gene_symbol` (a gene, or a pattern name when projecting), `proj
 Side effects: writes `<gene_symbol>.csv` (or `<projection_id>_<gene_symbol>.csv`), `spatial_img_<channel>.npy`, `spatial_props.json` and, on image failure, `image_extraction_error.log` under `www/cache/spatial_panel/<dataset_id>/`.
 
 Response: `{script, success, message}`. Failures return `success: 0` with the error in `message`. `dataset_id` and `projection_id` must be plain file names (unchanged by `secure_filename`), and `gene_symbol` is required and may not contain a path separator. These checks run before the cache directory is created.
-
-### SpatialScanpyData: `POST /plot/<dataset_id>/spatial_scanpy`
-
-Runs a quick scanpy pipeline (filter, normalize, log1p, PCA, neighbors, UMAP) on a spatial analysis and renders a comparison figure.
-
-JSON body keys: `gene_symbols` (required), `analysis`, `projection_id`, `colorblind_mode`, `high_dpi`.
-
-Response: `{success, message, image}`. The image is base64 WebP, or PNG when `high_dpi` is true.
 
 ## HiGlass
 
