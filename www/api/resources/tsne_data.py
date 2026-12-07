@@ -32,6 +32,7 @@ from flask_restful import Resource, inputs, reqparse
 from gear import plot_types
 from gear.analysis import SpatialAnalysis, get_analysis
 from gear.colorblind import CONTINUOUS_CMAP, categorical_colors
+from gear.expression_scale import create_colorscale_with_zero_gray
 from gear.expression_scale import expression_scale as get_expression_scale
 from gear.plotting import PlotError
 
@@ -301,31 +302,6 @@ def create_bluered_colorscale() -> None:
     # register the color map with matplotlib
     register_colormap("bluered", bluered)
     register_colormap("bluered_r", bluered_r)
-
-
-def create_colorscale_with_zero_gray(colorscale: str) -> mcolors.ListedColormap:
-    """
-    Create a custom colormap based on a predefined colorscale, replacing the color for the lowest value (0.0) with gray.
-
-    Args:
-        colorscale (str): The name of a predefined matplotlib colormap.
-
-    Returns:
-        matplotlib.colors.ListedColormap: A new colormap identical to the input, except the color at the 0.0 level is gray.
-
-    Example:
-        >>> cmap = create_colorscale_with_zero_gray('viridis')
-    """
-
-    # Create custom colorscale with gray at the 0.0 level
-    # Src: https://matplotlib.org/tutorials/colors/colormap-manipulation.html
-    cmap = plt.get_cmap(colorscale, 256)
-    newcolors = cmap(
-        np.linspace(0, 1, 256)
-    )  # split colormap into 256 parts over 0:1 range
-    gray = np.array([192 / 256, 192 / 256, 192 / 256, 1])
-    newcolors[0, :] = gray
-    return mcolors.ListedColormap(newcolors)
 
 
 def create_bublrd_colorscale() -> None:

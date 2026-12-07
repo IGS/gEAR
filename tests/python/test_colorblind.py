@@ -204,7 +204,7 @@ class TestStepCopies:
     """Plotting steps save a colorblind copy only in colorblind mode, and remove a stale one otherwise."""
 
     TSNE_QUERY = {"dataset_id": "DS1", "analysis_id": "A1", "analysis_type": "user_unsaved", "session_id": "owner",
-                  "n_pcs": "2", "n_neighbors": "5", "random_state": "0", "genes_to_color": "G1", "use_scaled": "false",
+                  "n_pcs": "2", "n_neighbors": "5", "random_state": "0", "genes_to_color": "G1",
                   "compute_neighbors": "0", "compute_tsne": "0", "compute_umap": "0", "plot_tsne": "1", "plot_umap": "0"}
     CLUSTER_QUERY = {"dataset_id": "DS1", "analysis_id": "A1", "analysis_type": "user_unsaved", "session_id": "owner",
                      "resolution": "1.0", "compute_clusters": "false", "cluster_info": "[]",

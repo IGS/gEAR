@@ -7,8 +7,11 @@ Data that are already logged are not normalized or logged again (#1407): either 
 logged (dataset.log_transformation), or gEAR logged it earlier (scanpy's adata.uns["log1p"] marker, left
 by a spatial upload or an earlier run of this step).
 
+The suggested genes (top_genes) are the most variable genes detected in at least 1% of cells, so genes
+high in only a handful of cells (e.g. hemoglobin) aren't suggested for coloring the PCA and UMAP.
+
 Input: analysis_id, analysis_type, dataset_id, session_id, norm_counts_per_cell, flavor, n_top_genes, min_mean,
-       max_mean, min_dispersion, regress_out, scale_unit_variance, save_dataset (0/1).
+       max_mean, min_dispersion, save_dataset (0/1).
 Output: JSON {success, n_obs, n_genes, top_genes, normalized_and_logged (0/1), expression_scale};
         writes highly-variable-genes PNG.
 """
@@ -19,6 +22,7 @@ import os
 import sys
 
 import matplotlib
+import numpy as np
 import scanpy as sc
 
 original_stdout = sys.stdout
@@ -35,6 +39,10 @@ from gear.expression_scale import expression_scale
 matplotlib.use('Agg')
 
 sc.settings.verbosity = 0
+
+# Suggested genes must be detected (expression above 0) in at least this fraction of cells
+MIN_SUGGESTED_DETECTION = 0.01
+N_SUGGESTED_GENES = 5
 
 def main():
     form = cgi.FieldStorage()
@@ -78,8 +86,6 @@ def main():
     min_mean = float(form.getfirst('min_mean'))
     max_mean = float(form.getfirst('max_mean'))
     min_dispersion = float(form.getfirst('min_dispersion'))
-    regress_out = form.getfirst('regress_out')
-    scale_unit_variance = form.getfirst('scale_unit_variance')
     save_dataset = int(form.getfirst('save_dataset'))
 
     adata = ana.get_adata()
@@ -110,26 +116,45 @@ def main():
     applied_log_base = "e" if log1p_base is None else f"{log1p_base:g}"
     adata.raw = adata
 
+    # The "seurat" flavor un-logs the data to measure dispersion, using the base in scanpy's log1p marker
+    # (natural log without one). For data stored as log2 or log10, give it the stored base for the call
+    # only: the marker otherwise means gEAR logged the data.
+    temporary_log_marker = False
+    stored_base = mf.LOG_BASE_NAMES.get(ds.log_transformation)
+    if stored_base in ("2", "10") and not logged_by_gear:
+        base = mf.LOG_BASES[stored_base]
+        dtype = adata.X.dtype if np.issubdtype(adata.X.dtype, np.floating) else np.float64
+        # Values too high to un-log in this base (it would overflow) can't be logs in it, so they keep
+        #  scanpy's natural-log default rather than crash
+        if float(adata.X.max()) * np.log(base) < np.log(np.finfo(dtype).max):
+            adata.uns["log1p"] = {"base": base}
+            temporary_log_marker = True
+        else:
+            print(f"Values too high for the stored {ds.log_transformation}; dispersions assume a natural log",
+                  file=sys.stderr)
+
     # SAdkins - For some reason, if adata is backed these will fail when a copy of adata.X is made by the function.
-    if n_top_genes:
-        sc.pp.highly_variable_genes(
-            adata, flavor=flavor, n_top_genes=n_top_genes)
-    else:
-        sc.pp.highly_variable_genes(
-            adata, flavor=flavor, min_mean=min_mean, max_mean=max_mean, min_disp=min_dispersion)
+    try:
+        if n_top_genes:
+            sc.pp.highly_variable_genes(
+                adata, flavor=flavor, n_top_genes=n_top_genes)
+        else:
+            sc.pp.highly_variable_genes(
+                adata, flavor=flavor, min_mean=min_mean, max_mean=max_mean, min_disp=min_dispersion)
+    finally:
+        if temporary_log_marker:
+            del adata.uns["log1p"]
+
+    # Share of cells detecting each highly variable gene
+    hvg_mask = adata.var['highly_variable'].to_numpy()
+    detected = np.asarray((adata[:, hvg_mask].X > 0).sum(axis=0)).ravel()
+    hvg_detection = dict(zip(adata.var_names[hvg_mask], detected / adata.n_obs))
 
     ## I don't see how to get the save options to specify a directory
     os.chdir(os.path.dirname(dest_datafile_path))
     sc.pl.highly_variable_genes(adata, save=".png")
 
     if save_dataset:
-        # Regress out effects of total counts per cell and the percentage of mitochondrial genes expressed.
-        if regress_out == 'true':
-            sc.pp.regress_out(adata, ['n_counts', 'percent_mito'])
-
-        if scale_unit_variance == 'true':
-            sc.pp.scale(adata, max_value=10)
-
         adata.write(dest_datafile_path)
 
     ## actually do the filter so we can get the shape
@@ -137,10 +162,14 @@ def main():
 
     (n_obs, n_genes) = adata.shape
 
-    # get a list of the top highly variable genes to display, sorted by best normalized dispersion
-    highly_variable_genes = adata.var[adata.var.highly_variable].sort_values('dispersions_norm', ascending=False).gene_symbol
-    if len(highly_variable_genes) > 5:
-        highly_variable_genes = highly_variable_genes[:5]
+    # Suggest the most variable genes (best normalized dispersion) that enough cells detect to show
+    #  up when they color a plot
+    highly_variable = adata.var[adata.var.highly_variable]
+    widely_detected = np.array([hvg_detection[name] >= MIN_SUGGESTED_DETECTION for name in highly_variable.index],
+                               dtype=bool)
+    highly_variable_genes = (highly_variable[widely_detected]
+                             .sort_values('dispersions_norm', ascending=False)
+                             .gene_symbol[:N_SUGGESTED_GENES])
 
     top_genes = ", ".join(highly_variable_genes)
 

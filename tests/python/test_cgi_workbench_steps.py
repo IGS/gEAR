@@ -58,7 +58,6 @@ STEP_QUERIES = {
     "h5ad_generate_pca.cgi": {"compute_pca": "true"},
     "h5ad_identify_variable_genes.cgi": {"norm_counts_per_cell": "1e4", "flavor": "seurat", "n_top_genes": "5",
                                          "min_mean": "0.0125", "max_mean": "3", "min_dispersion": "0.5",
-                                         "regress_out": "false", "scale_unit_variance": "false",
                                          "save_dataset": "1"},
     "h5ad_qc_by_mito.cgi": {"genes_prefix": "mt-", "filter_mito_perc": "", "filter_mito_count": "",
                             "save_dataset": "1"},
@@ -187,19 +186,6 @@ class TestIdentifyVariableGenes:
         assert saved.raw is not None
         assert (unsaved_dir(tmp_path) / "figures" / "filter_genes_dispersion.png").exists()
 
-    def test_regress_out_and_scale(self, tmp_path, adata_builder):
-        import anndata
-        import numpy as np
-        # Continues an unsaved analysis whose QC step stored n_counts and percent_mito
-        adata = adata_builder()
-        adata.obs["n_counts"] = adata.X.sum(axis=1)
-        adata.obs["percent_mito"] = adata.X[:, -3:].sum(axis=1) / adata.obs["n_counts"]
-        write_analysis(tmp_path, adata, "user_unsaved", "owner", "A1")
-        body = self.run(tmp_path, analysis_type="user_unsaved", regress_out="true", scale_unit_variance="true")
-        assert body["success"] == 1
-        saved = anndata.read_h5ad(unsaved_dir(tmp_path) / "DS1.h5ad")
-        assert np.allclose(saved.X.mean(axis=0), 0, atol=1e-4) and saved.X.max() <= 10
-
     def test_dispersion_cutoffs_without_saving(self, tmp_path):
         body = self.run(tmp_path, n_top_genes="", save_dataset="0")
         assert body["success"] == 1 and body["n_obs"] == 60
@@ -223,9 +209,10 @@ class TestGeneratePca:
 
     def test_compute_then_replot_from_saved_pca(self, tmp_path):
         import anndata
-        # Gene names are matched case-insensitively; unknown ones are ignored
+        # Gene names are matched case-insensitively; unknown ones are ignored. The primary analysis holds
+        #  unlogged counts, so the gene colors have no scale to name.
         assert self.run(tmp_path, compute_pca="true", genes_to_color="g0, G1,NOPE") == \
-            {"success": 1, "missing_gene": ""}
+            {"success": 1, "missing_gene": "", "expression_scale": None}
         saved = anndata.read_h5ad(unsaved_dir(tmp_path) / "DS1.h5ad")
         assert "X_pca" in saved.obsm and "PCs" in saved.varm
         figures = unsaved_dir(tmp_path) / "figures"
@@ -233,7 +220,8 @@ class TestGeneratePca:
 
         # Without compute_pca the stored PCA is plotted again
         (figures / "pca.png").unlink()
-        assert self.run(tmp_path, analysis_type="user_unsaved") == {"success": 1, "missing_gene": ""}
+        assert self.run(tmp_path, analysis_type="user_unsaved") == \
+            {"success": 1, "missing_gene": "", "expression_scale": None}
         assert (figures / "pca.png").exists()
 
 
@@ -258,7 +246,7 @@ class TestGenerateTsne:
     def run(self, tmp_path, n_pcs, **query):
         query = {"dataset_id": "DS1", "analysis_id": "A1", "analysis_type": "user_unsaved", "session_id": "owner",
                  "n_pcs": str(n_pcs), "n_neighbors": "15", "random_state": "2", "genes_to_color": "",
-                 "use_scaled": "false", "compute_neighbors": "1", "compute_tsne": "1", "compute_umap": "0",
+                 "compute_neighbors": "1", "compute_tsne": "1", "compute_umap": "0",
                  "plot_tsne": "1", "plot_umap": "0", **query}
         result = run_step(tmp_path, "h5ad_generate_tsne.cgi", **query)
         assert result.returncode == 0, result.stderr[-3000:]
@@ -266,7 +254,7 @@ class TestGenerateTsne:
 
     def test_default_perplexity(self, tmp_path, adata_builder):
         n_pcs = self.analysis_with_pca(tmp_path, adata_builder, 60)
-        assert self.run(tmp_path, n_pcs) == {"success": 1, "missing_gene": ""}
+        assert self.run(tmp_path, n_pcs) == {"success": 1, "missing_gene": "", "expression_scale": None}
 
     def test_perplexity_lowered_for_few_observations(self, tmp_path, adata_builder):
         import anndata

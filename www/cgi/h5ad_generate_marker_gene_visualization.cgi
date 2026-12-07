@@ -23,6 +23,7 @@ sys.path.append(lib_path)
 import geardb
 from gear.analysis import get_analysis
 from gear.colorblind import CONTINUOUS_CMAP, is_enabled, remove_colorblind_copies
+from gear.expression_scale import analysis_expression_scale, with_scale
 
 # this is needed so that we don't get TclError failures in the underlying modules
 
@@ -131,19 +132,27 @@ def main():
     gene_symbols = adata.var.index.tolist()
     marker_genes = normalize_marker_genes(gene_symbols, marker_genes)
 
-    sc.pl.dotplot(adata, marker_genes, groupby=cluster_method, use_raw=False, save='goi.png')
-    sc.pl.stacked_violin(adata, marker_genes, groupby=cluster_method, use_raw=False, save='goi.png')
+    # Both plots show adata.X (use_raw=False); their colorbar titles name its scale (#1407)
+    expression_scale = analysis_expression_scale(ds.log_transformation, adata)
+    dotplot_title = with_scale("Mean expression\nin group", expression_scale)
+    violin_title = with_scale("Median expression\nin group", expression_scale)
+
+    sc.pl.dotplot(adata, marker_genes, groupby=cluster_method, use_raw=False, colorbar_title=dotplot_title,
+                  save='goi.png')
+    sc.pl.stacked_violin(adata, marker_genes, groupby=cluster_method, use_raw=False, colorbar_title=violin_title,
+                         save='goi.png')
 
     # Colorblind copies are dotplot_goi_colorblind.png and stacked_violin_goi_colorblind.png
     if colorblind_mode:
         sc.pl.dotplot(adata, marker_genes, groupby=cluster_method, use_raw=False, cmap=CONTINUOUS_CMAP,
-                      save='goi_colorblind.png')
+                      colorbar_title=dotplot_title, save='goi_colorblind.png')
         sc.pl.stacked_violin(adata, marker_genes, groupby=cluster_method, use_raw=False, cmap=CONTINUOUS_CMAP,
-                             save='goi_colorblind.png')
+                             colorbar_title=violin_title, save='goi_colorblind.png')
     else:
         remove_colorblind_copies('figures', ['dotplot_goi', 'stacked_violin_goi'])
 
     result["success"] = 1
+    result["expression_scale"] = expression_scale
 
     sys.stdout = original_stdout
     print('Content-Type: application/json\n\n')

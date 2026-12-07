@@ -1393,8 +1393,6 @@ class AnalysisStepSelectVariableGenes {
         step.minMean = data['min_mean'];
         step.maxMean = data['max_mean'];
         step.minDispersion = data['min_dispersion'];
-        step.regressOut = data['regress_out'];
-        step.scaleUnitVariance = data['scale_unit_variance'];
 
         if (step.calculated) {
             step.updateUIWithResults(true);
@@ -1416,8 +1414,6 @@ class AnalysisStepSelectVariableGenes {
         this.minMean = 0.0125;
         this.maxMean = 3;
         this.minDispersion = 0.5;
-        this.regressOut = false; // no options to change
-        this.scaleUnitVariance = false; // no options to change
         this.resetUI();
     }
 
@@ -1483,8 +1479,6 @@ class AnalysisStepSelectVariableGenes {
             'min_mean': this.minMean,
             'max_mean': this.maxMean,
             'min_dispersion': this.minDispersion,
-            'regress_out': this.regressOut,
-            'scale_unit_variance': this.scaleUnitVariance,
             'save_dataset': saveDataset
         }
 
@@ -1852,7 +1846,6 @@ class AnalysisSteptSNE {
         this.nPcs = 2;
         this.nNeighbors = 5;
         this.randomState = 2;   // no option to change
-        this.useScaled = false; // no option to change
         this.plotTsne = 0;
         this.plotUmap = 0;
         this.resetUI();
@@ -1955,7 +1948,6 @@ class AnalysisSteptSNE {
             'n_pcs': document.querySelector(UI.tsneNPcsElt).value,
             'n_neighbors': document.querySelector(UI.dimReductionNNeighborsElt).value,
             'random_state': this.randomState,
-            'use_scaled': this.useScaled,
             'compute_neighbors': computeNeighbors,
             'compute_tsne': computeTsne,
             'compute_umap': computeUmap,
