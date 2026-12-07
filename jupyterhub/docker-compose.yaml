@@ -1,10 +1,14 @@
 services:
   jupyterhub:
-    image: jupyterhub/jupyterhub:5.4.4
+    build:
+      context: .
+      dockerfile: images/hub/Dockerfile
+    image: gear-jupyterhub:5.4.4
     container_name: gear-jupyterhub
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      # Only reachable from this host; Apache proxies public traffic to it
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./jupyterhub_config.py:/srv/jupyterhub/jupyterhub_config.py:ro
       - ./gear_auth.py:/srv/jupyterhub/gear_auth.py:ro
@@ -19,6 +23,6 @@ services:
       HUB_PUBLIC_BASE_URL: "${HUB_PUBLIC_BASE_URL}"
       HOST_JUPYTERHUB_ROOT: "${HOST_JUPYTERHUB_ROOT}"
       HOST_DATASETS_ROOT: "${HOST_DATASETS_ROOT}"
-    command: >
-      bash -lc "pip install dockerspawner jupyterhub-idle-culler itsdangerous &&
-      jupyterhub -f /srv/jupyterhub/jupyterhub_config.py"
+      HOST_SPAWNER_CPU_LIMIT: "${HOST_SPAWNER_CPU_LIMIT}"
+      HOST_SPAWNER_MEM_LIMIT: "${HOST_SPAWNER_MEM_LIMIT}"
+    command: ["jupyterhub", "-f", "/srv/jupyterhub/jupyterhub_config.py"]

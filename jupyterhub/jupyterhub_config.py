@@ -12,8 +12,9 @@ sys.path.insert(0, "/srv/jupyterhub")
 
 from dockerspawner import DockerSpawner
 
-HOST_SPAWNER_CPU_LIMIT = os.environ.get("HOST_SPAWNER_CPU_LIMIT", "1")
-HOST_SPAWNER_MEM_LIMIT = os.environ.get("HOST_SPAWNER_MEM_LIMIT", "4G")
+# Per-notebook limits from .env (empty/unset falls back to these defaults)
+HOST_SPAWNER_CPU_LIMIT = os.environ.get("HOST_SPAWNER_CPU_LIMIT") or "1"
+HOST_SPAWNER_MEM_LIMIT = os.environ.get("HOST_SPAWNER_MEM_LIMIT") or "4G"
 HOST_JUPYTERHUB_ROOT = os.environ["HOST_JUPYTERHUB_ROOT"]
 
 # HOST_* paths are for Docker bind-mount sources
@@ -44,6 +45,15 @@ c.Authenticator.enable_auth_state = True
 
 # gEAR decides who is allowed and the launch token proves that
 c.Authenticator.allow_all = True
+
+# When served publicly over HTTPS (behind Apache), only send cookies over HTTPS.
+# This must be set here at config load time; setting it later (e.g. in a spawn
+# hook) has no effect.
+HUB_PUBLIC_BASE_URL = os.environ.get("HUB_PUBLIC_BASE_URL", "").strip('"')
+
+if HUB_PUBLIC_BASE_URL.startswith("https://"):
+    c.JupyterHub.cookie_options = {"secure": True}
+    c.JupyterHub.trusted_downstream_ips = ["127.0.0.1"]
 
 # Use the custom launch-token authenticator
 c.JupyterHub.authenticator_class = "gear_auth.GearLaunchTokenAuthenticator"
@@ -190,12 +200,6 @@ async def gear_pre_spawn_hook(spawner: DockerSpawner):
 
     spawner.volumes = volumes
 
-
-    public_base_url = os.environ.get("HUB_PUBLIC_BASE_URL", "")
-
-    if public_base_url.startswith("https://"):
-        c.JupyterHub.cookie_options = {"secure": True}
-        c.JupyterHub.trusted_downstream_ips = ["127.0.0.1"]
 
     # Add convenience environment variables
     env = dict(spawner.environment or {})
