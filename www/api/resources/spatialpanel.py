@@ -29,7 +29,7 @@ from flask import request
 from flask_restful import Resource
 from werkzeug.utils import secure_filename
 
-from .common import create_projection_adata, parse_color_bounds
+from .common import create_projection_adata, log_exception, parse_color_bounds
 
 TWO_LEVELS_UP = 2
 ABS_PATH_WWW = Path(__file__).resolve().parents[TWO_LEVELS_UP]  # web-root dir
@@ -537,8 +537,9 @@ class SpatialPanel(Resource):
                         print(f"Image extraction failed for {dataset_id}, see {error_log_path}", file=sys.stderr)
             else:
                 message += "Dataset spatial type does not support image generation. "
-        except Exception as e:
-            response["message"] = f"Error preparing data image: {e}"
+        except Exception:
+            log_exception(f"Could not prepare the spatial image for dataset {dataset_id}:")
+            response["message"] = "Could not prepare the spatial image for this dataset."
             return response
 
         try:
@@ -560,8 +561,9 @@ class SpatialPanel(Resource):
                 gene_df.to_csv(csv_path, index=False)
 
             config["filename"] = str(csv_path.name)
-        except Exception as e:
-            response["message"] = f"Error preparing data markers: {e}"
+        except Exception:
+            log_exception(f"Could not prepare the spatial markers for dataset {dataset_id}:")
+            response["message"] = "Could not prepare the spatial data for this gene."
             return response
 
         # Generate the script to load the Panel app with the prepared data
@@ -569,7 +571,8 @@ class SpatialPanel(Resource):
             response["script"]  = get_viewer_script(is_zoomed, config)
             response["success"] = 1
             response["expression_scale"] = scale
-        except Exception as e:
-            response["message"] += f" Error generating viewer script: {e}"
+        except Exception:
+            log_exception(f"Could not generate the spatial viewer script for dataset {dataset_id}:")
+            response["message"] += " Could not start the spatial viewer."
 
         return response

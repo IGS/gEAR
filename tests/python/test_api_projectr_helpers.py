@@ -275,3 +275,103 @@ def test_callback_fails_cleanly_for_dataset_without_samples(mod, monkeypatch, tm
     assert status["result"]["num_common_genes"] == 2
     assert not (tmp_path / "projections" / "by_dataset" / "DS1" / "P1.csv.lock").exists()
     assert json.loads((job_status_dir / "job_P1.json").read_text())["status"] == "failed"
+
+
+# exception text kept out of job status (follow-up to code-scanning alert 422)
+
+SERVER_PATH = "/var/www/carts/cart.GC1.tab"
+
+
+def server_path_error(*args, **kwargs):
+    raise OSError(f"Permission denied: '{SERVER_PATH}'")
+
+
+def start_callback(mod, monkeypatch, tmp_path, genecart_organism=1, dataset_organism=1):
+    """Set up projectr_callback to reach the gene list and ortholog steps; returns a function that runs it."""
+    job_status_dir = tmp_path / "projections" / "job_status"
+    job_status_dir.mkdir(parents=True)
+    (tmp_path / "projections" / "by_dataset" / "DS1").mkdir(parents=True)
+    monkeypatch.setattr(mod, "JOB_STATUS_DIR", job_status_dir)
+    (tmp_path / "carts" / "cart.GC1.tab").write_text("gene_id\tgene_sym\tP1\nENSG1\tA\t0.5\nENSG2\tB\t0.1\n")
+
+    genecart = types.SimpleNamespace(num_genes=2, organism_id=genecart_organism, get_gene_counts=lambda: None)
+    dataset = types.SimpleNamespace(organism_id=dataset_organism, dtype="single-cell-rnaseq")
+    monkeypatch.setattr(mod.geardb, "get_gene_cart_by_share_id", lambda share_id: genecart)
+    monkeypatch.setattr(mod.geardb, "get_dataset_by_id", lambda dataset_id: dataset)
+    monkeypatch.setattr(mod, "get_analysis", lambda *args, **kwargs: pytest.fail("the dataset should not be loaded"))
+    return lambda: mod.projectr_callback("DS1", "GC1", "P1", "session", "weighted-list", "nmf", False, False)
+
+
+def test_callback_gene_list_error_text_is_logged_not_returned(mod, monkeypatch, tmp_path, capsys):
+    """Regression for code-scanning alert 422: an error reading the gene list fails the job with a fixed message; the exception goes to the server log only."""
+    run = start_callback(mod, monkeypatch, tmp_path)
+    monkeypatch.setattr(mod, "create_weighted_loading_df", server_path_error)
+    status = run()
+    assert status["status"] == "failed"
+    assert SERVER_PATH not in json.dumps(status)
+    assert SERVER_PATH in capsys.readouterr().err
+
+
+def test_callback_ortholog_mapping_error_text_is_logged_not_returned(mod, monkeypatch, tmp_path, capsys):
+    """Regression for code-scanning alert 422: an unexpected error mapping orthologs fails the job with a fixed message; the exception goes to the server log only."""
+    run = start_callback(mod, monkeypatch, tmp_path, genecart_organism=1, dataset_organism=2)
+    monkeypatch.setattr(mod, "get_ortholog_file", lambda *args: "orthologs.h5")
+    monkeypatch.setattr(mod, "map_dataframe_genes", server_path_error)
+    status = run()
+    assert status["status"] == "failed"
+    assert SERVER_PATH not in json.dumps(status)
+    assert SERVER_PATH in capsys.readouterr().err
+
+
+def test_callback_ortholog_messages_for_the_user_are_kept(mod, monkeypatch, tmp_path):
+    """Regression for code-scanning alert 422: the messages the ortholog step writes for the user still reach the job status."""
+    run = start_callback(mod, monkeypatch, tmp_path, genecart_organism=1, dataset_organism=2)
+    monkeypatch.setattr(mod, "get_ortholog_file", lambda *args: None)
+    status = run()
+    assert status["status"] == "failed"
+    assert status["error"] == "Could not find an orthologous mapping file between the gene list organism and the dataset organism."
+
+
+@pytest.mark.parametrize("failing_step", ["connect", "publish"])
+def test_queue_error_text_is_logged_not_returned(mod, monkeypatch, tmp_path, capsys, failing_step):
+    """Regression for code-scanning alert 422: a RabbitMQ error fails the job with a fixed message; the exception goes to the server log only."""
+    import configparser
+
+    from flask import Flask
+    from flask_restful import Api
+
+    queue_error = f"Connection to '{SERVER_PATH}' refused"
+
+    class FakeConnection:
+        def __init__(self, **kwargs):
+            if failing_step == "connect":
+                raise OSError(queue_error)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def open_channel(self):
+            pass
+
+        def publish(self, **kwargs):
+            raise OSError(queue_error)
+
+    monkeypatch.setitem(sys.modules, "gearqueue", types.SimpleNamespace(Connection=FakeConnection))
+    config = configparser.ConfigParser()
+    config.read_dict({"projectR_service": {"queue_enabled": "true", "queue_host": "localhost"}})
+    monkeypatch.setattr(mod.this, "servercfg", config)
+    monkeypatch.setattr(mod, "JOB_STATUS_DIR", tmp_path / "projections" / "job_status")
+    monkeypatch.setattr(mod, "CHUNK_OUTPUTS_DIR", tmp_path / "projections" / "chunk_outputs")
+
+    app = Flask(__name__)
+    Api(app).add_resource(mod.ProjectR, "/projectr/<dataset_id>")
+    resp = app.test_client().post("/projectr/DS1", json={
+        "genecart_id": "GC1", "scope": "weighted-list", "algorithm": "nmf", "projection_id": "P1",
+    })
+    status = resp.get_json()
+    assert status["status"] == "failed"
+    assert SERVER_PATH not in resp.get_data(as_text=True)
+    assert SERVER_PATH in capsys.readouterr().err

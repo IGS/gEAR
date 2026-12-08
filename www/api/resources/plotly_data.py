@@ -25,10 +25,12 @@ from gear.plotting import PlotError, generate_plot, plotly_color_map
 from plotly.utils import PlotlyJSONEncoder
 
 from .common import (
+    DATASET_LOAD_ERROR,
     clip_expression_values,
     create_projection_adata,
     get_adata_from_analysis,
     get_spatial_adata,
+    log_exception,
     order_by_time_point,
     parse_color_bounds,
 )
@@ -238,10 +240,11 @@ class PlotlyData(Resource):
                 "success": -1,
                 'message': "No dataset file found."
             }
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not load dataset {ds.id} for a plot:")
             return {
                 "success": -1,
-                'message': str(e)
+                'message': DATASET_LOAD_ERROR
             }
 
         # quick check to ensure x, y, color, facet columns are in the adata.obs
@@ -598,12 +601,10 @@ class PlotlyData(Resource):
             return_dict["success"] = -1
             return_dict["message"] = str(pe)
             return return_dict
-        except Exception as e:
-            # print stacktrace to stderr
-            import traceback
-            traceback.print_exc()
+        except Exception:
+            log_exception(f"Could not build a plot for dataset {ds.id}:")
             return_dict["success"] = -1
-            return_dict["message"] = "Encountered error: {}".format(str(e))
+            return_dict["message"] = "Could not build this plot."
             return return_dict
 
         # Return image as base-encoded PDF if requested

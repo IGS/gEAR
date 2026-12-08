@@ -82,8 +82,8 @@ paths:
         '200':
           description: '{"success": 1} on success. Validation errors return success 0 ("PCs must be a comma-separated
             list of integers" when pcs is missing or has a non-integer entry, "Number of PCs must between 2 and 5",
-            "Missing dataset_id", "Invalid dataset_id"); load or plot errors return success -1 with the exception
-            text.'
+            "Missing dataset_id", "Invalid dataset_id"); load or plot errors return success -1 with "Could not load
+            this dataset." or "Could not plot the PCA loadings." (the traceback goes to the server log).'
           content:
             application/json:
               schema:
@@ -185,7 +185,7 @@ paths:
       responses:
         '200':
           description: Observation metadata summary. Errors return HTTP 200 with success -1 ("No dataset found with
-            that ID", "No dataset file found.", or the exception text).
+            that ID", "No dataset file found.", or "Encountered an issue with loading the AnnData object").
           content:
             application/json:
               schema:
@@ -260,7 +260,7 @@ paths:
       responses:
         '200':
           description: 'Aggregations. Errors return HTTP 200 with success -1 ("No dataset found with that ID", "No
-            dataset file found.", or the exception text; the latter two include aggregations: []).'
+            dataset file found.", or "Could not load this dataset."; the latter two include aggregations: []).'
           content:
             application/json:
               schema:
@@ -370,7 +370,7 @@ paths:
       responses:
         '200':
           description: 'Flat availability map (no success key). Errors return HTTP 200 with success -1: dataset
-            not found, file not found, exception text, or no obs columns (unless the dataset is svg-expression with
+            not found, file not found, "Could not load this dataset.", or no obs columns (unless the dataset is svg-expression with
             an uploaded SVG, in which case the map is returned).'
           content:
             application/json:
@@ -423,12 +423,29 @@ paths:
         description: Dataset ID.
         schema:
           type: string
-      - name: analysis
+      - name: analysis_id
         in: query
         required: false
         description: Analysis ID; omit for the primary dataset.
         schema:
           type: string
+      - name: analysis
+        in: query
+        required: false
+        description: Older name for analysis_id, still accepted.
+        schema:
+          type: string
+      - name: format
+        in: query
+        required: false
+        description: '"json" (default) or "text". Text returns unique symbols, one per line, sorted
+          case-insensitively, without missing symbols; its errors are plain text with HTTP 404 (dataset or file not
+          found) or 400 (any other load error).'
+        schema:
+          type: string
+          enum:
+          - json
+          - text
       responses:
         '200':
           description: Gene symbols. Errors return HTTP 200 with success -1 ("No dataset found with that ID", "No
@@ -449,6 +466,10 @@ paths:
                         type: string
                       description: All gene symbols in var.
                 - $ref: '#/components/schemas/ApiErrorResponse'
+            text/plain:
+              schema:
+                type: string
+                description: With format=text, unique gene symbols, one per line.
         '500':
           description: Unhandled exception (e.g. var has no gene_symbol column).
           content:
@@ -481,7 +502,7 @@ paths:
       responses:
         '200':
           description: 'Flat availability map (no success key). Errors return HTTP 200 with success -1: dataset
-            not found, file not found, exception text, or no categorical columns.'
+            not found, file not found, "Could not load this dataset.", or no categorical columns.'
           content:
             application/json:
               schema:
@@ -584,8 +605,8 @@ paths:
                     description: Input symbol to list of dataset gene symbols.
         '400':
           description: '{"error": ...} for invalid/empty JSON body, no gene symbols, dataset not found, or dataset
-            without an organism; {"success": -1, "message": ...} when the dataset file cannot be loaded or lacks
-            a gene_symbol column.'
+            without an organism; {"success": -1, "message": ...} when the dataset file cannot be loaded ("No dataset
+            file found." or "Could not load this dataset.") or lacks a gene_symbol column.'
           content:
             application/json:
               schema:
@@ -968,7 +989,8 @@ paths:
                 $ref: '#/components/schemas/ApiTrackHubCopyResult'
         '500':
           description: 'Domain URL not configured, synchronous processing failed, queue connection/publish error
-            ("Error processing track hub: ..."), or an unhandled exception.'
+            ("Could not queue the track hub for processing."; the error goes to the server log), or an unhandled
+            exception.'
           content:
             application/json:
               schema:
@@ -1004,8 +1026,8 @@ paths:
           description: 'Plotly figure and echoed settings. With return_image=true the body is instead {success,
             message, image, image_format: "pdf"}. Errors are also returned with HTTP 200 and success -1: no JSON
             body, missing gene symbol, dataset or h5ad not found, an axis/color/facet/label column missing from
-            obs, gene not found, missing gene_symbol column, PlotError, or any other exception while plotting ("Encountered
-            error: ..."). Some early errors return only {success, message}; later ones return the full echoed-settings
+            obs, gene not found, missing gene_symbol column, PlotError, any other load error ("Could not load this
+            dataset."), or any other exception while plotting ("Could not build this plot."). Some early errors return only {success, message}; later ones return the full echoed-settings
             object with plot_json null.'
           content:
             application/json:
@@ -1390,8 +1412,9 @@ paths:
             script is null and message holds the
             error ("No JSON body provided in the request.", "Invalid dataset ID." / "Invalid projection ID." when
             the ID is not a plain file name (changed by secure_filename), "Request needs a gene symbol.", "Invalid
-            gene symbol." when the cache file name would contain a path separator, "Error preparing data image:
-            ...", "Error preparing data markers: ...", or "... Error generating viewer script: ..."). The ID checks
+            gene symbol." when the cache file name would contain a path separator, "Could not prepare the
+            spatial image for this dataset.", "Could not prepare the spatial data for this gene.", or "... Could not
+            start the spatial viewer."; the errors go to the server log). The ID checks
             run before the cache directory is created.'
           content:
             application/json:
@@ -1568,8 +1591,10 @@ paths:
           description: Job status. Failures are reported as status "failed" with the reason in error (still HTTP
             200), e.g. unweighted lists with NMF algorithms, gene list not found/empty, a weighted genecart_id that
             is not a plain file name ("Invalid gene list identifier"), a target dataset with no samples ("The target
-            dataset has no samples to project onto."), analysis unavailable, RabbitMQ connection/publish errors,
-            projectR timeout.
+            dataset has no samples to project onto."), the gene list could not be read ("Could not read the gene list
+            for this projection."), a missing organism or ortholog file, an unexpected ortholog mapping error ("Could
+            not map the gene list to the dataset's organism."), analysis unavailable, RabbitMQ connection/publish
+            errors ("Could not queue the projection job."), projectR timeout. Unexpected errors go to the server log.
           content:
             application/json:
               schema:

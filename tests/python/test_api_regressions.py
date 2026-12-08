@@ -713,6 +713,65 @@ class TestAnalysisParamContract:
         expected = sent.get("analysis", sent.get("analysis_id"))
         received = self.received_analysis(request, monkeypatch, module_name, resource_name, route, dataset_id, method, kwargs)
         assert received == [expected]
+
+
+# ---------------------------------------------------------------- exception text kept out of responses
+
+# A load error like the ones h5py, anndata or zarr raise, naming a server path.
+SERVER_PATH = "/var/www/datasets/DS1.h5ad"
+
+
+def raise_server_path_error(*args, **kwargs):
+    raise OSError(f"Unable to synchronously open file (truncated file: name = '{SERVER_PATH}')")
+
+
+def assert_error_hidden_and_logged(body, capsys):
+    """The response body does not carry the exception text; the server log (stderr) does."""
+    assert SERVER_PATH not in body
+    assert SERVER_PATH in capsys.readouterr().err
+
+
+# tSNE routes are left out: they already log the error and return a fixed message (validate_args in tsne_data).
+LOAD_ERROR_ROUTES = [case for case in ANALYSIS_PARAM_ROUTES if case[1] != "tsne_data"]
+
+
+class TestCodeScanning422LoadErrorsHidden:
+    """Follow-up to code-scanning alert 422: no route that loads a dataset returns the load error's text."""
+
+    @pytest.mark.parametrize(
+        "module_name, resource_name, route, dataset_id, method, kwargs",
+        [case[1:] for case in LOAD_ERROR_ROUTES],
+        ids=[case[0] for case in LOAD_ERROR_ROUTES],
+    )
+    def test_load_error_text_is_logged_not_returned(self, request, monkeypatch, capsys, module_name, resource_name, route, dataset_id, method, kwargs):
+        """Regression for code-scanning alert 422: a dataset load error gives a fixed message; the exception goes to the server log only."""
+        if module_name == "mg_plotly_data":
+            module = request.getfixturevalue("mg_plotly_data")
+        else:
+            module = TestAnalysisParamContract.MODULES[module_name]
+
+        datasets = {"DS1": SINGLE_CELL, "SP1": SPATIAL}
+        monkeypatch.setattr(module.geardb, "get_dataset_by_id", lambda dataset_id, *a, **k: datasets.get(dataset_id))
+        for name in TestAnalysisParamContract.LOADERS:
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, raise_server_path_error)
+
+        client = make_client(getattr(module, resource_name), route)
+        resp = getattr(client, method)(route.replace("<dataset_id>", dataset_id), **kwargs)
+        assert resp.get_json()["success"] == -1
+        assert_error_hidden_and_logged(resp.get_data(as_text=True), capsys)
+
+    def test_plot_build_error_text_is_logged_not_returned(self, monkeypatch, capsys):
+        """Regression for code-scanning alert 422: an unexpected error while building a Plotly plot gives a fixed message; the exception goes to the server log only."""
+        monkeypatch.setattr(plotly_data, "generate_plot", raise_server_path_error)
+        client = make_client(plotly_data.PlotlyData, "/plot/<dataset_id>")
+        monkeypatch.setattr(plotly_data.geardb, "get_dataset_by_id", lambda *a, **k: SINGLE_CELL)
+        monkeypatch.setattr(plotly_data, "get_adata_from_analysis", lambda *a, **k: analysis_adata())
+        resp = client.post("/plot/DS1", json={"gene_symbol": "G1", "plot_type": "violin", "x_axis": "cluster"})
+        assert resp.get_json()["success"] == -1
+        assert_error_hidden_and_logged(resp.get_data(as_text=True), capsys)
+
+
 # ---------------------------------------------------------------- 3-D scatter (#446)
 
 class TestScatter3d:

@@ -11,7 +11,13 @@ from flask import request
 from flask_restful import Resource, reqparse
 from gear.metadata_fields import holds_only_missing_values
 
-from .common import get_adata_from_analysis, get_adata_shadow, get_spatial_adata
+from .common import (
+    DATASET_LOAD_ERROR,
+    get_adata_from_analysis,
+    get_adata_shadow,
+    get_spatial_adata,
+    log_exception,
+)
 
 if typing.TYPE_CHECKING:
     from pandas import DataFrame
@@ -83,11 +89,12 @@ class Aggregations(Resource):
                 "aggregations": [],
                 'message': "No dataset file found."
             }
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not load dataset {ds.id} for aggregations:")
             return {
                 "success": -1,
                 "aggregations": [],
-                'message': str(e)
+                'message': DATASET_LOAD_ERROR
             }
 
         obs: "DataFrame" = adata.obs  # type: ignore

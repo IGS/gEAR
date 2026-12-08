@@ -46,6 +46,7 @@ Most read endpoints do not reject anonymous callers. They pass the session ID (p
 - Most handlers return HTTP 200 with a `success` key: `1` means success, `2` means success with a warning in `message` (seen in `PlotlyData`, `MGPlotlyData`, `SvgData`), and `-1` or `0` means failure. Callers must check `success`, not only the HTTP status.
 - Some newer handlers set real HTTP status codes (`Orthologs`, `GoslingSpec`, `TrackHubCopy`, `DatasetProcessingStatus`, `DatasetDisplay`, `ProjectRStatus`, `UnifiedSearch`).
 - `flask_restful.abort(...)` is used for 400, 403 and 404 in `resources/projectr.py`.
+- Never return `str(e)` from a catch-all `except Exception`: exception text from h5py, anndata, zarr or RabbitMQ can name server paths or hosts. Log it with `log_exception(context)` and return a fixed message such as `DATASET_LOAD_ERROR`. Only exceptions raised with a message written for the user (`PlotError`, `parse_color_bounds`' `ValueError`, `ProjectionError` in `projectr.py`, `MissingGeneSymbolsError` in `orthologs.py`) pass their text through. Keep request parameters out of the log context, so they cannot forge log lines.
 
 ### Shared helpers (`www/api/resources/common.py`)
 
@@ -58,6 +59,8 @@ Most read endpoints do not reject anonymous callers. They pass the session ID (p
 | `clip_expression_values(adata, min_clip, max_clip)` | Clips `adata.X`. Backs the `expression_min_clip` parameter. |
 | `parse_color_bounds(vmin, vmax, zero_is_unset=False)` | Converts user-defined colorscale bounds to floats (`None`/`""` means unset, and so does 0 with `zero_is_unset`, which the SVG endpoint uses). Raises `ValueError` with a user-facing message for non-numbers or `vmax <= vmin`. Used by the Plotly, multigene Plotly, tSNE/UMAP, SVG and spatial panel endpoints. |
 | `order_by_time_point(obs_df)` | Orders the `time_point` category by the `time_point_order` column, then drops that column. |
+| `log_exception(context)` | Prints `context` and the current exception's traceback to stderr (the Apache error log). Use it in an `except` block that returns a fixed message instead of `str(e)`. |
+| `DATASET_LOAD_ERROR` | `"Could not load this dataset."`, the message returned when a dataset or analysis fails to load for an unexpected reason. |
 | `ANNOTATION_BEDDB_UID`, `HIGLASS_URL` | Assembly-to-HiGlass-tileset map and HiGlass server base URL, used by `higlass.py`. |
 | `PROJECTIONS_BASE_DIR` | `www/projections`. |
 
@@ -125,7 +128,7 @@ JSON body keys:
 
 Response: `success`, `message`, `gene_symbol`, `plot_json` (the Plotly figure), the plot settings echoed back (`x_axis`, `y_axis`, `z_axis`, axis limits and titles, `vlines`, `point_label`, `size_by_group`, `marker_size`, `jitter`, `hide_*`, `color_name`, `facet_row`, `facet_col`), plus `plot_colors`, `plot_palette`, `reverse_palette`, `obs_filters` and `plot_order`. With `return_image` the response is `{success, message, image, image_format: "pdf"}`.
 
-Errors (HTTP 200, `success: -1`): no JSON body, missing gene symbol, `scatter3d` without a valid `z_axis`, dataset not found, h5ad file not found, `PlotError` from plotting, or any other exception (as `"Encountered error: ..."`).
+Errors (HTTP 200, `success: -1`): no JSON body, missing gene symbol, `scatter3d` without a valid `z_axis`, dataset not found, h5ad file not found, `PlotError` from plotting, any other load error (`"Could not load this dataset."`), or any other exception while plotting (`"Could not build this plot."`). The tracebacks of the last two go to the server log.
 
 ### MGPlotlyData: `POST /plot/<dataset_id>/mg_plotly`
 
@@ -229,7 +232,7 @@ These back the dataset curator, the multigene viewer and the expression pages. M
 | Resource | Input | Response keys |
 |---|---|---|
 | `H5ad` `GET /h5ad/<dataset_id>` | query `analysis_id` | `success`, `num_obs`, `obs_columns` (includes `X_tsne_1/2`, `X_umap_1/2`, `X_pca_1/2` when present in `obsm`; excludes replicate columns, `time_point_order` and columns holding only missing value words like `not applicable` or `N/A`), `obs_levels` (categorical columns with at most 50 levels, including `NA` if nulls exist), `obs_levels_truncated` (categorical columns with more than 50 levels), `has_replicates` |
-| `GeneSymbols` `GET /h5ad/<dataset_id>/genes` | query `analysis` | `success`, `gene_symbols` |
+| `GeneSymbols` `GET /h5ad/<dataset_id>/genes` | query `analysis_id` (or the older `analysis`), `format` (`json`, the default, or `text`) | `success`, `gene_symbols`; with `format=text`, a plain-text list of unique symbols, one per line, sorted case-insensitively |
 | `Analyses` `GET /h5ad/<dataset_id>/analyses` | cookie session | `success`, `public`, `private`: analyses (from `AnalysisCollection.get_all_by_dataset_id`) with tSNE or UMAP computed, serialized without `session_id`. `private` is empty for anonymous users. |
 | `Aggregations` `POST /h5ad/<dataset_id>/aggregations` | reqparse `analysis_id`, `filters` (dict of column to values) | `success`, `aggregations` (list of `{name, count, items: [{name, count}]}` per categorical obs column, except columns holding only missing value words like `not applicable` or `N/A`, with zero-count categories kept and `nan` renamed `Data not available`), `total_count` |
 | `AvailableDisplayTypes` `POST /h5ad/<dataset_id>/availableDisplayTypes` | JSON `dataset_id`, `session_id`, `analysis_id` | Flat dict of booleans: `scatter`, `tsne_static`, `umap_static`, `pca_static`, `tsne/umap_dynamic`, `bar`, `violin`, `line`, `svg` |

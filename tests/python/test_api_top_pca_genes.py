@@ -93,5 +93,38 @@ def test_unreadable_analysis_is_reported(client, monkeypatch):
 
     monkeypatch.setattr(sys.modules["resources.top_pca_genes"], "get_analysis", broken_analysis)
     response = test_client.post("/analysis/plotTopGenesPCA", data={"dataset_id": "DS1", "pcs": "1,2"})
-    assert response.get_json() == {"success": -1, "message": "analysis h5ad is unreadable"}
+    assert response.get_json()["success"] == -1
     assert saved_to == []
+
+
+SERVER_PATH = "/var/www/analyses/DS1/A1/DS1.h5ad"
+
+
+def test_unreadable_analysis_error_text_is_logged_not_returned(client, monkeypatch, capsys):
+    """Regression for code-scanning alert 422: a failure reading the analysis gives a fixed message; the exception goes to the server log only."""
+    test_client, saved_to = client
+
+    def broken_analysis(*args, **kwargs):
+        def fail(**kwargs):
+            raise OSError(f"Unable to synchronously open file (name = '{SERVER_PATH}')")
+        return types.SimpleNamespace(get_adata=fail)
+
+    monkeypatch.setattr(sys.modules["resources.top_pca_genes"], "get_analysis", broken_analysis)
+    response = test_client.post("/analysis/plotTopGenesPCA", data={"dataset_id": "DS1", "pcs": "1,2"})
+    assert response.get_json()["success"] == -1
+    assert SERVER_PATH not in response.get_data(as_text=True)
+    assert SERVER_PATH in capsys.readouterr().err
+
+
+def test_loadings_plot_error_text_is_logged_not_returned(client, monkeypatch, capsys):
+    """Regression for code-scanning alert 422: a failure drawing the PCA loadings gives a fixed message; the exception goes to the server log only."""
+    test_client, _ = client
+
+    def fail(*args, **kwargs):
+        raise OSError(f"Permission denied: '{SERVER_PATH}'")
+
+    monkeypatch.setattr(sys.modules["scanpy"].pl, "pca_loadings", fail)
+    response = test_client.post("/analysis/plotTopGenesPCA", data={"dataset_id": "DS1", "pcs": "1,2"})
+    assert response.get_json()["success"] == -1
+    assert SERVER_PATH not in response.get_data(as_text=True)
+    assert SERVER_PATH in capsys.readouterr().err

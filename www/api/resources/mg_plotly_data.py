@@ -25,10 +25,12 @@ from gear.utils.resource_limits import catch_memory_error
 from plotly.utils import PlotlyJSONEncoder
 
 from .common import (
+    DATASET_LOAD_ERROR,
     clip_expression_values,
     create_projection_adata,
     get_adata_from_analysis,
     get_spatial_adata,
+    log_exception,
     order_by_time_point,
     parse_color_bounds,
 )
@@ -164,10 +166,11 @@ class MGPlotlyData(Resource):
                 "success": -1,
                 'message': "No dataset file found."
             }
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not load dataset {ds.id} for a multigene plot:")
             return {
                 "success": -1,
-                'message': str(e)
+                'message': DATASET_LOAD_ERROR
             }
 
         # Apply transformations

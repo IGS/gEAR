@@ -248,3 +248,20 @@ def test_spatial_panel_rejects_unsafe_cache_paths(panel, dataset_id, body, messa
     assert data == {"script": None, "success": 0, "message": message}
     assert panel.handler_calls == []
     assert sorted(p.name for p in panel.cache.iterdir()) == ["OTHER"]
+
+
+@pytest.mark.spatial
+@pytest.mark.parametrize("failing_step", ["initialize_spatial_handler", "get_table_adata", "get_viewer_script"])
+def test_spatial_panel_error_text_is_logged_not_returned(panel, spatialpanel, monkeypatch, capsys, failing_step):
+    """Regression for code-scanning alert 422: an error preparing the image, markers or viewer gives a fixed message; the exception goes to the server log only."""
+    server_path = "/var/www/datasets/spatial/DS1.zarr"
+
+    def fail(*args, **kwargs):
+        raise OSError(f"Unable to open '{server_path}'")
+
+    monkeypatch.setattr(spatialpanel, failing_step, fail)
+    data = panel.post(gene_symbol="actb")
+    assert data["success"] == 0
+    assert data["message"]
+    assert server_path not in data["message"]
+    assert server_path in capsys.readouterr().err

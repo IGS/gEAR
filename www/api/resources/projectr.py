@@ -53,6 +53,9 @@ JOB_STATUS_DIR = Path(PROJECTIONS_BASE_DIR).joinpath("job_status")
 CHUNK_OUTPUTS_DIR = Path(PROJECTIONS_BASE_DIR).joinpath("chunk_outputs")
 PROJECTIONS_JSON_BASENAME = "projections.json"
 
+# Job status error for a RabbitMQ failure; the exception (which can name the queue host) goes to the server log
+QUEUE_ERROR = "Could not queue the projection job."
+
 ANNOTATION_TYPE = "ensembl"  # NOTE: This will change in the future to be varied.
 
 # limit of asynchronous tasks that can happen at a time
@@ -335,6 +338,10 @@ def chunk_dataframe(df: pd.DataFrame, chunk_size: int):
 
     for idx, index_slice in enumerate(index_slices):
         yield idx, df.iloc[:, list(index_slice)]
+
+class ProjectionError(Exception):
+    """A projection setup problem whose message is written for the user and goes into the job status."""
+
 
 def init_job_status(projection_id: str) -> dict:
     """
@@ -658,11 +665,12 @@ def projectr_callback(
             if scope == "unweighted-list"
             else create_weighted_loading_df(genecart_id)
         )
-    except Exception as e:
+    except Exception:
+        # The exception text can name the gene list file's path, so it goes to the server log only
         traceback.print_exc(file=sys.stderr)
         release_lock_file(lock_fh, lockfile)
         status["status"] = "failed"
-        status["error"] = str(e)
+        status["error"] = "Could not read the gene list for this projection."
         write_projection_status(JOB_STATUS_FILE, status)
         return status
 
@@ -686,20 +694,20 @@ def projectr_callback(
         # Get the organism ID associated with the dataset.
         ds = geardb.get_dataset_by_id(dataset_id)
         if not ds:
-            raise Exception(
+            raise ProjectionError(
                 "Dataset not found in database. Please contact a gEAR admin."
             )
 
         # Both the genecart and dataset need to have organism IDs, which should have happened at upload time
         if not genecart.organism_id:
-            raise Exception(
+            raise ProjectionError(
                 "Gene cart {} does not have an organism ID. Please contact a gEAR admin.".format(
                     genecart_id
                 )
             )
 
         if not ds.organism_id:
-            raise Exception(
+            raise ProjectionError(
                 "Dataset {} does not have an organism ID. Please contact a gEAR admin.".format(
                     dataset_id
                 )
@@ -710,7 +718,7 @@ def projectr_callback(
                 str(genecart.organism_id), str(ds.organism_id), ANNOTATION_TYPE
             )
             if ortholog_file is None:
-                raise Exception(
+                raise ProjectionError(
                     "Could not find an orthologous mapping file between the gene list organism and the dataset organism."
                 )
             loading_df = map_dataframe_genes(loading_df, ortholog_file)
@@ -719,7 +727,8 @@ def projectr_callback(
         release_lock_file(lock_fh, lockfile)
         status["status"] = "failed"
         status["success"] = -1
-        status["error"] = str(e)
+        # Only ProjectionError messages are meant for the user; anything else can name server paths
+        status["error"] = str(e) if isinstance(e, ProjectionError) else "Could not map the gene list to the dataset's organism."
         write_projection_status(JOB_STATUS_FILE, status)
         return status
 
@@ -1418,9 +1427,9 @@ class ProjectR(Resource):
                 connection = gearqueue.Connection(
                     host=host, publisher_or_consumer="publisher"
                 )
-            except Exception as e:
+            except Exception:
                 status["status"] = "failed"
-                status["error"] = str(e)
+                status["error"] = QUEUE_ERROR
                 traceback.print_exc(file=sys.stderr)
                 return status
 
@@ -1455,9 +1464,9 @@ class ProjectR(Resource):
 
                     status["result"] = {"projection_id": projection_id}
                     return status
-                except Exception as e:
+                except Exception:
                     status["status"] = "failed"
-                    status["error"] = str(e)
+                    status["error"] = QUEUE_ERROR
                     traceback.print_exc(file=sys.stderr)
                     write_projection_status(JOB_STATUS_FILE, status)
                     return status
