@@ -440,9 +440,26 @@ Checks if H5AD files have gene_symbol column in .var.
 
 #### `create_annotation_orthology_maps.py`
 
-Creates orthology mappings between species.
+Creates the pairwise orthology maps (`orthomap.<org1>.ensembl__<org2>.ensembl.hdf5`) that `lib/gear/orthology.py` reads from `www/feature_mapping/`. It builds them from two [Alliance of Genome Resources](https://www.alliancegenome.org/) files, `ORTHOLOGY-ALLIANCE_COMBINED.tsv.gz` and `GENECROSSREFERENCE_COMBINED.tsv.gz`. By default the script downloads both files from the newest Alliance release already out, using the Alliance file management API:
 
-**Use case**: Cross-species analysis support
+```bash
+# from the bin/ directory, so gear.ini and lib/ are found
+./create_annotation_orthology_maps.py -o ../www/feature_mapping --gear_db
+
+# a specific release, keeping the downloaded files
+./create_annotation_orthology_maps.py -o ../www/feature_mapping --gear_db --release 9.0.0 --download_dir /path/to/alliance_files
+
+# files you already have (still gzipped)
+./create_annotation_orthology_maps.py -i /path/to/alliance_files -o ../www/feature_mapping --gear_db
+```
+
+Without `--download_dir`, the downloads go to a temporary directory that is deleted afterward. The gene cross-reference file replaced the per-species `/api/geneMap/ensembl` routes, which the Alliance removed in release 9.0.0. The script stops if the two files come from different releases.
+
+Some genes have more than one Ensembl ID, for example many rat genes. `--gear_db` makes the script prefer the ID that is in gEAR's `gene` table; without it, the highest ID wins and many rat genes get IDs that gEAR datasets don't use.
+
+Only the Alliance species gEAR has (human, mouse, rat, zebrafish) are mapped. Species outside the Alliance, such as chicken and marmoset, are tracked in [#516](https://github.com/IGS/gEAR/issues/516).
+
+**Use case**: Cross-species analysis support (projectR, gene search across organisms)
 
 #### `create_hdf5_from_ensembl_gbk.py`
 
