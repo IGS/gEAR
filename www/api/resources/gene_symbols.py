@@ -4,6 +4,9 @@ gene_symbols.py - List the gene symbols in a dataset or analysis.
 Serves /h5ad/<dataset_id>/genes in www/api/api.py.
 """
 
+import sys
+import traceback
+
 import geardb
 from flask import Response, request
 from flask_restful import Resource
@@ -71,12 +74,16 @@ class GeneSymbols(Resource):
                 "success": -1,
                 'message': message
             }
-        except Exception as e:
+        except Exception:
+            # The exception text can name server paths, so it goes to the server log, not the caller.
+            print(f"Could not load the genes for dataset {ds.id}:", file=sys.stderr)
+            traceback.print_exc()
+            message = "Could not load the genes for this dataset."
             if as_text:
-                return text_response(str(e), 400)
+                return text_response(message, 400)
             return {
                 "success": -1,
-                'message': str(e)
+                'message': message
             }
 
         if as_text:

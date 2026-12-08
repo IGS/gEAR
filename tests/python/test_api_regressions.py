@@ -587,6 +587,37 @@ class TestIssue1048DatasetGeneList:
         assert resp.get_data(as_text=True).strip() == "No dataset found with that ID"
 
 
+class TestCodeScanning422GeneListErrorExposure:
+    """Code-scanning alert 422 (py/stack-trace-exposure): load errors in the dataset gene list must not reach the caller."""
+
+    # An error like the ones h5py or the analysis loader raise, naming a server path.
+    SERVER_PATH = "/var/www/datasets/DS1.h5ad"
+
+    @pytest.fixture
+    def client(self, monkeypatch):
+        monkeypatch.setattr(gene_symbols.geardb, "get_dataset_by_id", lambda dataset_id: SINGLE_CELL)
+
+        def failing_loader(*args, **kwargs):
+            raise OSError(f"Unable to synchronously open file (truncated file: name = '{self.SERVER_PATH}')")
+
+        monkeypatch.setattr(gene_symbols, "get_adata_shadow", failing_loader)
+        return make_client(gene_symbols.GeneSymbols, "/h5ad/<dataset_id>/genes")
+
+    def test_json_error_hides_exception_text(self, client, capsys):
+        """Regression for code-scanning alert 422: a load error gives a generic JSON message; the exception goes to the server log only."""
+        result = ok_json(client.get("/h5ad/DS1/genes"))
+        assert result["success"] == -1
+        assert self.SERVER_PATH not in result["message"]
+        assert self.SERVER_PATH in capsys.readouterr().err
+
+    def test_text_error_hides_exception_text(self, client, capsys):
+        """Regression for code-scanning alert 422: in text mode a load error gives a generic message; the exception goes to the server log only."""
+        resp = client.get("/h5ad/DS1/genes?format=text")
+        assert resp.status_code == 400
+        assert self.SERVER_PATH not in resp.get_data(as_text=True)
+        assert self.SERVER_PATH in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------- analysis parameter contract (all routes)
 
 # Each route, the analysis parameter the frontend sends to it, and that parameter's value.

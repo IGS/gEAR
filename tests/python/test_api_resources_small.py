@@ -190,7 +190,7 @@ def test_gene_symbols_missing_symbols_become_none(genes_client, monkeypatch, sym
 
 @pytest.mark.parametrize("error, message", [
     (FileNotFoundError("gone"), "No file found for this dataset"),
-    (ValueError("bad analysis"), "bad analysis"),
+    (ValueError("bad analysis"), "Could not load the genes for this dataset."),
 ])
 def test_gene_symbols_loader_errors(genes_client, monkeypatch, error, message):
     record_loaders(monkeypatch, gene_symbols, error=error)

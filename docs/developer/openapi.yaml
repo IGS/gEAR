@@ -432,7 +432,8 @@ paths:
       responses:
         '200':
           description: Gene symbols. Errors return HTTP 200 with success -1 ("No dataset found with that ID", "No
-            file found for this dataset", or the exception text).
+            file found for this dataset", or "Could not load the genes for this dataset." for any other load error,
+            whose details go to the server log only).
           content:
             application/json:
               schema:
