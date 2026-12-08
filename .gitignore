@@ -18,3 +18,6 @@ feature_mapping.tar.gz
 # Schema migrations for existing databases are code, unlike database dumps
 !bin/migrations/*.sql
 www/nemoarchive_import/*.json
+
+# JupyterHub local config with secrets (create from jupyterhub/.env.example)
+jupyterhub/.env

@@ -127,6 +127,7 @@ I cannot add comments to the bash code without breaking the command.  So consult
     hic2cool==0.8.3 \
     httpcore==1.0.9 \
     httpx==0.28.1 \
+    itsdangerous==2.2.0 \
     hvplot==0.12.2 \
     jupyterlab==4.0.5 \
     jupyter==1.0.0 \
