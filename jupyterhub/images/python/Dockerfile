@@ -40,3 +40,7 @@ RUN python -m pip install --no-cache-dir \
     matplotlib==3.11.2 \
     seaborn==0.13.2 \
     scikit-learn==1.9.1
+
+# Turn off the "get notified about official Jupyter news?" popup. Set at the
+# environment level, since the home directory is replaced by the user's own.
+RUN jupyter labextension disable --level=sys_prefix "@jupyterlab/apputils-extension:announcements"

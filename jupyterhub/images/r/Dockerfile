@@ -86,3 +86,7 @@ RUN mkdir -p /opt/basilisk && chown ${NB_UID}:${NB_GID} /opt/basilisk
 USER ${NB_UID}
 ENV BASILISK_EXTERNAL_DIR=/opt/basilisk
 RUN Rscript -e "basilisk::basiliskRun(env = zellkonverter:::zellkonverterAnnDataEnv(), fun = function() TRUE)"
+
+# Turn off the "get notified about official Jupyter news?" popup. Set at the
+# environment level, since the home directory is replaced by the user's own.
+RUN jupyter labextension disable --level=sys_prefix "@jupyterlab/apputils-extension:announcements"
