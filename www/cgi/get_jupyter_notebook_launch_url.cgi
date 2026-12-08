@@ -7,6 +7,8 @@ Accepts:
   - session_id: The user's session ID for authentication
   - share_id: The dataset share ID
   - language: The notebook language ('python' or 'r')
+  - notebook_id: Optional id of a curated notebook from
+    jupyterhub/notebooks/catalog.json (default: getting_started)
 
 Returns JSON with:
   - url: The full JupyterHub launch URL
@@ -41,6 +43,13 @@ def load_env_file(env_path):
     if not os.path.exists(env_path):
         return None
     return dotenv_values(env_path)
+
+
+def load_notebook_catalog():
+    """Load the curated notebook list from jupyterhub/notebooks/catalog.json."""
+    catalog_path = os.path.abspath(os.path.join('..', '..', 'jupyterhub', 'notebooks', 'catalog.json'))
+    with open(catalog_path) as f:
+        return json.load(f).get("notebooks", [])
 
 
 def get_hub_env():
@@ -85,6 +94,7 @@ def main():
     share_id = form.getfirst("share_id", "").strip()
     language = form.getfirst("language", "python").strip().lower()
     session_id = form.getfirst("session_id", "").strip()
+    notebook_id = form.getfirst("notebook_id", "getting_started").strip()
 
     # Validate inputs
     if not share_id:
@@ -97,6 +107,16 @@ def main():
 
     if not session_id:
         print_json({"error": "No user session_id provided"}, status="400 Bad Request")
+        return
+
+    try:
+        catalog = load_notebook_catalog()
+    except Exception as e:
+        print_json({"error": f"Could not load notebook catalog: {str(e)}"}, status="500 Internal Server Error")
+        return
+
+    if not any(nb.get("id") == notebook_id and nb.get("language") == language for nb in catalog):
+        print_json({"error": f"Unknown {language} notebook '{notebook_id}'"}, status="400 Bad Request")
         return
 
     env_vars = get_hub_env()
@@ -146,8 +166,9 @@ def main():
 
         # Build the URL
         hub_base = get_hub_base_url(env_vars).rstrip('/')
-        starter_notebook_path = f"/user/{user.id}/{server_name}/lab/tree/gear_starters/{language}_notebook_template.ipynb"
-        spawn_query = urlencode({"next": starter_notebook_path})
+        # The hub copies every catalog notebook to ~/gear_notebooks/<language>/<id>.ipynb
+        notebook_path = f"/user/{user.id}/{server_name}/lab/tree/gear_notebooks/{language}/{notebook_id}.ipynb"
+        spawn_query = urlencode({"next": notebook_path})
         next_url = f"/hub/spawn/{user.id}/{server_name}?{spawn_query}"
         launch_url = f"{hub_base}/hub/gear-login?{urlencode({'launch_token': token, 'next': next_url})}"
 

@@ -25,9 +25,14 @@ USER ${NB_UID}
 
 # Analysis packages are pinned so rebuilds are reproducible.
 # JupyterLab and Notebook come from the base image.
+# leidenalg/igraph: clustering; liana: cell-cell communication (used by the
+# curated notebooks in jupyterhub/notebooks/python/).
 RUN python -m pip install --no-cache-dir \
-    scanpy==1.11.5 \
-    anndata==0.12.19 \
+    scanpy==1.13.0 \
+    anndata==0.14.0 \
+    igraph==1.0.0 \
+    leidenalg==0.12.0 \
+    liana==2.1.2 \
     h5py==3.16.0 \
     numpy==2.4.6 \
     scipy==1.17.1 \

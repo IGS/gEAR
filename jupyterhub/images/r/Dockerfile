@@ -66,3 +66,23 @@ RUN R -e "install.packages(c('BiocManager'), repos='https://cloud.r-project.org/
 #RUN R -e "BiocManager::install(c('zellkonverter', 'SingleCellExperiment', 'scater', 'scran'), ask=FALSE, update=FALSE)"
 RUN R -e "install.packages(c('igraph', 'png', 'reticulate'), repos='https://cloud.r-project.org/')"
 RUN R -e "install.packages(c('Seurat'), repos='https://cloud.r-project.org/')"
+
+# Extra Bioconductor packages used by the curated notebooks in
+# jupyterhub/notebooks/r/: trajectory inference (slingshot) and gene set
+# scoring (AUCell)
+RUN mamba install -y --freeze-installed \
+    -c conda-forge \
+    -c bioconda \
+    bioconductor-slingshot=2.18.0 \
+    bioconductor-aucell=1.32.0 \
+    && mamba clean -afy
+
+# zellkonverter::readH5AD() reads .h5ad files through a Python environment
+# that basilisk creates on first use (several minutes, and it needs network
+# access). Build it now so notebooks load data immediately. (zellkonverter's
+# native R reader can't read the older AnnData layout many gEAR files use.)
+USER root
+RUN mkdir -p /opt/basilisk && chown ${NB_UID}:${NB_GID} /opt/basilisk
+USER ${NB_UID}
+ENV BASILISK_EXTERNAL_DIR=/opt/basilisk
+RUN Rscript -e "basilisk::basiliskRun(env = zellkonverter:::zellkonverterAnnDataEnv(), fun = function() TRUE)"

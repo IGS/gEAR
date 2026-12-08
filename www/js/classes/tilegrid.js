@@ -15,6 +15,33 @@ const plotlyPlots = ["bar", "line", "scatter", "tsne/umap_dynamic", "violin"];  
 const scanpyPlots = ["pca_static", "tsne_static", "umap_static"];   // "tsne" is a legacy option
 const mgScanpyPlots = ["mg_pca_static", "mg_tsne_static", "mg_umap_static"];
 
+// Curated Jupyter notebooks (jupyterhub/notebooks/catalog.json), fetched once per page
+let jupyterNotebookCatalogPromise = null;
+
+const getJupyterNotebookCatalog = () => {
+    if (!jupyterNotebookCatalogPromise) {
+        jupyterNotebookCatalogPromise = fetch("./cgi/get_jupyter_notebook_catalog.cgi")
+            .then((response) => response.json())
+            .then((data) => {
+                if (data.error) throw new Error(data.error);
+                return data.notebooks || [];
+            })
+            .catch((error) => {
+                jupyterNotebookCatalogPromise = null;    // allow a retry next time
+                throw error;
+            });
+    }
+    return jupyterNotebookCatalogPromise;
+};
+
+// Map a gEAR dataset type to the notebook catalog's data types
+const notebookDataTypeForDataset = (dtype) => {
+    return ["single-cell-rnaseq", "spatial"].includes(dtype) ? "single-cell" : "bulk";
+};
+
+const NOTEBOOK_DATA_TYPE_LABELS = { "single-cell": "Single-cell", "bulk": "Bulk / sample-level" };
+const NOTEBOOK_LANGUAGE_LABELS = { "python": "Python", "r": "R" };
+
 export class TileGrid {
 
     constructor(shareId, type="layout", selector ) {
@@ -839,12 +866,13 @@ class DatasetTile {
     }
 
     /**
-     * Opens a menu for the user to choose between Python or R for Jupyter Notebook.
-     * If the user is not logged in, displays a login required message instead.
+     * Opens a browser of curated Jupyter notebooks (Python and R) for this dataset,
+     * with search, language and topic filters. If the user is not logged in,
+     * displays a login required message instead.
      *
      * @param {string} shareId - The share ID of the dataset.
      */
-    openJupyterLanguageMenu(shareId) {
+    async openJupyterNotebookBrowser(shareId) {
         // Check if user is logged in
         const currentUser = getCurrentUser()?.session_id;
         if (!currentUser) {
@@ -852,51 +880,167 @@ class DatasetTile {
             return;
         }
 
-        // Clone the template
         const menuTemplate = document.getElementById('tmpl-tile-grid-jupyter-notebook-modal');
+        const itemTemplate = document.getElementById('tmpl-tile-grid-jupyter-notebook-item');
         const menuHTML = menuTemplate.content.cloneNode(true);
 
-        // Set unique ID for this modal
         const modalDiv = menuHTML.querySelector('.modal');
-        modalDiv.id = `jupyter-language-modal-${this.tile.tileId}`;
+        modalDiv.id = `jupyter-notebook-modal-${this.tile.tileId}`;
 
-        // Get references to buttons
-        const pythonButton = menuHTML.querySelector('.js-python-button');
-        const rButton = menuHTML.querySelector('.js-r-button');
-        const modalBackground = menuHTML.querySelector('.modal-background');
-        const deleteButton = menuHTML.querySelector('.delete');
+        const searchInput = modalDiv.querySelector('.js-notebook-search');
+        const languageButtons = modalDiv.querySelectorAll('.js-notebook-language-filter button');
+        const suitedOnlyCheckbox = modalDiv.querySelector('.js-notebook-suited-only');
+        const tagFilter = modalDiv.querySelector('.js-notebook-tag-filter');
+        const countLabel = modalDiv.querySelector('.js-notebook-count');
+        const list = modalDiv.querySelector('.js-notebook-list');
 
-        // Add event listeners
-        pythonButton.addEventListener("click", () => {
-            this.launchJupyterNotebook(shareId, "python");
+        const datasetType = notebookDataTypeForDataset(this.dataset.dtype);
+        modalDiv.querySelector('.js-notebook-dataset-title').textContent = this.dataset.title;
+        modalDiv.querySelector('.js-notebook-dataset-type').textContent = `${NOTEBOOK_DATA_TYPE_LABELS[datasetType]} data`;
+
+        const filters = { text: "", language: "all", suitedOnly: false, tag: null };
+
+        const closeBrowser = () => {
+            document.removeEventListener("keydown", closeOnEscape);
             modalDiv.remove();
-        });
+        };
+        const closeOnEscape = (event) => {
+            if (event.key === "Escape") closeBrowser();
+        };
+        modalDiv.querySelector('.modal-background').addEventListener("click", closeBrowser);
+        modalDiv.querySelector('.delete').addEventListener("click", closeBrowser);
+        document.addEventListener("keydown", closeOnEscape);
 
-        rButton.addEventListener("click", () => {
-            this.launchJupyterNotebook(shareId, "r");
-            modalDiv.remove();
-        });
-
-        modalBackground.addEventListener("click", () => {
-            modalDiv.remove();
-        });
-
-        deleteButton.addEventListener("click", () => {
-            modalDiv.remove();
-        });
-
-        // Add modal to DOM and make it active
         document.body.append(menuHTML);
         modalDiv.classList.add("is-active");
+        searchInput.focus();
 
-        // Close modal on escape key
-        const closeOnEscape = (event) => {
-            if (event.key === "Escape" && modalDiv.classList.contains("is-active")) {
-                document.removeEventListener("keydown", closeOnEscape);
-                modalDiv.remove();
+        let notebooks;
+        try {
+            notebooks = await getJupyterNotebookCatalog();
+        } catch (error) {
+            logErrorInConsole(error);
+            list.textContent = "The notebook list could not be loaded. Please try again later.";
+            return;
+        }
+
+        const isSuited = (nb) => (nb.data_types || []).includes(datasetType);
+
+        // Suited notebooks first, then by language, keeping catalog order otherwise
+        notebooks = notebooks
+            .map((nb, index) => ({ nb, index }))
+            .sort((a, b) => (isSuited(b.nb) - isSuited(a.nb)) || a.nb.language.localeCompare(b.nb.language) || (a.index - b.index))
+            .map(({ nb }) => nb);
+
+        const searchableText = (nb) => [nb.title, nb.summary, nb.description, NOTEBOOK_LANGUAGE_LABELS[nb.language],
+            ...(nb.tags || []), ...(nb.tools || [])].join(" ").toLowerCase();
+
+        const matches = (nb) => {
+            if (filters.language !== "all" && nb.language !== filters.language) return false;
+            if (filters.suitedOnly && !isSuited(nb)) return false;
+            if (filters.tag && !(nb.tags || []).includes(filters.tag)) return false;
+            const words = filters.text.toLowerCase().split(/\s+/).filter(Boolean);
+            const haystack = searchableText(nb);
+            return words.every((word) => haystack.includes(word));
+        };
+
+        const renderItem = (nb) => {
+            const item = itemTemplate.content.cloneNode(true);
+            const article = item.querySelector('article');
+            item.querySelector('.js-title').textContent = nb.title;
+
+            const languageTag = item.querySelector('.js-language');
+            languageTag.textContent = NOTEBOOK_LANGUAGE_LABELS[nb.language] || nb.language;
+            languageTag.classList.add(nb.language === "r" ? "is-success" : "is-info", "is-light");
+
+            item.querySelector('.js-level').textContent = nb.level || "";
+            item.querySelector('.js-summary').textContent = nb.summary;
+            item.querySelector('.js-description').textContent = nb.description;
+
+            if (!isSuited(nb)) {
+                article.classList.add("is-unsuited");
+                const designedFor = (nb.data_types || []).map((t) => NOTEBOOK_DATA_TYPE_LABELS[t] || t).join(" or ");
+                item.querySelector('.js-suitability-text').textContent =
+                    `Designed for ${designedFor.toLowerCase()} data; results on this dataset may be limited.`;
+                item.querySelector('.js-suitability').classList.remove("is-hidden");
+            }
+
+            const tools = item.querySelector('.js-tools');
+            for (const tool of nb.tools || []) {
+                const tag = document.createElement("span");
+                tag.className = "tag is-light";
+                tag.textContent = tool;
+                tools.append(tag);
+            }
+
+            const openButton = item.querySelector('.js-open');
+            openButton.setAttribute("aria-label", `Open ${nb.title} (${NOTEBOOK_LANGUAGE_LABELS[nb.language]})`);
+            openButton.addEventListener("click", async () => {
+                openButton.classList.add("is-loading");
+                const launched = await this.launchJupyterNotebook(shareId, nb.language, nb.id);
+                openButton.classList.remove("is-loading");
+                if (launched) closeBrowser();
+            });
+            return item;
+        };
+
+        const render = () => {
+            const visible = notebooks.filter(matches);
+            list.replaceChildren(...visible.map(renderItem));
+            countLabel.textContent = `${visible.length} of ${notebooks.length} notebooks`;
+            if (!visible.length) {
+                const empty = document.createElement("p");
+                empty.className = "has-text-grey";
+                empty.textContent = "No notebooks match these filters. Try a different search or clear the filters.";
+                list.append(empty);
             }
         };
-        document.addEventListener("keydown", closeOnEscape);
+
+        // Topic filter chips: every tag used by more than one notebook
+        const tagCounts = {};
+        for (const nb of notebooks) {
+            for (const tag of nb.tags || []) tagCounts[tag] = (tagCounts[tag] || 0) + 1;
+        }
+        const topicTags = Object.keys(tagCounts).filter((tag) => tagCounts[tag] > 1).sort();
+        for (const tag of topicTags) {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "tag is-rounded";
+            chip.textContent = tag;
+            chip.setAttribute("aria-pressed", "false");
+            chip.addEventListener("click", () => {
+                filters.tag = filters.tag === tag ? null : tag;
+                for (const other of tagFilter.querySelectorAll('.tag')) {
+                    const active = other.textContent === filters.tag;
+                    other.classList.toggle("is-primary", active);
+                    other.setAttribute("aria-pressed", String(active));
+                }
+                render();
+            });
+            tagFilter.append(chip);
+        }
+
+        searchInput.addEventListener("input", () => {
+            filters.text = searchInput.value;
+            render();
+        });
+        for (const button of languageButtons) {
+            button.addEventListener("click", () => {
+                filters.language = button.dataset.language;
+                for (const other of languageButtons) {
+                    const active = other === button;
+                    other.classList.toggle("is-selected", active);
+                    other.classList.toggle("is-primary", active);
+                }
+                render();
+            });
+        }
+        suitedOnlyCheckbox.addEventListener("change", () => {
+            filters.suitedOnly = suitedOnlyCheckbox.checked;
+            render();
+        });
+
+        render();
     }
 
     /**
@@ -973,33 +1117,41 @@ class DatasetTile {
     }
 
     /**
-     * Launches a Jupyter Notebook with the specified language for the dataset.
+     * Launches a curated Jupyter notebook for the dataset in a new tab.
      *
      * @param {string} shareId - The share ID of the dataset.
-     * @param {string} language - The language for the Jupyter Notebook ('python' or 'r').
+     * @param {string} language - The notebook language ('python' or 'r').
+     * @param {string} notebookId - The catalog id of the notebook to open.
+     * @returns {Promise<boolean>} True if the notebook was opened.
      */
-    async launchJupyterNotebook(shareId, language) {
+    async launchJupyterNotebook(shareId, language, notebookId = "getting_started") {
+        // Open the tab now, while we still have the click's user gesture, so
+        // popup blockers allow it. It is pointed at the hub once the URL is ready.
+        const newTab = window.open("", "_blank");
         try {
-            // Get the current user's session ID
-            const currentUser = getCurrentUser();
-            const sessionId = currentUser?.session_id || '';
-
-            // Call the CGI script to get the launch URL
-            const response = await fetch(`./cgi/get_jupyter_notebook_launch_url.cgi?share_id=${encodeURIComponent(shareId)}&language=${encodeURIComponent(language)}&session_id=${encodeURIComponent(sessionId)}`);
+            const sessionId = getCurrentUser()?.session_id || '';
+            const params = new URLSearchParams({ share_id: shareId, language, notebook_id: notebookId, session_id: sessionId });
+            const response = await fetch(`./cgi/get_jupyter_notebook_launch_url.cgi?${params}`);
             const data = await response.json();
 
-            if (data.error) {
-                createToast(`Error launching Jupyter Notebook: ${data.error}`, "is-danger");
-                return;
+            if (data.error || !data.url) {
+                newTab?.close();
+                createToast(`Error launching Jupyter Notebook: ${data.error || "no launch URL returned"}`, "is-danger");
+                return false;
             }
 
-            if (data.url) {
-                // Open the JupyterHub launch URL in a new tab
-                window.open(data.url, "_blank");
+            if (newTab) {
+                newTab.opener = null;
+                newTab.location.href = data.url;
+            } else {
+                window.open(data.url, "_blank", "noopener");
             }
+            return true;
         } catch (error) {
+            newTab?.close();
             logErrorInConsole(error);
             createToast("Error launching Jupyter Notebook. Please try again.", "is-danger");
+            return false;
         }
     }
 
@@ -1139,7 +1291,7 @@ class DatasetTile {
                     }
                     break;
                 case "jupyter-notebook":
-                    // Open menu to choose language for Jupyter Notebook
+                    // Open the curated notebook browser
                     if (hasH5ad) {
                         item.dataset.shareId = shareId;
                         item.onclick = (event) => {
@@ -1150,7 +1302,7 @@ class DatasetTile {
                                 createToast("Unable to determine dataset for Jupyter Notebook launch.", "is-danger");
                                 return;
                             }
-                            this.openJupyterLanguageMenu(datasetShareId);
+                            this.openJupyterNotebookBrowser(datasetShareId);
                         };
                     } else {
                         item.classList.add("is-hidden");

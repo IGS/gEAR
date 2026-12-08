@@ -141,3 +141,45 @@ sudo systemctl reload apache2
 ```
 
 Set `HUB_PUBLIC_BASE_URL` in `.env` to the hub's `https://` URL and restart the hub. With an `https://` URL the hub marks its cookies as secure.
+
+## Curated notebooks
+
+When a user chooses **Jupyter Notebook** from a dataset's menu, gEAR shows a browser of curated notebooks they can search and filter by language and topic. Notebooks suited to the dataset's type (single-cell or bulk) are listed first.
+
+The notebooks live in `jupyterhub/notebooks/` and are listed in `jupyterhub/notebooks/catalog.json`, which drives the browser, the launch page (`www/cgi/get_jupyter_notebook_launch_url.cgi`) and the hub. Each entry has:
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique per language; lowercase letters, digits and `_`. Becomes the file name in the user's home. |
+| `language` | `python` or `r` |
+| `file` | Source notebook path, relative to `jupyterhub/notebooks/` |
+| `title`, `summary`, `description` | Shown in the browser; all three are searchable |
+| `data_types` | Any of `single-cell`, `bulk`. gEAR's `single-cell-rnaseq` and `spatial` datasets count as single-cell; everything else as bulk. |
+| `level` | e.g. `Beginner`, `Intermediate`, `Advanced` |
+| `tags` | Topics; tags used by more than one notebook appear as filter chips |
+| `tools` | Packages or methods used; shown and searchable |
+
+When a notebook server starts, the hub copies every catalog notebook into the user's home as `~/gear_notebooks/<language>/<id>.ipynb`. Copies the user already has are never overwritten, so their edits are kept; to get an updated version, a user deletes or renames their copy and relaunches. Notebooks save their output tables to `~/results/<dataset id>/`.
+
+### Adding a notebook
+
+1. Write the notebook. Read the dataset from `/data/$GEAR_SELECTED_DATASET` (see an existing notebook's first cell), and put the settings users may change in one cell near the top.
+2. Add any packages it needs to `images/python/Dockerfile` or `images/r/Dockerfile`, with pinned versions, and rebuild that image. In the R Dockerfile, add new packages in a new layer at the end so the slow earlier layers come from cache.
+3. Add an entry to `catalog.json`.
+4. Run it from start to finish against at least one real dataset of each type it claims to support, for example:
+
+   ```bash
+   docker run --rm --entrypoint bash \
+     -e GEAR_SELECTED_DATASET=<dataset id>.h5ad \
+     -v /path/to/www/datasets/<dataset id>.h5ad:/data/<dataset id>.h5ad:ro \
+     -v $PWD/notebooks:/nb:ro -v /tmp:/out gear-notebook:py \
+     -c "jupyter nbconvert --to notebook --execute --output-dir /out /nb/python/<file>.ipynb"
+   ```
+
+The catalog is read on every request, so catalog and notebook changes need no restart. Users get a new notebook the next time one of their notebook servers starts.
+
+### Notes on gEAR data
+
+- Most gEAR `.h5ad` files are already normalized. Single-cell sets are usually log-transformed; bulk sets often aren't. The curated notebooks check this before analyzing, rather than assuming raw counts.
+- Gene IDs are Ensembl IDs, with symbols in `var["gene_symbol"]`.
+- Many files use an older AnnData layout that zellkonverter's native R reader (`readH5AD(reader = "R")`) can't read correctly, so R notebooks use the default `readH5AD()`. The Python environment that reader needs is built into the R image (`BASILISK_EXTERNAL_DIR=/opt/basilisk`), so it doesn't have to be created when a notebook runs.

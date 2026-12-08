@@ -4,6 +4,7 @@
 ## Can check logs with:
 #   docker logs -f gear-jupyterhu
 
+import json
 import os
 import sys
 import shutil
@@ -115,6 +116,54 @@ def parse_named_server_scope(server_name: str):
     notebook_env = match.group(2)
     return dataset_id, notebook_env
 
+CATALOG_PATH = os.path.join(HUB_NOTEBOOKS_ROOT, "catalog.json")
+CATALOG_ID_PATTERN = re.compile(r"[a-z0-9_]+")
+
+
+def copy_catalog_notebooks(user_home_hub: str, log):
+    """Copy every curated notebook in catalog.json into ~/gear_notebooks/<language>/<id>.ipynb.
+
+    Files the user already has are left alone, so their edits are kept. To get
+    the latest version of a curated notebook, a user can delete or rename their
+    copy and relaunch.
+    """
+    with open(CATALOG_PATH) as f:
+        catalog = json.load(f).get("notebooks", [])
+
+    notebooks_root = os.path.join(user_home_hub, "gear_notebooks")
+    notebooks_real = os.path.realpath(HUB_NOTEBOOKS_ROOT)
+
+    for entry in catalog:
+        language = entry.get("language")
+        notebook_id = entry.get("id", "")
+        source = os.path.realpath(os.path.join(HUB_NOTEBOOKS_ROOT, entry.get("file", "")))
+
+        if language not in ("python", "r") or not CATALOG_ID_PATTERN.fullmatch(notebook_id):
+            log.warning("Skipping invalid catalog entry: %r", entry)
+            continue
+        if not source.startswith(notebooks_real + os.sep) or not os.path.isfile(source):
+            log.warning("Catalog notebook file not found: %s", source)
+            continue
+
+        language_dir = os.path.join(notebooks_root, language)
+        destination = os.path.join(language_dir, f"{notebook_id}.ipynb")
+
+        # This runs as root in a directory the user controls; never follow
+        # symlinks they may have placed there.
+        if any(os.path.islink(p) for p in (notebooks_root, language_dir, destination)):
+            log.warning("Not copying catalog notebook through a symlink: %s", destination)
+            continue
+
+        for directory in (notebooks_root, language_dir):
+            if not os.path.isdir(directory):
+                os.makedirs(directory)
+                os.chown(directory, NOTEBOOK_UID, NOTEBOOK_GID)
+
+        if not os.path.lexists(destination):
+            shutil.copy2(source, destination)
+            os.chown(destination, NOTEBOOK_UID, NOTEBOOK_GID)
+
+
 async def gear_pre_spawn_hook(spawner: DockerSpawner):
     auth_state = await spawner.user.get_auth_state() or {}
 
@@ -157,24 +206,7 @@ async def gear_pre_spawn_hook(spawner: DockerSpawner):
         }
     }
 
-    starter_dir = os.path.join(user_home_hub, "gear_starters")
-    os.makedirs(starter_dir, exist_ok=True)
-    os.chown(starter_dir, NOTEBOOK_UID, NOTEBOOK_GID)
-
-    # We copy both starter notebooks so users don't see an error if they swap quickly
-    for starter_filename in [
-        "python_notebook_template.ipynb",
-        "r_notebook_template.ipynb",
-    ]:
-        src_template = os.path.join(HUB_NOTEBOOKS_ROOT, starter_filename)
-        dst_template = os.path.join(starter_dir, starter_filename)
-
-        if not os.path.exists(src_template):
-            raise RuntimeError(f"Starter notebook not found: {src_template}")
-
-        if not os.path.exists(dst_template):
-            shutil.copy2(src_template, dst_template)
-            os.chown(dst_template, NOTEBOOK_UID, NOTEBOOK_GID)
+    copy_catalog_notebooks(user_home_hub, spawner.log)
 
     if len(datasets) > 25:
         raise RuntimeError("Too many datasets requested for one session")

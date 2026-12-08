@@ -238,3 +238,23 @@ div#beta-site-modal h3 {
     border: 2px solid #362e5c;
     outline: none;
 }
+
+/* Jupyter notebook browser (tile grid "Jupyter Notebook" menu) */
+.gear-notebook-browser {
+    width: min(860px, calc(100vw - 32px));
+}
+.gear-notebook-browser .modal-card-body {
+    min-height: 50vh;
+}
+.gear-notebook-filters {
+    gap: 0.5rem;
+}
+.gear-notebook-item.is-unsuited {
+    opacity: 0.75;
+}
+.gear-notebook-item .js-open {
+    flex-shrink: 0;
+}
+.gear-notebook-browser .js-notebook-tag-filter .tag {
+    cursor: pointer;
+}
