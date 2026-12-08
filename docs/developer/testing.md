@@ -157,6 +157,7 @@ Other workflows are not test suites:
 - **Changing a CGI or API response:** add or update a test that covers both the success path and the error you're guarding against. Assert on `.json()`, so a script that prints two JSON objects or an empty body fails.
 - **Permission checks:** always assert that a refused request made no writes (`result.writes() == []`).
 - **Processors:** build small inputs in `tmp_path` or reuse the files in `www/user_templates/`. Keep each test to a few seconds.
+- **Where a test goes:** a test for a bug fix goes in the matching regression file (`test_cgi_regressions.py`, `test_api_regressions.py` or `test_regressions_*.py`), with a docstring starting `Regression for #<issue>:`. Tests for hardening or new behavior go in the route's or module's own test file, next to its existing harness. A regression from a new feature can still go in a regression file.
 
 ## Legacy UI suites (`tests/legacy`)
 
