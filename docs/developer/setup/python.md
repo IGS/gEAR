@@ -95,8 +95,6 @@ Previously only the "docker" path requirements.txt was necessary, but now that t
 `./pip3 install -r <git_repo_root/services/spatial/requirements.txt`
 `./pip3 install -r <git_repo_root/services/projectr/requirements.txt`
 
-If the requirements.txt will not install due to a stack depth issue, you can use the `requirements.full.txt` instead, which was made using `pip freeze > requirements.full.txt`. This file contains all versioned scripts so pip does not have to compute the best version for non-mentioned packages.
-
 ## pip install option B (manual)
 
 
@@ -109,7 +107,7 @@ I cannot add comments to the bash code without breaking the command.  So consult
 ```bash
     ./pip3 install --upgrade pip
     ./pip3 install \
-    aiohttp==3.14.3 \
+    aiohttp==3.14.4 \
     aiohttp_retry==2.9.1 \
     anndata==0.12.11 \
     biocode==0.10.0 \
@@ -145,7 +143,7 @@ I cannot add comments to the bash code without breaking the command.  So consult
     openpyxl==3.1.5 \
     pandas==2.3.3 \
     panel==1.9.3 \
-    Pillow==12.3.0 \
+    Pillow==13.0.0 \
     pika==1.3.2 \
     pims==0.7.0 \
     plotly==6.6.0 \

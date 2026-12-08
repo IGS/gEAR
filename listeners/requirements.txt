@@ -1,5 +1,5 @@
 # This is a combination of packages used in all listener callback
-aiohttp==3.14.3
+aiohttp==3.14.4
 aiohttp_retry==2.9.1
 anndata==0.12.11
 biopython==1.87
