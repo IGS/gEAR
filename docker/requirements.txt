@@ -50,7 +50,3 @@ shadows==0.1a2
 tables==3.11.1
 watchfiles==1.1.1
 zarrs==0.2.3
-statsmodels==0.13.2 # Needed as the one installed by diffxpy cannot compile in Cython
-tables==3.9.2 # Read hdf5 files into pandas
-watchfiles
-xlrd==1.2.0
