@@ -44,3 +44,13 @@ RUN python -m pip install --no-cache-dir \
 # Turn off the "get notified about official Jupyter news?" popup. Set at the
 # environment level, since the home directory is replaced by the user's own.
 RUN jupyter labextension disable --level=sys_prefix "@jupyterlab/apputils-extension:announcements"
+
+# Multi-dataset notebooks: CellTypist (label transfer) and harmonypy (Harmony
+# integration). Kept in their own layer so earlier layers stay cached.
+RUN python -m pip install --no-cache-dir \
+    celltypist==1.7.1 \
+    harmonypy==2.1.0
+
+# gEAR helper module used by the curated notebooks: `import gear_data`
+COPY images/python/gear_data.py /opt/gear/python/gear_data.py
+ENV PYTHONPATH=/opt/gear/python

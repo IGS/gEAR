@@ -1,5 +1,5 @@
 {
-  "_comment": "Curated notebooks offered in gEAR. 'id' is unique per language and becomes the file name in the user's ~/gear_notebooks/<language>/ directory. 'file' is the source path relative to this directory. 'data_types' is any of 'single-cell', 'bulk'.",
+  "_comment": "Curated notebooks offered in gEAR. 'id' is unique per language and becomes the file name in the user's ~/gear_notebooks/<language>/ directory. 'file' is the source path relative to this directory. 'data_types' is any of 'single-cell', 'bulk'. 'min_datasets' (default 1) is how many datasets must be chosen before the notebook can be opened.",
   "notebooks": [
     {
       "id": "getting_started",
@@ -60,6 +60,45 @@
       "level": "Intermediate",
       "tags": ["cell-cell communication", "ligand-receptor", "signaling"],
       "tools": ["LIANA", "scanpy"]
+    },
+    {
+      "id": "compare_genes_across_datasets",
+      "language": "python",
+      "file": "python/compare_genes_across_datasets.ipynb",
+      "title": "Compare genes across datasets",
+      "summary": "See how the same genes are expressed, group by group, in each of your datasets.",
+      "description": "Finds your genes in every dataset you chose (matching names regardless of case, e.g. mouse Pou4f3 and zebrafish pou4f3), averages them by cell type, condition or other group, and shows all datasets side by side in one heatmap plus a dot plot per dataset. Works with any mix of single-cell and bulk datasets.",
+      "data_types": ["single-cell", "bulk"],
+      "min_datasets": 2,
+      "level": "Beginner",
+      "tags": ["multiple datasets", "marker genes", "heatmap", "comparison"],
+      "tools": ["scanpy", "pandas"]
+    },
+    {
+      "id": "label_transfer_celltypist",
+      "language": "python",
+      "file": "python/label_transfer_celltypist.ipynb",
+      "title": "Transfer cell-type labels between datasets (CellTypist)",
+      "summary": "Use one annotated dataset to predict cell types in another.",
+      "description": "Trains a CellTypist model on a well-annotated reference dataset's own cell-type labels, predicts a label and confidence for every cell in your other datasets, and compares the predictions with any labels those datasets already have. Useful for unlabeled data or to see how two studies' cell types correspond.",
+      "data_types": ["single-cell"],
+      "min_datasets": 2,
+      "level": "Intermediate",
+      "tags": ["multiple datasets", "cell types", "annotation", "comparison"],
+      "tools": ["CellTypist", "scanpy"]
+    },
+    {
+      "id": "integrate_harmony",
+      "language": "python",
+      "file": "python/integrate_harmony.ipynb",
+      "title": "Integrate single-cell datasets (Harmony)",
+      "summary": "Combine datasets into one map, correcting for differences between studies.",
+      "description": "Combines two or more single-cell datasets on their shared genes, corrects batch effects with Harmony so matching cell types from different studies come together, then clusters the integrated cells, shows which datasets and original labels make up each cluster, and finds cluster marker genes.",
+      "data_types": ["single-cell"],
+      "min_datasets": 2,
+      "level": "Advanced",
+      "tags": ["multiple datasets", "integration", "batch correction", "clustering", "UMAP"],
+      "tools": ["Harmony", "scanpy"]
     },
     {
       "id": "getting_started",

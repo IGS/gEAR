@@ -41,6 +41,8 @@ const notebookDataTypeForDataset = (dtype) => {
 
 const NOTEBOOK_DATA_TYPE_LABELS = { "single-cell": "Single-cell", "bulk": "Bulk / sample-level" };
 const NOTEBOOK_LANGUAGE_LABELS = { "python": "Python", "r": "R" };
+// Most datasets one notebook may include (the launch CGI and hub enforce the same limit)
+const MAX_NOTEBOOK_DATASETS = 10;
 
 export class TileGrid {
 
@@ -900,6 +902,17 @@ class DatasetTile {
 
         const filters = { text: "", language: "all", suitedOnly: false, tag: null };
 
+        // Other datasets in this profile that can be included in the notebook
+        const otherDatasets = [];
+        const seenIds = new Set([this.dataset.id]);
+        for (const dataset of this.parentTileGrid?.datasets || []) {
+            if (!dataset?.share_id || seenIds.has(dataset.id) || dataset.has_h5ad === 0) continue;
+            seenIds.add(dataset.id);
+            otherDatasets.push(dataset);
+        }
+        const extraShareIds = new Set();
+        const datasetCount = () => 1 + extraShareIds.size;
+
         const closeBrowser = () => {
             document.removeEventListener("keydown", closeOnEscape);
             modalDiv.remove();
@@ -965,6 +978,21 @@ class DatasetTile {
                 item.querySelector('.js-suitability').classList.remove("is-hidden");
             }
 
+            // Notebooks that need more datasets than are chosen can't be opened yet
+            const needed = nb.min_datasets || 1;
+            const missingDatasets = needed - datasetCount();
+            if (missingDatasets > 0) {
+                article.classList.add("is-unsuited");
+                let hint = `Needs ${needed} or more datasets: `;
+                if (otherDatasets.length >= needed - 1) {
+                    hint += `include ${missingDatasets} more under "Include other datasets from this profile" above.`;
+                } else {
+                    hint += `this profile doesn't have enough other datasets. Open it from a profile with more datasets.`;
+                }
+                item.querySelector('.js-needs-datasets-text').textContent = hint;
+                item.querySelector('.js-needs-datasets').classList.remove("is-hidden");
+            }
+
             const tools = item.querySelector('.js-tools');
             for (const tool of nb.tools || []) {
                 const tag = document.createElement("span");
@@ -975,9 +1003,13 @@ class DatasetTile {
 
             const openButton = item.querySelector('.js-open');
             openButton.setAttribute("aria-label", `Open ${nb.title} (${NOTEBOOK_LANGUAGE_LABELS[nb.language]})`);
+            if (missingDatasets > 0) {
+                openButton.disabled = true;
+                openButton.title = `Choose ${needed} or more datasets to open this notebook`;
+            }
             openButton.addEventListener("click", async () => {
                 openButton.classList.add("is-loading");
-                const launched = await this.launchJupyterNotebook(shareId, nb.language, nb.id);
+                const launched = await this.launchJupyterNotebook(shareId, nb.language, nb.id, [...extraShareIds]);
                 openButton.classList.remove("is-loading");
                 if (launched) closeBrowser();
             });
@@ -995,6 +1027,48 @@ class DatasetTile {
                 list.append(empty);
             }
         };
+
+        // Checkboxes for including other datasets from this profile
+        if (otherDatasets.length) {
+            const datasetsSection = modalDiv.querySelector('.js-notebook-datasets');
+            const datasetList = modalDiv.querySelector('.js-notebook-dataset-list');
+            const datasetSummary = modalDiv.querySelector('.js-notebook-dataset-summary');
+            modalDiv.querySelector('.js-notebook-dataset-limit').textContent =
+                `Up to ${MAX_NOTEBOOK_DATASETS - 1} more can be included. They are available in the notebook alongside this dataset, read-only.`;
+
+            const checkboxes = [];
+            const updateDatasets = () => {
+                const full = datasetCount() >= MAX_NOTEBOOK_DATASETS;
+                for (const box of checkboxes) box.disabled = full && !box.checked;
+                datasetSummary.textContent = extraShareIds.size
+                    ? `(${datasetCount()} datasets chosen)`
+                    : "(optional)";
+                render();
+            };
+
+            for (const dataset of otherDatasets) {
+                const label = document.createElement("label");
+                label.className = "checkbox is-size-7 is-flex is-align-items-center";
+                const box = document.createElement("input");
+                box.type = "checkbox";
+                box.className = "mr-2";
+                box.addEventListener("change", () => {
+                    if (box.checked) extraShareIds.add(dataset.share_id);
+                    else extraShareIds.delete(dataset.share_id);
+                    updateDatasets();
+                });
+                const title = document.createElement("span");
+                title.textContent = dataset.title;
+                const type = document.createElement("span");
+                type.className = "tag is-light is-small ml-2";
+                type.textContent = NOTEBOOK_DATA_TYPE_LABELS[notebookDataTypeForDataset(dataset.dtype)];
+                label.append(box, title, type);
+                datasetList.append(label);
+                checkboxes.push(box);
+            }
+            datasetsSection.classList.remove("is-hidden");
+            datasetSummary.textContent = "(optional)";
+        }
 
         // Topic filter chips: every tag used by more than one notebook
         const tagCounts = {};
@@ -1122,15 +1196,17 @@ class DatasetTile {
      * @param {string} shareId - The share ID of the dataset.
      * @param {string} language - The notebook language ('python' or 'r').
      * @param {string} notebookId - The catalog id of the notebook to open.
+     * @param {string[]} extraShareIds - Share IDs of other datasets to include.
      * @returns {Promise<boolean>} True if the notebook was opened.
      */
-    async launchJupyterNotebook(shareId, language, notebookId = "getting_started") {
+    async launchJupyterNotebook(shareId, language, notebookId = "getting_started", extraShareIds = []) {
         // Open the tab now, while we still have the click's user gesture, so
         // popup blockers allow it. It is pointed at the hub once the URL is ready.
         const newTab = window.open("", "_blank");
         try {
             const sessionId = getCurrentUser()?.session_id || '';
             const params = new URLSearchParams({ share_id: shareId, language, notebook_id: notebookId, session_id: sessionId });
+            if (extraShareIds.length) params.set("extra_share_ids", extraShareIds.join(","));
             const response = await fetch(`./cgi/get_jupyter_notebook_launch_url.cgi?${params}`);
             const data = await response.json();
 

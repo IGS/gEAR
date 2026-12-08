@@ -258,3 +258,13 @@ div#beta-site-modal h3 {
 .gear-notebook-browser .js-notebook-tag-filter .tag {
     cursor: pointer;
 }
+.gear-notebook-dataset-list {
+    max-height: 12rem;
+    overflow-y: auto;
+}
+.gear-notebook-dataset-list .checkbox {
+    padding: 0.15rem 0;
+}
+.gear-notebook-dataset-list .checkbox + .checkbox {
+    margin-left: 0;
+}

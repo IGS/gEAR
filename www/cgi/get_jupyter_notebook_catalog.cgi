@@ -7,14 +7,14 @@ The list comes from jupyterhub/notebooks/catalog.json. Takes no parameters.
 
 Returns JSON with:
   - notebooks: list of {id, language, title, summary, description,
-               data_types, level, tags, tools}
+               data_types, min_datasets, level, tags, tools}
   - error: Any error message (if applicable)
 """
 
 import json
 import os
 
-PUBLIC_FIELDS = ["id", "language", "title", "summary", "description", "data_types", "level", "tags", "tools"]
+PUBLIC_FIELDS = ["id", "language", "title", "summary", "description", "data_types", "min_datasets", "level", "tags", "tools"]
 
 
 def print_json(obj, status=None):
@@ -33,7 +33,7 @@ def main():
         print_json({"error": f"Could not load notebook catalog: {str(e)}"}, status="500 Internal Server Error")
         return
 
-    print_json({"notebooks": [{k: nb.get(k) for k in PUBLIC_FIELDS} for nb in notebooks]})
+    print_json({"notebooks": [{**{k: nb.get(k) for k in PUBLIC_FIELDS}, "min_datasets": int(nb.get("min_datasets", 1))} for nb in notebooks]})
 
 
 if __name__ == '__main__':

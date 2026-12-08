@@ -12,6 +12,9 @@ import re
 sys.path.insert(0, "/srv/jupyterhub")
 
 from dockerspawner import DockerSpawner
+from tornado import web
+
+from gear_auth import current_grants, validate_grant
 
 # Per-notebook limits from .env (empty/unset falls back to these defaults)
 HOST_SPAWNER_CPU_LIMIT = os.environ.get("HOST_SPAWNER_CPU_LIMIT") or "1"
@@ -99,23 +102,6 @@ c.Spawner.mem_limit = HOST_SPAWNER_MEM_LIMIT
 # Spawn hook: mount only authorized datasets
 # -----------------------------------------------------------------------------
 
-def parse_named_server_scope(server_name: str):
-    """Parse dataset/language scope from a named server string.
-
-    Expected format: ds-<dataset_id>-<language>
-    where language is one of: python, r
-    """
-    if not server_name:
-        return None, None
-
-    match = re.fullmatch(r"ds-([a-zA-Z0-9\-]+)-(python|r)", server_name)
-    if not match:
-        return None, None
-
-    dataset_id = match.group(1)
-    notebook_env = match.group(2)
-    return dataset_id, notebook_env
-
 CATALOG_PATH = os.path.join(HUB_NOTEBOOKS_ROOT, "catalog.json")
 CATALOG_ID_PATTERN = re.compile(r"[a-z0-9_]+")
 
@@ -164,29 +150,32 @@ def copy_catalog_notebooks(user_home_hub: str, log):
             os.chown(destination, NOTEBOOK_UID, NOTEBOOK_GID)
 
 
+class GearSpawnError(web.HTTPError):
+    """A spawn failure whose message JupyterHub shows to the user as-is.
+
+    JupyterHub replaces other exceptions with a generic "Unhandled error".
+    """
+
+    def __init__(self, message, status_code=403):
+        super().__init__(status_code, message)
+        self.jupyterhub_message = message
+
+
 async def gear_pre_spawn_hook(spawner: DockerSpawner):
+    # Only start servers that a signed gEAR launch token authorized, with
+    # exactly the datasets it listed (see gear_auth.py)
     auth_state = await spawner.user.get_auth_state() or {}
+    server_name = spawner.name or ""
+    grant = current_grants(auth_state.get("gear_servers")).get(server_name)
 
-    # Preferred source of scope is the named server itself so multiple servers
-    # per user can run concurrently with independent dataset/language contexts.
-    dataset_id, notebook_env = parse_named_server_scope(spawner.name or "")
+    if grant is None:
+        raise GearSpawnError("This notebook wasn't opened from gEAR, or its link has expired. "
+                           "Open it again from the dataset's menu in gEAR.")
+    problem = validate_grant(server_name, grant)
+    if problem:
+        raise GearSpawnError(f"Invalid notebook authorization ({problem}). Open the notebook again from gEAR.")
 
-    if dataset_id and notebook_env:
-        selected_dataset = os.path.join(HOST_DATASETS_ROOT, f"{dataset_id}.h5ad")
-        datasets = [selected_dataset]
-    else:
-        # Backward compatibility for default/legacy launches.
-        datasets = auth_state.get("gear_datasets", [])
-        selected_dataset = auth_state.get("gear_selected_dataset")
-        notebook_env = str(auth_state.get("gear_notebook_env", "python")).strip().lower()
-
-    if not datasets:
-        raise RuntimeError("No dataset scope available for notebook spawn")
-
-    if notebook_env == "r":
-        spawner.image = "gear-notebook:r"
-    else:
-        spawner.image = "gear-notebook:py"
+    spawner.image = "gear-notebook:r" if grant["language"] == "r" else "gear-notebook:py"
 
     username = spawner.user.name
 
@@ -208,38 +197,34 @@ async def gear_pre_spawn_hook(spawner: DockerSpawner):
 
     copy_catalog_notebooks(user_home_hub, spawner.log)
 
-    if len(datasets) > 25:
-        raise RuntimeError("Too many datasets requested for one session")
-
-    mounted_filenames = []
-
-    for host_path in datasets:
-        allowed_prefix = os.path.join(HOST_DATASETS_ROOT, "")
-        if not host_path.startswith(allowed_prefix):
-            raise RuntimeError(f"Invalid dataset path: {host_path}")
-
+    # Mount each dataset read-only at /data/<id>.h5ad. The first one is the
+    # dataset the notebook was opened from.
+    manifest = []
+    for position, entry in enumerate(grant["datasets"]):
+        filename = f"{entry['id']}.h5ad"
+        host_path = os.path.join(HOST_DATASETS_ROOT, filename)
         if not os.path.isfile(host_path):
-            raise RuntimeError(f"Dataset file not found: {host_path}")
+            raise GearSpawnError(f"Dataset file not found: {host_path}", status_code=404)
 
-        basename = os.path.basename(host_path)
-        container_path = f"/data/{basename}"
-
-        volumes[host_path] = {
-            "bind": container_path,
-            "mode": "ro",
-        }
-        mounted_filenames.append(basename)
+        volumes[host_path] = {"bind": f"/data/{filename}", "mode": "ro"}
+        manifest.append({
+            "id": entry["id"],
+            "file": filename,
+            "title": entry.get("title", ""),
+            "organism": entry.get("organism", ""),
+            "dtype": entry.get("dtype", ""),
+            "primary": position == 0,
+        })
 
     spawner.volumes = volumes
 
-
-    # Add convenience environment variables
+    # Describe the datasets to the notebooks (read by gear_data in the images)
     env = dict(spawner.environment or {})
-    env["GEAR_DATASET_FILES"] = ":".join(mounted_filenames)
-
-    if selected_dataset:
-        env["GEAR_SELECTED_DATASET"] = os.path.basename(selected_dataset)
-
+    env["GEAR_SELECTED_DATASET"] = manifest[0]["file"]
+    env["GEAR_DATASET_FILES"] = ":".join(entry["file"] for entry in manifest)
+    env["GEAR_DATASETS"] = json.dumps(manifest)
+    # Results folder name: the dataset ID, plus the set's hash for multi-dataset servers
+    env["GEAR_RESULTS_NAME"] = server_name[len("ds-"):-len("-" + grant["language"])]
     env["GEAR_USERNAME"] = spawner.user.name
     spawner.environment = env
 

@@ -2,11 +2,11 @@
 
 ## Overview
 
-Users can open any dataset in a Jupyter notebook (Python or R) from the dataset's menu in the gEAR interface. This is provided by a JupyterHub instance running in Docker next to gEAR:
+Users can open any dataset in a Jupyter notebook (Python or R) from the dataset's menu in the gEAR interface, optionally together with up to 9 other datasets from the same profile. This is provided by a JupyterHub instance running in Docker next to gEAR:
 
-- `www/cgi/get_jupyter_notebook_launch_url.cgi` checks the user's gEAR session and returns a signed, time-limited launch link for the hub.
-- The hub (`jupyterhub/`, run with Docker Compose) checks the link and starts a notebook container for that user, dataset and language. It mounts only the selected `.h5ad` file, read-only, at `/data/`.
-- Each user gets a persistent home directory under `jupyterhub/userhomes/`, with starter notebooks in `gear_starters/`.
+- `www/cgi/get_jupyter_notebook_launch_url.cgi` checks the user's gEAR session and the chosen datasets, and returns a signed, time-limited launch link for the hub. The signed token names the notebook server and exactly which datasets it may mount.
+- The hub (`jupyterhub/`, run with Docker Compose) checks the link and starts a notebook container for that user, set of datasets and language. It mounts only those `.h5ad` files, read-only, at `/data/`.
+- Each user gets a persistent home directory under `jupyterhub/userhomes/`, with the curated notebooks in `gear_notebooks/` and results in `results/`.
 
 Everything in this guide is run from the `jupyterhub/` directory in the gEAR checkout unless noted otherwise. The directories it needs (`state/`, `userhomes/`, `notebooks/`, `images/`) are already part of the repository, for new installs and existing servers alike.
 
@@ -144,7 +144,7 @@ Set `HUB_PUBLIC_BASE_URL` in `.env` to the hub's `https://` URL and restart the 
 
 ## Curated notebooks
 
-When a user chooses **Jupyter Notebook** from a dataset's menu, gEAR shows a browser of curated notebooks they can search and filter by language and topic. Notebooks suited to the dataset's type (single-cell or bulk) are listed first.
+When a user chooses **Jupyter Notebook** from a dataset's menu, gEAR shows a browser of curated notebooks they can search and filter by language and topic. Notebooks suited to the dataset's type (single-cell or bulk) are listed first. Under **Include other datasets from this profile** they can tick up to 9 more datasets from the current profile to use in the same notebook. Notebooks that need several datasets (such as integration or label transfer) are always listed, but can only be opened once enough datasets are chosen.
 
 The notebooks live in `jupyterhub/notebooks/` and are listed in `jupyterhub/notebooks/catalog.json`, which drives the browser, the launch page (`www/cgi/get_jupyter_notebook_launch_url.cgi`) and the hub. Each entry has:
 
@@ -154,24 +154,59 @@ The notebooks live in `jupyterhub/notebooks/` and are listed in `jupyterhub/note
 | `language` | `python` or `r` |
 | `file` | Source notebook path, relative to `jupyterhub/notebooks/` |
 | `title`, `summary`, `description` | Shown in the browser; all three are searchable |
-| `data_types` | Any of `single-cell`, `bulk`. gEAR's `single-cell-rnaseq` and `spatial` datasets count as single-cell; everything else as bulk. |
+| `data_types` | Any of `single-cell`, `bulk`. gEAR's `single-cell-rnaseq` and `spatial` datasets count as single-cell; everything else as bulk. Suitability is judged by the dataset the notebook was opened from. |
+| `min_datasets` | Optional; how many datasets must be chosen before the notebook can be opened (default `1`). Multi-dataset notebooks use `2`. |
 | `level` | e.g. `Beginner`, `Intermediate`, `Advanced` |
 | `tags` | Topics; tags used by more than one notebook appear as filter chips |
 | `tools` | Packages or methods used; shown and searchable |
 
-When a notebook server starts, the hub copies every catalog notebook into the user's home as `~/gear_notebooks/<language>/<id>.ipynb`. Copies the user already has are never overwritten, so their edits are kept; to get an updated version, a user deletes or renames their copy and relaunches. Notebooks save their output tables to `~/results/<dataset id>/`.
+When a notebook server starts, the hub copies every catalog notebook into the user's home as `~/gear_notebooks/<language>/<id>.ipynb`. Copies the user already has are never overwritten, so their edits are kept; to get an updated version, a user deletes or renames their copy and relaunches. Notebooks save their output tables to `~/results/<dataset id>/`, or `~/results/<dataset id>-<set hash>/` when several datasets were chosen.
+
+### Datasets inside a notebook
+
+Each chosen dataset is mounted read-only at `/data/<dataset id>.h5ad`. The container's environment describes them:
+
+| Variable | Contents |
+|---|---|
+| `GEAR_DATASETS` | JSON list of the datasets: `id`, `file`, `title`, `organism`, `dtype`, and `primary` (true for the dataset the notebook was opened from) |
+| `GEAR_SELECTED_DATASET` | File name of the dataset the notebook was opened from |
+| `GEAR_DATASET_FILES` | All the file names, separated by `:` |
+| `GEAR_RESULTS_NAME` | Name of this session's folder under `~/results/` |
+
+Both images include helpers so notebooks don't have to parse these themselves:
+
+- **Python** (`images/python/gear_data.py`, installed as the `gear_data` module): `gear.datasets()` lists the datasets, `gear.load()` loads one as AnnData with gene symbols as names (the opened dataset by default, or by position or ID), `gear.results_dir()` gives the results folder. It also has the normalization and grouping helpers the curated notebooks share, such as `ensure_log_normalized()`, `group_columns()` and `match_genes()`.
+- **R** (`images/r/gear_data.R`, attached in every R session): `gear_datasets()`, `gear_load()` (returns a SingleCellExperiment) and `gear_results_dir()`.
+
+### Notebook servers and authorization
+
+A running container's mounts can't change, so each combination of datasets gets its own notebook server. A single dataset uses the server name `ds-<dataset id>-<language>`; a set of datasets uses `ds-<opened dataset id>-<8-character hash of the set>-<language>`.
+
+Logging in to the hub with a launch token records a grant for that server name and its datasets in the user's encrypted auth state (`jupyterhub/gear_auth.py`). The spawn hook in `jupyterhub_config.py` only starts servers that have a grant, and mounts exactly the datasets in it; asking the hub directly for any other server name fails with a message to open the notebook from gEAR. Grants last 7 days, so a user can restart a stopped server from the hub's own pages in that time; after that they open it from gEAR again.
 
 ### Adding a notebook
 
-1. Write the notebook. Read the dataset from `/data/$GEAR_SELECTED_DATASET` (see an existing notebook's first cell), and put the settings users may change in one cell near the top.
+1. Write the notebook. Load data with the helpers (`gear.load()` in Python, `gear_load()` in R; see an existing notebook's first cells), and put the settings users may change in one cell near the top. A notebook that needs several datasets should check `gear.datasets()` and explain what to do if too few were chosen.
 2. Add any packages it needs to `images/python/Dockerfile` or `images/r/Dockerfile`, with pinned versions, and rebuild that image. In the R Dockerfile, add new packages in a new layer at the end so the slow earlier layers come from cache.
-3. Add an entry to `catalog.json`.
+3. Add an entry to `catalog.json`, with `min_datasets` if it needs more than one dataset.
 4. Run it from start to finish against at least one real dataset of each type it claims to support, for example:
 
    ```bash
    docker run --rm --entrypoint bash \
      -e GEAR_SELECTED_DATASET=<dataset id>.h5ad \
      -v /path/to/www/datasets/<dataset id>.h5ad:/data/<dataset id>.h5ad:ro \
+     -v $PWD/notebooks:/nb:ro -v /tmp:/out gear-notebook:py \
+     -c "jupyter nbconvert --to notebook --execute --output-dir /out /nb/python/<file>.ipynb"
+   ```
+
+   For a multi-dataset notebook, mount each file and describe them in `GEAR_DATASETS` (the first one is the opened dataset):
+
+   ```bash
+   docker run --rm --entrypoint bash \
+     -e GEAR_DATASETS='[{"id":"<id 1>","file":"<id 1>.h5ad","title":"First","organism":"Mouse","dtype":"single-cell-rnaseq","primary":true},
+                        {"id":"<id 2>","file":"<id 2>.h5ad","title":"Second","organism":"Mouse","dtype":"single-cell-rnaseq","primary":false}]' \
+     -v /path/to/www/datasets/<id 1>.h5ad:/data/<id 1>.h5ad:ro \
+     -v /path/to/www/datasets/<id 2>.h5ad:/data/<id 2>.h5ad:ro \
      -v $PWD/notebooks:/nb:ro -v /tmp:/out gear-notebook:py \
      -c "jupyter nbconvert --to notebook --execute --output-dir /out /nb/python/<file>.ipynb"
    ```

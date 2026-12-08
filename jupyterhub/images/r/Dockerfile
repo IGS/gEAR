@@ -90,3 +90,10 @@ RUN Rscript -e "basilisk::basiliskRun(env = zellkonverter:::zellkonverterAnnData
 # Turn off the "get notified about official Jupyter news?" popup. Set at the
 # environment level, since the home directory is replaced by the user's own.
 RUN jupyter labextension disable --level=sys_prefix "@jupyterlab/apputils-extension:announcements"
+
+# gEAR helper functions (gear_datasets(), gear_load(), ...), attached in every
+# R session as the "gear" environment
+USER root
+COPY images/r/gear_data.R /opt/gear/r/gear_data.R
+RUN echo 'local(sys.source("/opt/gear/r/gear_data.R", envir = attach(NULL, name = "gear")))' >> "$(R RHOME)/etc/Rprofile.site"
+USER ${NB_UID}

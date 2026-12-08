@@ -291,6 +291,14 @@
                     <strong class="js-notebook-dataset-title"></strong>
                     <span class="tag is-light ml-1 js-notebook-dataset-type"></span>
                 </p>
+                <details class="box p-3 mb-3 gear-notebook-datasets js-notebook-datasets is-hidden">
+                    <summary class="is-clickable is-size-7">
+                        <strong>Include other datasets from this profile</strong>
+                        <span class="has-text-grey js-notebook-dataset-summary" aria-live="polite"></span>
+                    </summary>
+                    <p class="is-size-7 has-text-grey mt-2 mb-1 js-notebook-dataset-limit"></p>
+                    <div class="gear-notebook-dataset-list js-notebook-dataset-list"></div>
+                </details>
                 <div class="field">
                     <p class="control has-icons-left">
                         <input class="input js-notebook-search" type="search" placeholder="Search by topic, tool or keyword (e.g. clustering, Seurat, pseudotime)" aria-label="Search notebooks">
@@ -321,7 +329,7 @@
                 </div>
             </section>
             <footer class="modal-card-foot is-size-7 has-text-grey">
-                Notebooks open in a new tab. Your copies are kept in <code>gear_notebooks/</code> in your notebook home, and results are saved to <code>results/</code>.
+                <p>Notebooks open in a new tab with the chosen datasets available read-only. Your copies are kept in <code>gear_notebooks/</code> in your notebook home, and results are saved to <code>results/</code>.</p>
             </footer>
         </div>
     </div>
@@ -340,6 +348,10 @@
                 <p class="is-size-7 has-text-warning-dark mb-1 is-hidden js-suitability">
                     <span class="icon is-small"><i class="mdi mdi-information-outline"></i></span>
                     <span class="js-suitability-text"></span>
+                </p>
+                <p class="is-size-7 has-text-link-dark mb-1 is-hidden js-needs-datasets">
+                    <span class="icon is-small"><i class="mdi mdi-database-plus-outline"></i></span>
+                    <span class="js-needs-datasets-text"></span>
                 </p>
                 <div class="tags mb-1 js-tools"></div>
                 <details class="is-size-7">

@@ -1,7 +1,8 @@
 #!/opt/bin/python3
 
 """
-Generate a JupyterHub launch URL for a given dataset and language.
+Generate a JupyterHub launch URL for a dataset (plus any others the user
+added) and a curated notebook.
 
 Accepts:
   - session_id: The user's session ID for authentication
@@ -9,6 +10,8 @@ Accepts:
   - language: The notebook language ('python' or 'r')
   - notebook_id: Optional id of a curated notebook from
     jupyterhub/notebooks/catalog.json (default: getting_started)
+  - extra_share_ids: Optional comma-separated share IDs of other datasets to
+    include (at most 9, for 10 datasets in all)
 
 Returns JSON with:
   - url: The full JupyterHub launch URL
@@ -16,6 +19,7 @@ Returns JSON with:
 """
 
 import cgi
+import hashlib
 import json
 import os
 import sys
@@ -28,6 +32,9 @@ from itsdangerous import URLSafeTimedSerializer
 lib_path = os.path.abspath(os.path.join('..', '..', 'lib'))
 sys.path.append(lib_path)
 import geardb
+
+# Most datasets one notebook may include (the hub enforces the same limit)
+MAX_DATASETS = 10
 
 
 def print_json(obj, status=None):
@@ -95,6 +102,7 @@ def main():
     language = form.getfirst("language", "python").strip().lower()
     session_id = form.getfirst("session_id", "").strip()
     notebook_id = form.getfirst("notebook_id", "getting_started").strip()
+    extra_share_ids = [s.strip() for s in form.getfirst("extra_share_ids", "").split(",") if s.strip()]
 
     # Validate inputs
     if not share_id:
@@ -109,14 +117,32 @@ def main():
         print_json({"error": "No user session_id provided"}, status="400 Bad Request")
         return
 
+    # The opened dataset first, then any others the user added, without repeats
+    share_ids = list(dict.fromkeys([share_id] + extra_share_ids))
+    if len(share_ids) > MAX_DATASETS:
+        print_json({"error": f"A notebook can include at most {MAX_DATASETS} datasets"}, status="400 Bad Request")
+        return
+
     try:
         catalog = load_notebook_catalog()
     except Exception as e:
         print_json({"error": f"Could not load notebook catalog: {str(e)}"}, status="500 Internal Server Error")
         return
 
-    if not any(nb.get("id") == notebook_id and nb.get("language") == language for nb in catalog):
+    notebook = next((nb for nb in catalog if nb.get("id") == notebook_id and nb.get("language") == language), None)
+    if notebook is None:
         print_json({"error": f"Unknown {language} notebook '{notebook_id}'"}, status="400 Bad Request")
+        return
+
+    min_datasets = int(notebook.get("min_datasets", 1))
+    if len(share_ids) < min_datasets:
+        print_json({"error": f"'{notebook.get('title')}' needs at least {min_datasets} datasets"}, status="400 Bad Request")
+        return
+
+    # Check the user's gEAR session
+    user = geardb.get_user_from_session_id(session_id)
+    if not user:
+        print_json({"error": "Invalid user session_id"}, status="401 Unauthorized")
         return
 
     env_vars = get_hub_env()
@@ -127,42 +153,50 @@ def main():
         print_json({"error": "Could not load JupyterHub secret from .env"}, status="500 Internal Server Error")
         return
 
-    # Look up the dataset
+    # Look up each dataset. As elsewhere in gEAR, a dataset's share ID is what
+    # lets a user view it. Each needs an .h5ad file to be mounted.
+    host_datasets_root = get_datasets_root(env_vars)
+    datasets = []
     try:
-        dataset = geardb.get_dataset_by_share_id(share_id)
-        if not dataset:
-            print_json({"error": f"Dataset with share_id '{share_id}' not found"}, status="404 Not Found")
-            return
+        for sid in share_ids:
+            dataset = geardb.get_dataset_by_share_id(sid)
+            if not dataset or dataset.marked_for_removal:
+                print_json({"error": f"Dataset with share_id '{sid}' not found"}, status="404 Not Found")
+                return
 
-        host_datasets_root = get_datasets_root(env_vars)
-        file_path = os.path.join(host_datasets_root, dataset.id + ".h5ad")
+            if not os.path.isfile(os.path.join(host_datasets_root, dataset.id + ".h5ad")):
+                print_json({"error": f"'{dataset.title}' has no data file that notebooks can open"}, status="400 Bad Request")
+                return
 
+            datasets.append({
+                "id": dataset.id,
+                "title": dataset.title or "",
+                "organism": geardb.get_organism_label(dataset.organism_id),
+                "dtype": dataset.dtype or "",
+            })
     except Exception as e:
         print_json({"error": f"Error looking up dataset: {str(e)}"}, status="500 Internal Server Error")
         return
 
-    # Try to get the current user from session_id
-    user = geardb.get_user_from_session_id(session_id)
-    if not user:
-        print_json({"error": "Invalid user session_id"}, status="401 Unauthorized")
-        return
-
     try:
-        # Create the serializer
-        s = URLSafeTimedSerializer(secret, salt="gear-launch")
+        # Each set of datasets gets its own notebook server, since a running
+        # container's mounts can't change. A single dataset keeps the plain name.
+        if len(datasets) == 1:
+            server_name = f"ds-{datasets[0]['id']}-{language}"
+        else:
+            set_key = ",".join(sorted(d["id"] for d in datasets))
+            set_hash = hashlib.sha256(set_key.encode()).hexdigest()[:8]
+            server_name = f"ds-{datasets[0]['id']}-{set_hash}-{language}"
 
-        # Create the payload
-        server_name = f"ds-{dataset.id}-{language}"
+        # The hub only starts this server, with exactly these datasets, for
+        # someone holding this signed token (see jupyterhub/gear_auth.py)
         payload = {
             "user_id": f'{user.id}',
-            "datasets": [file_path],
-            "selected_dataset": file_path,
-            "notebook_env": language,
             "server_name": server_name,
+            "language": language,
+            "datasets": datasets,
         }
-
-        # Generate the token
-        token = s.dumps(payload)
+        token = URLSafeTimedSerializer(secret, salt="gear-launch").dumps(payload)
 
         # Build the URL
         hub_base = get_hub_base_url(env_vars).rstrip('/')
