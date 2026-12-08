@@ -71,6 +71,32 @@ domain, of course:
 
     Redirect permanent / https://umgear.org/
 
+## Make browsers check for updated JavaScript and CSS
+
+gEAR adds a `?v=` cache version to the page scripts it loads (such as `js/expression.js`), but not to the modules those scripts import (such as `js/classes/tilegrid.js` or `js/common.v2.js`). Apache sends no caching headers by default, so a browser can keep using an old copy of an imported module for days after it changes. Users then get a mix of old and new code, which shows up as errors in the JavaScript console like `Cannot read properties of null`, or as features that seem not to have been updated.
+
+To prevent this, tell browsers to check with the server before reusing any `.js` or `.css` file. An unchanged file isn't downloaded again: the browser sends a short request and Apache answers "304 Not Modified".
+
+    $ sudo a2enmod headers
+
+Then add this inside the `<VirtualHost>` block of each site that serves gEAR (`000-default.conf`, and `umgear-ssl.conf` if using SSL):
+
+    # Always revalidate JS/CSS so browsers pick up changes to imported modules
+    <FilesMatch "\.(js|mjs|css)$">
+        Header set Cache-Control "no-cache"
+    </FilesMatch>
+
+Check the config and reload Apache:
+
+    $ sudo apache2ctl configtest
+    $ sudo systemctl reload apache2
+
+To confirm, the response headers for a script should now include `Cache-Control: no-cache`:
+
+    $ curl -sI http://localhost/js/classes/tilegrid.js | grep -i cache-control
+
+Users who already have an old copy cached may need one hard reload (Ctrl+Shift+R, or Cmd+Shift+R on a Mac) after this is first set up; after that, updates are picked up on a normal reload.
+
 ## Disable apache's PrivateTmp
 
 gEAR lets users write datafiles such as analyses in an area under /tmp until they want to
