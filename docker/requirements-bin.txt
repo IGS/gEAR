@@ -1,0 +1,23 @@
+# Optional packages used only by the one-off utility scripts in bin/ (and the offline
+# data-generation scripts in www/plugins/). The website, API, CGI scripts and RabbitMQ
+# consumers do not need them. Install on top of requirements.txt when you need to run
+# those scripts:
+#   ./pip3 install -r requirements-bin.txt
+# In Docker, build the python-base image with INSTALL_BIN_DEPS=true (see docs/developer/setup/docker.md).
+#
+# NOTE: Some of these packages are used only by older scripts that may be obsolete. Their versions
+# were pinned to the latest release, which installs on Python 3.14 but has not been tested with
+# the script that uses it. If one of those scripts fails, the pinned version may be the cause.
+
+biocode==0.13.0         # annotation loaders and GenBank parsers; www/plugins/deafness_gene_annotation/hl_loci.py
+gget==0.30.8            # not used yet; planned for gene annotation scripts
+
+# Each package below is used by a single script, named in its comment.
+apybiomart==0.5.3       # initialize_tracks_genome_files.py
+beautifulsoup4==4.15.0  # fetch_komp_repository_data.py
+colour==0.1.5           # generate_color_gradient_css.py
+htmlmin2==0.1.13        # update_dataset_long_description.py. Fork of htmlmin with the same "htmlmin" module; the original does not build on Python 3.13+ (it imports cgi)
+XlsxWriter==3.3.5       # create_excel_from_gear_standard_tab.py
+
+# filprofiler (profile_single_projectr_tsne_run.py) is not installed: its latest release
+# (2024.11.2) has no Python 3.14 wheels and the project is no longer updated.

@@ -95,6 +95,8 @@ Previously only the "docker" path requirements.txt was necessary, but now that t
 `./pip3 install -r <git_repo_root/services/spatial/requirements.txt`
 `./pip3 install -r <git_repo_root/services/projectr/requirements.txt`
 
+Packages used only by the `bin/` utility scripts are kept apart in `docker/requirements-bin.txt`. They are optional; see [Optional packages for bin/ scripts](#optional-packages-for-bin-scripts).
+
 ## pip install option B (manual)
 
 
@@ -110,7 +112,6 @@ I cannot add comments to the bash code without breaking the command.  So consult
     aiohttp==3.14.4 \
     aiohttp_retry==2.9.1 \
     anndata==0.12.11 \
-    biocode==0.10.0 \
     biopython==1.87 \
     biothings-client==0.5.0 \
     cairosvg==2.9.1 \
@@ -162,6 +163,26 @@ I cannot add comments to the bash code without breaking the command.  So consult
     zarrs==0.2.3
     ./pip3 install git+https://github.com/adkinsrs/diffxpy.git@ffd828c280882ca98adc6e42c934625fab0011f6
 ```
+
+### Optional packages for bin/ scripts
+
+The packages below are used only by the one-off utility scripts in `bin/` (for example the annotation loaders) and by the offline data-generation scripts in `www/plugins/`. The website, API, CGI scripts and RabbitMQ consumers do not import them, so install them only on servers where you run those scripts. Keep this list in sync with `docker/requirements-bin.txt`, which notes the script that uses each package.
+
+Several of these packages are used by only one older script that may be obsolete. Their versions were pinned to the latest release, which installs on Python 3.14 but has not been tested with that script. If one of those scripts fails, the pinned version may be the cause.
+
+```bash
+    ./pip3 install \
+    apybiomart==0.5.3 \
+    beautifulsoup4==4.15.0 \
+    biocode==0.13.0 \
+    colour==0.1.5 \
+    gget==0.30.8 \
+    htmlmin2==0.1.13 \
+    XlsxWriter==3.3.5
+```
+
+* `htmlmin2` is a fork of `htmlmin` that provides the same `htmlmin` module. The original `htmlmin` does not build on Python 3.13 and newer, because it imports the removed `cgi` module.
+* `filprofiler`, used by `bin/profile_single_projectr_tsne_run.py`, is left out: it has no Python 3.14 release and is no longer updated.
 
 Do not forget to change out the old Python version in various files (i.e. systemd files, apache, etc.)
 

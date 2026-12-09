@@ -5,6 +5,8 @@
 The purpose of this script is to initialize the genome annotation files needed for
 the gosling epigenome browser.  The files will be stored in ../www/tracks/genomes/<assembly>
 
+NOTE: Instructions from step 13 onward are slightly out of date.  Please consult https://docs.google.com/document/d/1y1XL3tnwyzisoZ4Cj8n9Mnbz2ngoygZgNRCKhzjvCkc/edit?usp=sharing
+
 These steps will be done by the pymart package
 1. Go to https://useast.ensembl.org/biomart/martview
 2. Choose organism dataset
