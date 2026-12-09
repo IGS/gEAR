@@ -34,7 +34,8 @@ import urllib.request
 from biocode import annotation
 import mysql.connector
 
-sys.path.append("{0}/../lib".format(os.path.dirname(sys.argv[0])))
+# Found from this file's own location, so it works however the script is run
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lib'))
 import geardb
 
 from Bio import SeqIO

@@ -266,3 +266,24 @@ class TestDownload:
         fake_db()
         with pytest.raises(SystemExit):
             run_main(loader, monkeypatch, "-id", str(RAT), "-r", str(RELEASE))
+
+
+# ---------------------------------------------------------------- finding lib/
+
+LIB_DIR = SCRIPT.parents[1] / "lib"
+
+
+def test_finds_lib_when_run_by_bare_name(monkeypatch):
+    """Regression for #1414: `python3 load_ensembl_gbk_annotations.py` from bin/ failed with "No module named geardb".
+
+    The script built its lib path from dirname(sys.argv[0]), which is "" for a bare name, giving "/../lib".
+    """
+    monkeypatch.chdir(SCRIPT.parent)
+    monkeypatch.setattr(sys, "argv", [SCRIPT.name])
+    # Start from a sys.path without gEAR's lib, so only the script can add it
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if Path(p or ".").resolve() != LIB_DIR])
+
+    spec = importlib.util.spec_from_file_location("load_ensembl_gbk_annotations_bare_name", SCRIPT)
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+    assert LIB_DIR in [Path(p or ".").resolve() for p in sys.path]
