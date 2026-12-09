@@ -5,8 +5,6 @@
 The purpose of this script is to initialize the genome annotation files needed for
 the gosling epigenome browser.  The files will be stored in ../www/tracks/genomes/<assembly>
 
-NOTE: Instructions from step 13 onward are slightly out of date.  Please consult https://docs.google.com/document/d/1y1XL3tnwyzisoZ4Cj8n9Mnbz2ngoygZgNRCKhzjvCkc/edit?usp=sharing
-
 These steps will be done by the pymart package
 1. Go to https://useast.ensembl.org/biomart/martview
 2. Choose organism dataset
@@ -40,18 +38,28 @@ These steps will be done by the pymart package
     1. Get chromosome ordered file from https://github.com/pkerpedjiev/negspy/blob/master/negspy/data
     2. bedtools sort -i <file.renamed.bed> -faidx <assembly>.chromInfo.txt > <file.sorted.bed.
     3. -faidx "chrom sizes" argument must define chromosome order in first column
-    4. Alternatively if a chromInfo.txt file is not available, can do: `sort -k1V -k2n -k3n example.bed`
-14. BGZIP each file
-15. Create index for each file
-    1. tabix -s 1 -b 2 -e 3 -p bed <file.bed.gz>
-    2. -p will be "gff" if doing a gff file or "vcf" if that
-
-In the end we need to have 4 files for each assembly
-../www/tracks/genomes/<assembly>/<assembly>.gene.bed.gz
-../www/tracks/genomes/<assembly>/<assembly>.gene.bed.gz.tbi
-../www/tracks/genomes/<assembly>/<assembly>.exon.bed.gz
-../www/tracks/genomes/<assembly>/<assembly>.exon.bed.gz.tbi
-
+    4. This will error if there is a chromosome (i.e. random scaffold) in the bed file but not in the chromInfo file.
+    5. Genomes should have the same chromosomes per version (i.e. mm10 to mm39), so you can just copy the chromInfo file and update the sizes. Do not leave an empty line in the file.
+        1. This is assuming you don't care about the random scaffolds, which will have different IDs. Just delete the scaffolds
+        2. Sizes can be obtained from UCSC https://hgdownload.gi.ucsc.edu/goldenPath/mm39/bigZips/mm39.chrom.sizes example using mm39
+    6. The chromInfo.txt file needs to also be copied to the https://umgear.org/tracks/genomes/<assembly> directory
+14. Combine both exon and gene BED files into one BED8 file
+    1. Run gEAR/bin/convert_exon_bed_to_bed6and2.sh gene.bed exon.bed gene8.bed
+    2. For each gene, this adds all exons as a list of exonStart and exonEnd columns.  A lot of Gosling examples use this (see "Way 1" above)
+    3. I renamed these as {genome}.annotation.bed
+15. tar up all the annotation.bed files for each species and send to the higlass-manage-prod server… unzip
+16. Turn into a beddb file
+    1. scp onto higlass-manage-prod
+    2. cd ~/higlass/bin
+    3. source .activate to activate the venv
+    4. If genome was not in negspy (i.e. mm39) you need to ingest the chromInfo.txt you copied over
+        1. higlass-manage ingest --filetype chromsizes-tsv --datatype chromsizes --assembly {genome} /tmp/ {genome}.chromInfo.txt
+    5. clodius aggregate bedfile –assembly={genome} {genome}.annotation.bed
+        1. If using a custom assembly, add "--chromsizes-filename <filepath>" to the command.
+    6. I was not able to run clodius on galGal6 (using negspy version)
+    7. The "assembly" argument genomes are retrieved from negspy
+17. Ingest with Higlass
+    1. higlass-manage ingest {genome}.annotation.bed.beddb
 """
 
 import sys
