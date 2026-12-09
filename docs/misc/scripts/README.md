@@ -303,9 +303,21 @@ Loads gene annotations from GenBank GBK files.
 
 #### `load_ensembl_gbk_annotations.py`
 
-Loads annotations from Ensembl GBK files.
+Loads an Ensembl release's gene annotation (the GenBank `*.dat.gz` files) into the `gene`, `gene_go_link` and `gene_dbxref` tables for one organism. Older releases stay in the table, so loading a new release is additive. A release that is already loaded for the organism is refused, because loading it twice would duplicate every gene.
 
-**Use case**: Loading/updating Ensembl annotations
+```bash
+# from the bin/ directory, so gear.ini and lib/ are found
+# download release 116 for rat (organism 6) from the Ensembl FTP site and load it
+./load_ensembl_gbk_annotations.py -s rattus_norvegicus -id 6 -r 116
+
+# keep the downloaded files, or load files you already have
+./load_ensembl_gbk_annotations.py -s rattus_norvegicus -id 6 -r 116 --download_dir /path/to/genbank_files
+./load_ensembl_gbk_annotations.py -i /path/to/genbank_files -id 6 -r 116
+```
+
+The species name is Ensembl's (as in `https://ftp.ensembl.org/pub/release-<N>/genbank/<species>/`). Both the release 116 file naming (`...primary_assembly.<chr>.dat.gz`) and the older naming (`...chromosome.<chr>.dat.gz`) are read.
+
+**Use case**: Loading/updating Ensembl annotations (#1414)
 
 #### `load_gene_ontology.py`
 
