@@ -171,6 +171,8 @@ This file is dedicated entirely to compiling Python 3.x and installing requireme
 
 **RPy2**: The "rpy2" package is actually built in the final Docker (umgear) image, due to some dependencies on R.
 
+**Optional bin/ packages**: Packages used only by the `bin/` utility scripts live in `requirements-bin.txt` and are skipped by default. To include them, build with `INSTALL_BIN_DEPS=true docker buildx bake --allow=fs.read=.. python-base` (or `--build-arg INSTALL_BIN_DEPS=true` with plain `docker build`), then rebuild the web image. The flag is not part of the image tag, so the pushed `gear-python-base` image has them only if the last build set it.
+
 **The output**: This is currently built and pushed as adkinsrs/gear-python-base:YYYY-MM-DD and also tagged with the "latest" tag.
 
 #### Dockerfile.r (The R Base)
