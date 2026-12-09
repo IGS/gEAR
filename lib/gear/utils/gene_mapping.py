@@ -11,14 +11,90 @@ import pandas as pd
 if typing.TYPE_CHECKING:
     from anndata import AnnData
 
+RELEASE_LIST_QUERY = """
+    SELECT DISTINCT ensembl_release FROM gene WHERE organism_id = %s
+"""
+
+RELEASE_GENES_QUERY = """
+    SELECT ensembl_id, gene_symbol
+      FROM gene
+     WHERE organism_id = %s
+       AND ensembl_release = %s
+"""
+
+
+def get_ensembl_releases(cursor, organism: int) -> list[int]:
+    """
+    Return the Ensembl releases loaded in the `gene` table for an organism, newest first.
+
+    Loading a new release (bin/load_ensembl_gbk_annotations.py) adds rows rather than
+    replacing older ones, so this list grows over time and is read from the database
+    instead of being hardcoded.
+
+    Releases below 1 are left out. GenBank loads (bin/load_genbank_gbk_annotations*.py)
+    and old GCID copies use -1 and store NCBI GeneIDs in the ensembl_id column, which
+    must not be used as Ensembl IDs.
+    """
+    cursor.execute(RELEASE_LIST_QUERY, (organism,))
+    releases = [row[0] for row in cursor.fetchall() if row[0] is not None and row[0] > 0]
+    return sorted(releases, reverse=True)
+
+
+def find_best_ensembl_release(
+    cursor, organism: int, var_df: pd.DataFrame, verbose: bool = False
+) -> tuple[int | None, int, pd.DataFrame | None]:
+    """
+    Find the Ensembl release whose gene symbols match the most genes in `var_df.index`.
+
+    Every release loaded for the organism is tried. When two releases match the same
+    number of genes, the newest one wins, since releases are tried newest first and a
+    later release only replaces the best one when it matches strictly more genes.
+
+    Returns
+    -------
+    tuple
+        (best_release, best_count, best_df). `best_df` is `var_df` inner-joined with
+        that release's `ensembl_id` column, indexed by gene symbol. It is None, and
+        `best_release` is None, when no release matches any gene.
+    """
+    best_release = None
+    best_count = 0
+    best_df = None
+
+    for release in get_ensembl_releases(cursor, organism):
+        if verbose:
+            print(f"INFO: comparing with Ensembl release {release} ... ", end="")
+
+        cursor.execute(RELEASE_GENES_QUERY, (organism, release))
+        df = pd.DataFrame(cursor.fetchall(), columns=cursor.column_names)
+
+        # A release can list more than one Ensembl ID for a gene symbol. Keep one per
+        # symbol so the join below stays one row per gene.
+        df = df.drop_duplicates(subset=["gene_symbol"])
+        df = df.set_index("gene_symbol")
+
+        merged_df = var_df.join(df, how="inner")
+        row_count = len(merged_df)
+
+        if verbose:
+            print(f"found {row_count} matches")
+
+        if row_count > best_count:
+            best_count = row_count
+            best_release = release
+            best_df = merged_df
+
+    return best_release, best_count, best_df
+
 
 def update_adata_with_ensembl_ids(
     adata: "AnnData", organism: int, id_prefix: str, verbose: bool = False
 ) -> "AnnData":
     """
     Updates the gene identifiers in an AnnData object to Ensembl IDs by mapping gene symbols to Ensembl IDs
-    using a database lookup for the specified organism and a set of Ensembl releases. The function selects
-    the Ensembl release with the highest number of matches to the gene symbols in the input AnnData object.
+    using a database lookup for the specified organism. Every Ensembl release loaded for the organism is
+    tried, and the one with the most matches to the gene symbols in the input AnnData object is used
+    (the newest release wins a tie).
 
     Genes that cannot be mapped to an Ensembl ID are retained with their original identifiers, prefixed by
     the provided `id_prefix`. The function ensures that the shape and metadata of the AnnData object are
@@ -53,21 +129,6 @@ def update_adata_with_ensembl_ids(
     import geardb
 
     (_, n_genes) = adata.shape
-    ensembl_releases = [84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94]
-
-    cnx = geardb.Connection()
-    cursor = cnx.get_cursor()
-
-    query = """
-        SELECT ensembl_id, gene_symbol
-          FROM gene
-         WHERE organism_id = %s
-           AND ensembl_release = %s
-    """
-
-    best_release = None
-    best_count = 0
-    best_df = None
 
     # There are some cases where there are duplicate gene symbol,
     # we do not want to keep these so we drop them here in order
@@ -91,31 +152,15 @@ def update_adata_with_ensembl_ids(
     if adata.var.empty:
         orig_gene_column = "index"
 
-    for release in ensembl_releases:
-        if verbose:
-            print(
-                "INFO: comparing with ensembl release: {0} ... ".format(release), end=""
-            )
-        cursor.execute(query, (organism, release))
-
-        df = pd.DataFrame(cursor.fetchall(), columns=cursor.column_names)
-
-        # Query can return different ensembl ids for a gene symbol,
-        # we want to drop duplicates so we have only one ensembl id
-        # per gene symbol
-        df = df.drop_duplicates(subset=["gene_symbol"])
-        df = df.set_index("gene_symbol")
-
-        merged_df = adata.var.join(df, how="inner")
-        (row_count, _) = merged_df.shape
-
-        if verbose:
-            print(" found {0} matches".format(row_count))
-
-        if row_count > best_count:
-            best_count = row_count
-            best_release = release
-            best_df = merged_df
+    cnx = geardb.Connection()
+    cursor = cnx.get_cursor()
+    try:
+        best_release, best_count, best_df = find_best_ensembl_release(
+            cursor, organism, adata.var, verbose
+        )
+    finally:
+        cursor.close()
+        cnx.close()
 
     if best_df is None:
         raise ValueError(
@@ -254,18 +299,6 @@ def update_var_with_ensembl_ids(
     """
     import geardb
 
-    ensembl_releases = [84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94]
-
-    cnx = geardb.Connection()
-    cursor = cnx.get_cursor()
-
-    query = """
-        SELECT ensembl_id, gene_symbol
-          FROM gene
-         WHERE organism_id = %s
-           AND ensembl_release = %s
-    """
-
     # We want to ensure that the var_df does not contain duplicate gene symbols, as this would lead to ambiguity in mapping.
     # Not only that, dropping duplicates would cause a mismatch with the shape of Anndata.X
     if var_df.index.duplicated().any():
@@ -280,29 +313,15 @@ def update_var_with_ensembl_ids(
     var_df["_orig_order"] = range(len(var_df))
     orig_gene_column = "index"
 
-    best_release = None
-    best_count = 0
-    best_df = None
-
-    for release in ensembl_releases:
-        if verbose:
-            print(f"Comparing with Ensembl release {release} ... ", end="")
-
-        cursor.execute(query, (organism, release))
-        df = pd.DataFrame(cursor.fetchall(), columns=cursor.column_names)
-        df = df.drop_duplicates(subset=["gene_symbol"])
-        df = df.set_index("gene_symbol")
-
-        merged_df = var_df.join(df, how="inner")
-        row_count = len(merged_df)
-
-        if verbose:
-            print(f"found {row_count} matches")
-
-        if row_count > best_count:
-            best_count = row_count
-            best_release = release
-            best_df = merged_df
+    cnx = geardb.Connection()
+    cursor = cnx.get_cursor()
+    try:
+        best_release, best_count, best_df = find_best_ensembl_release(
+            cursor, organism, var_df, verbose
+        )
+    finally:
+        cursor.close()
+        cnx.close()
 
     if best_df is None:
         raise ValueError("No Ensembl matches found for organism.")
