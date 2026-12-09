@@ -28,8 +28,8 @@ GENE_TABLE = {
         # Only annotated in the newest release.
         ("ENSRNOG00001160003", "Lrrc75b"),
     ],
-    # GenBank-loaded rows: bin/load_genbank_gbk_annotations_v2.py defaults the release
-    # to -1 and stores NCBI GeneIDs in the ensembl_id column.
+    # GenBank-loaded rows: bin/load_genbank_gbk_annotations.py stores NCBI GeneIDs in the
+    # ensembl_id column with a negative release (-1 when no release number applies).
     (RAT, -1): [("100912345", "Kpna5"), ("100912346", "Atoh1"), ("100912347", "Lrrc75b")],
 }
 

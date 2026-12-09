@@ -31,9 +31,10 @@ def get_ensembl_releases(cursor, organism: int) -> list[int]:
     replacing older ones, so this list grows over time and is read from the database
     instead of being hardcoded.
 
-    Releases below 1 are left out. GenBank loads (bin/load_genbank_gbk_annotations*.py)
-    and old GCID copies use -1 and store NCBI GeneIDs in the ensembl_id column, which
-    must not be used as Ensembl IDs.
+    Releases below 1 are left out. GenBank loads (bin/load_genbank_gbk_annotations.py)
+    store NCBI GeneIDs in the ensembl_id column with the NCBI release as a negative
+    number (-1 when no release number applies, as in old GCID copies), and those IDs must not be used as
+    Ensembl IDs.
     """
     cursor.execute(RELEASE_LIST_QUERY, (organism,))
     releases = [row[0] for row in cursor.fetchall() if row[0] is not None and row[0] > 0]

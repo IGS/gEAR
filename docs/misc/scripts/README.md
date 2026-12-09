@@ -284,18 +284,24 @@ Scripts for loading data into the gEAR database.
 
 ### Annotation Loading
 
-#### `load_genbank_gbk_annotations.py` / `load_genbank_gbk_annotations_v2.py`
+#### `load_genbank_gbk_annotations.py`
 
-Loads gene annotations from GenBank GBK files.
-
-**Use case**: Initial setup - loading organism annotations
+Loads NCBI GenBank annotation (`.gbff`/`.gbk` files, gzipped or not) into the `gene`, `gene_go_link` and `gene_dbxref` tables for one organism. Use it only for genomes Ensembl doesn't annotate: gEAR's dataset mapping and orthology use Ensembl IDs, so prefer `load_ensembl_gbk_annotations.py` when Ensembl has the species.
 
 ```bash
-./bin/load_genbank_gbk_annotations.py -i /path/to/genbank -id 1 -r 94
+# from the bin/ directory
+./load_genbank_gbk_annotations.py -i /path/to/gbff_files -id 8 -r 106
+./load_genbank_gbk_annotations.py -f /path/to/genome.gbff.gz -id 8 -r 106 -a locus_tag --dry_run
 ```
 
-- `-id`: Organism ID
-- `-r`: Release number
+- `-i` / `-f`: a directory of annotation files, or one file
+- `-id`: organism ID
+- `-r`: NCBI annotation release (2 or more). It is stored as a negative number (`-r 106` becomes `-106`), and left out it is stored as `-1` (not applicable: the annotation has no release number). Negative releases keep these rows apart from Ensembl releases, and gene mapping at upload only uses releases of 1 or more, so NCBI GeneIDs are never taken for Ensembl IDs.
+- `-a`: the gene qualifier holding the ID stored in `ensembl_id` (default: the `GeneID:` db_xref; for example `locus_tag` for bacterial genomes)
+- `-g`: the gene qualifier holding the gene symbol (default: `gene`)
+- `--dry_run`: parse and count genes without writing to the database
+
+A release that is already loaded for the organism is refused. This script replaced `load_genbank_gbk_annotations_v2.py` (#1414).
 
 #### `load_ensembl_gbk_annotations.py`
 
