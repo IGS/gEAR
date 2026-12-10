@@ -117,6 +117,7 @@ import shutil
 import sys
 import tempfile
 import urllib.request
+import warnings
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -233,7 +234,12 @@ def write_orthomap(pair_df, output_directory, organism_id1, organism_id2):
     """Writes one orthomap dataframe to its HDF5 file."""
     h5_file_path = os.path.abspath("{0}/orthomap.{1}.ensembl__{2}.ensembl.hdf5".format(
         output_directory, organism_id1, organism_id2))
-    pair_df.to_hdf(h5_file_path, key="orthomap", mode="w")
+    # Compara maps keep unnamed genes with an empty symbol, and PyTables warns about pickling
+    # the mixed text/empty column. Measured: same file size and read time as an all-text
+    # column, since the fixed format pickles text columns anyway.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pd.errors.PerformanceWarning)
+        pair_df.to_hdf(h5_file_path, key="orthomap", mode="w")
 
 
 def build_orthomaps(input_directory, output_directory, gear_genes=None):
