@@ -34,7 +34,7 @@ enabled = servercfg.getboolean("projectR_service", "queue_enabled", fallback=Fal
 |---|---|---|
 | `www/api/resources/track_hub.py` | `Path(__file__).parents[3] / 'gear.ini'` | Module-level `_config` |
 | `www/cgi/process_uploaded_expression_dataset.cgi` | `gear_root / 'gear.ini'` | Module-level `_config` |
-| `www/cgi/send_email.cgi`, `www/cgi/get_users_layout_members.cgi`, `www/cgi/get_shared_info.cgi` | `'../../gear.ini'` (relative to the CWD, which is `www/cgi`) | `get_shared_info.cgi` reads the file but uses no keys |
+| `www/cgi/get_users_layout_members.cgi`, `www/cgi/get_shared_info.cgi` | `'../../gear.ini'` (relative to the CWD, which is `www/cgi`) | `get_shared_info.cgi` reads the file but uses no keys |
 | `tests/*.py` (Selenium/SeleniumBase tests) | `'../gear.ini'` | Must be run from `tests/` |
 | Many `bin/*.py` loaders (e.g. `load_gene_ontology.py`, `rescore_*`, `add_datasets_to_group.py`) | `'gear.ini'` or `'../gear.ini'` | Depends on the CWD. Only `[database]` is read |
 
@@ -78,8 +78,11 @@ MySQL/MariaDB connection. See [MySQL setup](./setup/mysql.md).
 
 | Key | Meaning | Example | Read by |
 |---|---|---|---|
-| `address` | Sender address for outgoing mail (SMTP via `smtp.gmail.com:587`) | `[gear_email]` | `www/cgi/send_email.cgi` |
-| `password` | SMTP password (app password) for that address | `<redacted>` | `www/cgi/send_email.cgi` |
+| `address` | Sender address for outgoing mail | `[gear_email]` | `lib/gear/mailer.py` |
+| `password` | SMTP password (a Gmail app password) for that address | `<redacted>` | `lib/gear/mailer.py` |
+| `smtp_server` | Optional `host:port` of the SMTP server. Must accept STARTTLS (port 587, not 465) | `smtp.gmail.com:587` (default) | `lib/gear/mailer.py` |
+
+`lib/gear/mailer.py` sends account e-mails (`www/cgi/send_email.cgi`) and curator notices. Failures are logged to stderr (the Apache error log for CGIs) with the SMTP step that failed. A failure while logging in usually means the app password was revoked: Gmail revokes app passwords when the account password changes or 2-Step Verification is turned off. Create a new one and update `password` on every server.
 
 ### `[github]`
 

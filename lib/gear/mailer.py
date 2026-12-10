@@ -15,12 +15,24 @@ from gear.serverconfig import ServerConfig
 
 DEFAULT_SMTP_SERVER = "smtp.gmail.com:587"
 
+# Added to login failures. Gmail closes the connection without a reply when it refuses a login,
+# so smtplib's own message ("Connection unexpectedly closed") does not point at the credentials.
+LOGIN_FAILURE_HINT = (
+    "check [email_sender] address and password in gear.ini. Gmail needs an app password, and"
+    " revokes it when the account password changes or 2-Step Verification is turned off"
+)
+
+
+class MailerError(Exception):
+    """An e-mail could not be sent. The message names the SMTP step that failed."""
+
 
 def send_email(recipients: list[str], subject: str, text: str, html: str | None = None) -> None:
     """
     Send an e-mail with a plain text body and, optionally, an HTML alternative.
 
-    Raises an exception if the server config is missing or delivery fails.
+    Raises KeyError if gear.ini has no [email_sender] address or password, and MailerError
+    if delivery fails.
     """
     config = ServerConfig().parse()
     sender = config["email_sender"]["address"]
@@ -37,12 +49,24 @@ def send_email(recipients: list[str], subject: str, text: str, html: str | None 
         msg.attach(MIMEText(html, "html"))
 
     # http://stackoverflow.com/a/17596848/2900840
-    s = smtplib.SMTP(smtp_server)
-    s.ehlo()
-    s.starttls()
-    s.login(sender, password)
-    s.sendmail(sender, recipients, msg.as_string())
-    s.quit()
+    # `step` tracks how far we got, so an error can say where it happened.
+    step = f"connecting to {smtp_server}"
+    try:
+        with smtplib.SMTP(smtp_server) as s:
+            step = "starting TLS"
+            s.ehlo()
+            s.starttls()
+            step = f"logging in as {sender}"
+            s.login(sender, password)
+            step = "sending the message"
+            s.sendmail(sender, recipients, msg.as_string())
+            # Leaving the `with` block sends QUIT, which raises if the server's reply is unexpected
+            step = "closing the connection (the message was already sent)"
+    except (smtplib.SMTPException, OSError) as e:
+        message = f"E-mail failed while {step}: {type(e).__name__}: {e}"
+        if step.startswith("logging in"):
+            message += f" ({LOGIN_FAILURE_HINT})"
+        raise MailerError(message) from e
 
 
 def get_curator_emails() -> list[str]:
