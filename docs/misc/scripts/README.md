@@ -483,7 +483,12 @@ Without `--download_dir`, the downloads go to a temporary directory that is dele
 
 Some genes have more than one Ensembl ID, for example many rat genes. With `--gear_db` the script writes a row for every one of a gene's IDs that is in gEAR's `gene` table, because datasets built on different Ensembl releases can use different IDs for the same gene (#1416). Without it, or when gEAR has none of a gene's IDs, the highest ID is used, and many rat genes get IDs that gEAR datasets don't use.
 
-Only the Alliance species gEAR has (human, mouse, rat, zebrafish) are mapped. Species outside the Alliance, such as chicken and marmoset, are tracked in [#516](https://github.com/IGS/gEAR/issues/516).
+The Alliance covers human, mouse, rat and zebrafish. Every map that includes chicken or marmoset comes from [Ensembl Compara](https://ftp.ensembl.org/pub/current/tsv/ensembl-compara/homologies/) instead ([#516](https://github.com/IGS/gEAR/issues/516)). Those maps are built only with `--gear_db`, because Compara's homology files have no gene symbols, so the symbols come from gEAR's `gene` table:
+
+- The script downloads one homology file for each of the six species (`<species>/Compara.<release>.protein_default.homologies.tsv.gz`, 75–115 MB each), because each species pair is listed in only one of the two species' files. Loading them takes about 30 seconds and 1 GB of memory.
+- Only orthologs are kept, and only those whose IDs are in gEAR's `gene` table. The `algorithms_match_count` column holds a support score: 4 for a high-confidence one-to-one ortholog, 3 for another one-to-one, 2 for a high-confidence one-to-many, and 1 for the rest.
+- `--compara_release` picks the Ensembl release (default 116, which should match the release loaded into the `gene` table). Giving several, for example `--compara_release 116 104`, also adds the orthologs of older releases' IDs, for datasets built on them.
+- With `-i`, the Compara files are read from the same directory, named `<species>.Compara.<release>.protein_default.homologies.tsv.gz`. If none are there, the chicken and marmoset maps are skipped with a warning.
 
 **Use case**: Cross-species analysis support (projectR, gene search across organisms)
 
