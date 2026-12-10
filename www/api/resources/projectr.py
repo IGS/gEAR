@@ -58,6 +58,17 @@ QUEUE_ERROR = "Could not queue the projection job."
 
 ANNOTATION_TYPE = "ensembl"  # NOTE: This will change in the future to be varied.
 
+# Gene list rows can hold several candidate IDs for one gene (from different annotation releases,
+# or orthologs). This column names the gene each row came from, so only one row per gene is kept
+# once the rows are matched to the dataset (#1416). It is dropped before the data goes to projectR.
+SOURCE_GENE_COLUMN = "source_gene"
+
+UNWEIGHTED_GENES_QUERY = """
+    SELECT ensembl_id, gene_symbol, ensembl_release
+      FROM gene
+     WHERE organism_id = %s AND ensembl_id IS NOT NULL AND gene_symbol IN ({placeholders})
+"""
+
 # limit of asynchronous tasks that can happen at a time
 # I am setting this slightly under the "MaxKeepAliveRequests" in apache.conf
 CONCURRENT_REQUEST_LIMIT = 75
@@ -290,23 +301,43 @@ def create_new_uuid(*args) -> uuid.UUID:
 def create_unweighted_loading_df(genecart: geardb.GeneCart) -> pd.DataFrame:
     """
     Build a loading dataframe from an unweighted gene cart, giving each gene a weight of 1.
+
+    A gene symbol can have a different ID in each annotation release loaded in gEAR (Ensembl
+    releases, or GenBank loads holding NCBI Gene IDs), and a dataset uses the IDs of the release
+    it was built on. So every candidate ID of each symbol is returned, newest release first (then
+    highest ID), with the symbol in SOURCE_GENE_COLUMN. projectr_callback keeps the first candidate the dataset
+    has (#1416).
+
+    All symbols are looked up in one query.
     """
-    # Now convert into a GeneCollection to get the Ensembl IDs (which will be the unique identifiers)
-    gene_collection = geardb.GeneCollection()
     genecart.get_genes()
-    gene_collection.get_by_gene_symbol(
-        gene_symbol=" ".join(genecart.genes),
-        exact=True,
-        organism_id=genecart.organism_id,
-    )
+    symbols = list(dict.fromkeys(genecart.genes))
+    columns = ["dataRowNames", "gene_sym", "unweighted", SOURCE_GENE_COLUMN]
+    if not symbols:
+        return pd.DataFrame(columns=columns)
 
-    # TODO: Need to filter by organism
+    conn = geardb.Connection()
+    cursor = conn.get_cursor()
+    try:
+        qry = UNWEIGHTED_GENES_QUERY.format(placeholders=", ".join(["%s"] * len(symbols)))
+        cursor.execute(qry, (genecart.organism_id, *symbols))
+        rows = cursor.fetchall()
+    finally:
+        cursor.close()
+        conn.close()
 
-    loading_data = (
-        {"dataRowNames": gene.ensembl_id, "gene_sym": gene.gene_symbol, "unweighted": 1}
-        for gene in gene_collection.genes
-    )
-    return pd.DataFrame(loading_data)
+    genes_df = pd.DataFrame(rows, columns=["dataRowNames", "gene_sym", "ensembl_release"])
+    # Symbols match case-insensitively in MySQL, so group a symbol's candidates the same way
+    genes_df[SOURCE_GENE_COLUMN] = genes_df["gene_sym"].str.lower()
+    genes_df["unweighted"] = 1
+
+    # Newest release first within each symbol; an ID found in several releases is listed once.
+    # A symbol can have several IDs in one release (alt-haplotype or patch copies), so break ties
+    # by highest ID, as the orthology maps do, rather than by database row order.
+    genes_df = genes_df.sort_values(["ensembl_release", "dataRowNames"], ascending=False, kind="stable")
+    genes_df = genes_df.drop_duplicates(subset=[SOURCE_GENE_COLUMN, "dataRowNames"])
+
+    return genes_df[columns].reset_index(drop=True)
 
 
 def create_weighted_loading_df(genecart_id: str) -> pd.DataFrame:
@@ -689,6 +720,10 @@ def projectr_callback(
 
     loading_df = loading_df.set_index("dataRowNames")
 
+    # Weighted lists have one row per gene, already identified by the row's ID
+    if SOURCE_GENE_COLUMN not in loading_df.columns:
+        loading_df[SOURCE_GENE_COLUMN] = loading_df.index
+
     # If cross-species, remap the genecart genes to the orthologous genes for the dataset's organism
     try:
         # Get the organism ID associated with the dataset.
@@ -736,8 +771,11 @@ def projectr_callback(
     status["status"] = "running"
     write_projection_status(JOB_STATUS_FILE, status)
 
-    # Drop duplicate unique identifiers. This may happen if two unweighted gene cart genes point to the same Ensembl ID in the db
+    # Drop duplicate unique identifiers. This may happen if two genelist genes point to the same ID
     loading_df = loading_df[~loading_df.index.duplicated(keep="first")]
+
+    # Rows are candidate IDs; count the gene list's genes, not the candidates
+    num_loading_genes = loading_df[SOURCE_GENE_COLUMN].nunique()
 
     is_spatial = ds.dtype == "spatial"
 
@@ -782,9 +820,21 @@ def projectr_callback(
         )
 
     num_target_genes = adata.shape[1]
-    num_loading_genes = loading_df.shape[0]
 
-    # Perform overlap to see if there are overlaps between genes from both dataframes
+    # Keep the gene list rows whose ID the dataset has, then one row per gene list gene: the
+    # rows are already in order of preference (newest release, or most orthology algorithms)
+    loading_df = loading_df[loading_df.index.isin(adata.var.index)]
+    duplicate_candidates = loading_df[SOURCE_GENE_COLUMN].duplicated(keep="first")
+    if duplicate_candidates.any():
+        print(
+            "INFO: {} gene list genes matched more than one dataset gene; kept the first match of each".format(
+                loading_df.loc[duplicate_candidates, SOURCE_GENE_COLUMN].nunique()
+            ),
+            file=sys.stderr,
+        )
+    loading_df = loading_df[~duplicate_candidates].drop(columns=SOURCE_GENE_COLUMN)
+
+    # This "intersection" does no more filtering but puts adata.var in the same sort order as the loading_df.
     index_intersection = adata.var.index.intersection(loading_df.index)
     intersection_size = index_intersection.size
 

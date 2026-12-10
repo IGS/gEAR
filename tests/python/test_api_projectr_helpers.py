@@ -375,3 +375,247 @@ def test_queue_error_text_is_logged_not_returned(mod, monkeypatch, tmp_path, cap
     assert status["status"] == "failed"
     assert SERVER_PATH not in resp.get_data(as_text=True)
     assert SERVER_PATH in capsys.readouterr().err
+
+
+# #1416: gene lists matched to the IDs the dataset actually uses
+
+MOUSE, CHICKEN, RAT = 1, 5, 6
+
+GENE_COLUMNS = ["ensembl_id", "ensembl_release", "organism_id", "gene_symbol"]
+
+# Rat genes from two Ensembl releases. Atoh1 and Myo7a changed ID in release 116; Pou4f3 did not.
+RAT_GENES = [
+    ("ENSRNOG00000000001", 94, RAT, "Atoh1"),
+    ("ENSRNOG00000000101", 116, RAT, "Atoh1"),
+    ("ENSRNOG00000000002", 94, RAT, "Pou4f3"),
+    ("ENSRNOG00000000002", 116, RAT, "Pou4f3"),
+    ("ENSRNOG00000000003", 94, RAT, "Myo7a"),
+    ("ENSRNOG00000000103", 116, RAT, "Myo7a"),
+]
+RAT_SYMBOLS = ["Atoh1", "Pou4f3", "Myo7a"]
+RAT_94_IDS = ["ENSRNOG00000000001", "ENSRNOG00000000002", "ENSRNOG00000000003"]
+RAT_116_IDS = ["ENSRNOG00000000101", "ENSRNOG00000000002", "ENSRNOG00000000103"]
+
+# Chicken genes loaded from GenBank (NCBI Gene IDs, stored under a positive release by the old
+# loader) and from Ensembl 116
+CHICKEN_GENES = [
+    ("395707", 104, CHICKEN, "ATP2A3"),
+    ("396255", 104, CHICKEN, "CALB2"),
+    ("422007", 104, CHICKEN, "OTOF"),
+    ("ENSGALG00010000001", 116, CHICKEN, "ATP2A3"),
+    ("ENSGALG00010000002", 116, CHICKEN, "CALB2"),
+    ("ENSGALG00010000003", 116, CHICKEN, "OTOF"),
+]
+CHICKEN_SYMBOLS = ["ATP2A3", "CALB2", "OTOF"]
+
+MOUSE_GENES = [
+    ("ENSMUSG00000000001", 116, MOUSE, "Atoh1"),
+    ("ENSMUSG00000000002", 116, MOUSE, "Pou4f3"),
+]
+
+
+class FakeGeneDb:
+    """
+    The gene table in an in-memory SQLite database, standing in for MySQL so the test
+    doesn't depend on how the code words its queries. Records every query it runs.
+    """
+
+    def __init__(self, rows):
+        import sqlite3
+
+        self.db = sqlite3.connect(":memory:")
+        # gene_symbol compares case-insensitively, like MySQL's latin1 collation
+        self.db.execute(
+            "CREATE TABLE gene (id INTEGER PRIMARY KEY, ensembl_id TEXT, ensembl_version TEXT, ensembl_release INTEGER,"
+            " genbank_acc TEXT, organism_id INTEGER, molecule TEXT, start INTEGER, stop INTEGER,"
+            " gene_symbol TEXT COLLATE NOCASE, product TEXT, biotype TEXT)"
+        )
+        self.db.executemany(
+            "INSERT INTO gene ({}) VALUES (?, ?, ?, ?)".format(", ".join(GENE_COLUMNS)), rows
+        )
+        self.queries = []
+
+    def gene_table_queries(self):
+        import re
+        return [qry for qry in self.queries if re.search(r"\bFROM\s+gene\b(?!_)", qry, re.IGNORECASE)]
+
+    def connection(self):
+        fake_db = self
+
+        class Cursor:
+            def __init__(self, use_dict=False):
+                self.cursor = fake_db.db.cursor()
+                self.use_dict = use_dict
+
+            def execute(self, qry, params=()):
+                fake_db.queries.append(qry)
+                self.cursor.execute(qry.replace("%s", "?"), tuple(params or ()))
+
+            def _row(self, row):
+                if row is None or not self.use_dict:
+                    return row
+                return dict(zip([col[0] for col in self.cursor.description], row))
+
+            def fetchall(self):
+                return [self._row(row) for row in self.cursor.fetchall()]
+
+            def fetchone(self):
+                return self._row(self.cursor.fetchone())
+
+            def __iter__(self):
+                return iter(self.fetchall())
+
+            def close(self):
+                pass
+
+        class Connection:
+            def get_cursor(self, use_dict=False):
+                return Cursor(use_dict)
+
+            def commit(self):
+                pass
+
+            def close(self):
+                pass
+
+        return Connection()
+
+
+def run_projection(mod, monkeypatch, tmp_path, *, gene_rows, dataset_ids, dataset_organism,
+                   symbols=None, cart_organism=None, weighted_cart=None, orthomap_rows=None):
+    """
+    Run projectr_callback against a dataset with no samples, so it stops right after matching
+    the gene list to the dataset and reports the counts. Returns (status, fake gene table).
+    """
+    anndata = pytest.importorskip("anndata")
+    import numpy as np
+    from gear import orthology
+
+    job_status_dir = tmp_path / "projections" / "job_status"
+    job_status_dir.mkdir(parents=True)
+    (tmp_path / "projections" / "by_dataset" / "DS1").mkdir(parents=True)
+    monkeypatch.setattr(mod, "JOB_STATUS_DIR", job_status_dir)
+
+    gene_db = FakeGeneDb(gene_rows)
+    monkeypatch.setattr(mod.geardb, "Connection", gene_db.connection)
+
+    cart_organism = cart_organism or dataset_organism
+    genecart = types.SimpleNamespace(id=1, organism_id=cart_organism, genes=[], get_gene_counts=lambda: None)
+    if weighted_cart is None:
+        scope, algorithm = "unweighted-list", "pca"
+        genecart.num_genes = len(symbols)
+        genecart.get_genes = lambda: setattr(genecart, "genes", list(symbols))
+    else:
+        scope, algorithm = "weighted-list", "nmf"
+        genecart.num_genes = weighted_cart.count("\n") - 1
+        (tmp_path / "carts" / "cart.GC1.tab").write_text(weighted_cart)
+
+    if orthomap_rows is not None:
+        orthomap_df = pd.DataFrame(orthomap_rows, columns=["id1", "gs1", "id2", "gs2", "algorithms_match_count"])
+        monkeypatch.setattr(mod, "get_ortholog_file", lambda *args: "orthomap.hdf5")
+        monkeypatch.setattr(orthology, "create_orthology_df", lambda path: orthomap_df.copy())
+
+    dataset = types.SimpleNamespace(organism_id=dataset_organism, dtype="single-cell-rnaseq")
+    no_samples = anndata.AnnData(X=np.zeros((0, len(dataset_ids))), var=pd.DataFrame(index=dataset_ids))
+    analysis = types.SimpleNamespace(dataset_path=tmp_path / "DS1.h5ad", get_adata=lambda **kwargs: no_samples)
+    monkeypatch.setattr(mod.geardb, "get_gene_cart_by_share_id", lambda share_id: genecart)
+    monkeypatch.setattr(mod.geardb, "get_dataset_by_id", lambda dataset_id: dataset)
+    monkeypatch.setattr(mod, "get_analysis", lambda *args, **kwargs: analysis)
+
+    status = mod.projectr_callback("DS1", "GC1", "P1", "session", scope, algorithm, False, False)
+    return status, gene_db
+
+
+@pytest.mark.parametrize("gene_rows, symbols, dataset_ids, organism", [
+    pytest.param(RAT_GENES, RAT_SYMBOLS, RAT_94_IDS, RAT, id="rat dataset on release 94"),
+    pytest.param(RAT_GENES, RAT_SYMBOLS, RAT_116_IDS, RAT, id="rat dataset on release 116"),
+    pytest.param(CHICKEN_GENES, CHICKEN_SYMBOLS, ["395707", "396255", "422007"], CHICKEN,
+                 id="chicken dataset indexed by NCBI Gene IDs"),
+])
+def test_unweighted_list_matches_ids_from_the_datasets_release(mod, monkeypatch, tmp_path, gene_rows, symbols, dataset_ids, organism):
+    """Regression for #1416: an unweighted list's symbols match the IDs the dataset uses, whichever annotation release it was built on, not only the newest release."""
+    status, _ = run_projection(mod, monkeypatch, tmp_path, gene_rows=gene_rows, symbols=symbols,
+                               dataset_ids=dataset_ids, dataset_organism=organism)
+
+    assert status["result"]["num_common_genes"] == 3
+    assert status["result"]["num_genecart_genes"] == 3
+
+
+def test_unweighted_symbol_with_ids_from_two_releases_counts_once(mod, monkeypatch, tmp_path):
+    """Regression for #1416: when a dataset holds a symbol's IDs from two releases, the symbol still counts once."""
+    status, _ = run_projection(mod, monkeypatch, tmp_path, gene_rows=RAT_GENES, symbols=RAT_SYMBOLS,
+                               dataset_ids=RAT_94_IDS + ["ENSRNOG00000000101", "ENSRNOG00000000103"],
+                               dataset_organism=RAT)
+
+    assert status["result"]["num_common_genes"] == 3
+    assert status["result"]["num_genecart_genes"] == 3
+
+
+def test_unweighted_list_looks_up_genes_in_one_query(mod, monkeypatch, tmp_path):
+    """Regression for #1416: the list's symbols are looked up in a single gene table query, not one per symbol or per release."""
+    _, gene_db = run_projection(mod, monkeypatch, tmp_path, gene_rows=RAT_GENES, symbols=RAT_SYMBOLS,
+                                dataset_ids=RAT_94_IDS, dataset_organism=RAT)
+
+    assert len(gene_db.gene_table_queries()) == 1
+
+
+# Mouse-to-rat orthology rows. The map holds both of Atoh1's rat IDs, the newer one first.
+MOUSE_TO_RAT = [
+    ("ENSMUSG00000000001", "Atoh1", "ENSRNOG00000000101", "Atoh1", 10),
+    ("ENSMUSG00000000001", "Atoh1", "ENSRNOG00000000001", "Atoh1", 10),
+    ("ENSMUSG00000000002", "Pou4f3", "ENSRNOG00000000002", "Pou4f3", 10),
+]
+
+
+def test_cross_species_unweighted_list_matches_ids_the_dataset_uses(mod, monkeypatch, tmp_path):
+    """Regression for #1416: a mouse unweighted list projected onto a rat dataset matches whichever of a gene's rat IDs the dataset uses."""
+    status, _ = run_projection(mod, monkeypatch, tmp_path, gene_rows=MOUSE_GENES, symbols=["Atoh1", "Pou4f3"],
+                               cart_organism=MOUSE, dataset_ids=RAT_94_IDS, dataset_organism=RAT,
+                               orthomap_rows=MOUSE_TO_RAT)
+
+    assert status["result"]["num_common_genes"] == 2
+    assert status["result"]["num_genecart_genes"] == 2
+
+
+def test_cross_species_weighted_list_matches_ids_the_dataset_uses(mod, monkeypatch, tmp_path):
+    """Regression for #1416: a mouse weighted list projected onto a rat dataset matches whichever of a gene's rat IDs the dataset uses."""
+    cart = "gene_id\tgene_sym\tP1\nENSMUSG00000000001\tAtoh1\t0.5\nENSMUSG00000000002\tPou4f3\t0.1\n"
+    status, _ = run_projection(mod, monkeypatch, tmp_path, gene_rows=MOUSE_GENES, weighted_cart=cart,
+                               cart_organism=MOUSE, dataset_ids=RAT_94_IDS, dataset_organism=RAT,
+                               orthomap_rows=MOUSE_TO_RAT)
+
+    assert status["result"]["num_common_genes"] == 2
+    assert status["result"]["num_genecart_genes"] == 2
+
+
+def test_cross_species_gene_with_two_orthologs_in_dataset_counts_once(mod, monkeypatch, tmp_path):
+    """Regression for #1416: a source gene whose orthologs are both in the dataset still counts once."""
+    status, _ = run_projection(mod, monkeypatch, tmp_path, gene_rows=MOUSE_GENES, symbols=["Atoh1", "Pou4f3"],
+                               cart_organism=MOUSE, dataset_ids=RAT_94_IDS + ["ENSRNOG00000000101"],
+                               dataset_organism=RAT, orthomap_rows=MOUSE_TO_RAT)
+
+    assert status["result"]["num_common_genes"] == 2
+    assert status["result"]["num_genecart_genes"] == 2
+
+
+# A rat symbol with two IDs in the same release (an alt-haplotype or patch copy)
+RAT_TWO_IDS_ONE_RELEASE = [
+    ("ENSRNOG00000000201", 116, RAT, "Tecta"),
+    ("ENSRNOG00000000202", 116, RAT, "Tecta"),
+]
+
+
+@pytest.mark.parametrize("gene_rows", [
+    pytest.param(RAT_TWO_IDS_ONE_RELEASE, id="lower ID stored first"),
+    pytest.param(RAT_TWO_IDS_ONE_RELEASE[::-1], id="higher ID stored first"),
+])
+def test_unweighted_same_release_ids_are_ordered_by_id(mod, monkeypatch, gene_rows):
+    """Regression for #1416: a symbol's IDs from the same release are ordered highest ID first, whatever order the database returns them in, so the same ID wins each run."""
+    gene_db = FakeGeneDb(gene_rows)
+    monkeypatch.setattr(mod.geardb, "Connection", gene_db.connection)
+    genecart = types.SimpleNamespace(organism_id=RAT, genes=[])
+    genecart.get_genes = lambda: setattr(genecart, "genes", ["Tecta"])
+
+    loading_df = mod.create_unweighted_loading_df(genecart)
+
+    assert loading_df["dataRowNames"].tolist() == ["ENSRNOG00000000202", "ENSRNOG00000000201"]

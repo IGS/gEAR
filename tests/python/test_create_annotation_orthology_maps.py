@@ -110,33 +110,36 @@ class TestLoadEnsemblXrefs:
         xrefs = orthomaps.load_ensembl_xrefs(alliance_dir / orthomaps.XREF_FILE_NAME, [10090, 9606])
 
         assert set(xrefs) == {10090, 9606}
-        assert xrefs[9606] == {"HGNC:797": "ENSG00000172238", "HGNC:4387": "ENSG00000065135"}
-        assert xrefs[10090]["MGI:104654"] == "ENSMUSG00000073043"
+        assert xrefs[9606] == {"HGNC:797": ["ENSG00000172238"], "HGNC:4387": ["ENSG00000065135"]}
+        assert xrefs[10090]["MGI:104654"] == ["ENSMUSG00000073043"]
         assert "SGD:S000002810" not in xrefs[10090]
 
     def test_duplicate_gene_keeps_highest_ensembl_id(self, orthomaps, alliance_dir):
         xrefs = orthomaps.load_ensembl_xrefs(alliance_dir / orthomaps.XREF_FILE_NAME, [10090])
-        assert xrefs[10090]["MGI:95661"] == "ENSMUSG00000099999"
+        assert xrefs[10090]["MGI:95661"] == ["ENSMUSG00000099999"]
 
     def test_duplicate_gene_prefers_id_in_gear_gene_table(self, orthomaps, alliance_dir):
         known = {10090: {"ENSMUSG00000000001", "ENSMUSG00000073043"}}
         xrefs = orthomaps.load_ensembl_xrefs(alliance_dir / orthomaps.XREF_FILE_NAME, [10090], known)
-        assert xrefs[10090]["MGI:95661"] == "ENSMUSG00000000001"
+        assert xrefs[10090]["MGI:95661"] == ["ENSMUSG00000000001"]
         # A gene with a single Ensembl ID keeps it, known or not
-        assert xrefs[10090]["MGI:104654"] == "ENSMUSG00000073043"
+        assert xrefs[10090]["MGI:104654"] == ["ENSMUSG00000073043"]
 
 
-class TestChooseEnsemblId:
+class TestChooseEnsemblIds:
     @pytest.mark.parametrize("candidates, known, expected", [
         # Rat genes often have an ENSRNOG00000... ID, which gEAR uses, and a higher ENSRNOG00065... ID
-        (["ENSRNOG00065033930", "ENSRNOG00000020196"], {"ENSRNOG00000020196"}, "ENSRNOG00000020196"),
-        (["ENSRNOG00065033930", "ENSRNOG00000020196"], None, "ENSRNOG00065033930"),
-        (["ENSRNOG00065033930", "ENSRNOG00000020196"], set(), "ENSRNOG00065033930"),
-        # gEAR knows both: the highest breaks the tie
-        (["ENSG00000000001", "ENSG00000000002"], {"ENSG00000000001", "ENSG00000000002"}, "ENSG00000000002"),
+        (["ENSRNOG00065033930", "ENSRNOG00000020196"], {"ENSRNOG00000020196"}, ["ENSRNOG00000020196"]),
+        (["ENSRNOG00065033930", "ENSRNOG00000020196"], None, ["ENSRNOG00065033930"]),
+        (["ENSRNOG00065033930", "ENSRNOG00000020196"], set(), ["ENSRNOG00065033930"]),
+        # gEAR knows both (#1416): both are kept, highest first
+        (["ENSG00000000001", "ENSG00000000002"], {"ENSG00000000001", "ENSG00000000002"},
+         ["ENSG00000000002", "ENSG00000000001"]),
+        # The same ID listed twice is kept once
+        (["ENSG00000000001", "ENSG00000000001"], None, ["ENSG00000000001"]),
     ])
-    def test_prefers_known_then_highest(self, orthomaps, candidates, known, expected):
-        assert orthomaps.choose_ensembl_id(candidates, known) == expected
+    def test_keeps_known_ids_else_highest(self, orthomaps, candidates, known, expected):
+        assert orthomaps.choose_ensembl_ids(candidates, known) == expected
 
 
 class TestMain:
@@ -178,6 +181,25 @@ class TestMain:
         assert sorted(requested) == [1, 2]
         mouse_to_human = pd.read_hdf(output_dir / "orthomap.1.ensembl__2.ensembl.hdf5", key="orthomap")
         assert mouse_to_human.set_index("gs1").loc["Gnai3", "id1"] == "ENSMUSG00000000001"
+
+    def test_gear_db_flag_keeps_every_id_gear_knows(self, orthomaps, monkeypatch, alliance_dir, tmp_path):
+        """Regression for #1416: when gEAR's gene table holds more than one of a gene's Ensembl IDs, the map has a row for each, so datasets on any release can match."""
+        monkeypatch.setattr(orthomaps, "load_gear_ensembl_ids",
+                            lambda organism_ids: {1: {"ENSMUSG00000000001", "ENSMUSG00000099999"}, 2: set()})
+        output_dir = tmp_path / "output"
+        output_dir.mkdir()
+        run_main(orthomaps, monkeypatch, alliance_dir, output_dir, {10090: 1, 9606: 2}, ["--gear_db"])
+
+        mouse_to_human = pd.read_hdf(output_dir / "orthomap.1.ensembl__2.ensembl.hdf5", key="orthomap")
+        gnai3 = mouse_to_human[mouse_to_human["gs1"] == "Gnai3"]
+        assert sorted(gnai3["id1"]) == ["ENSMUSG00000000001", "ENSMUSG00000099999"]
+        assert set(gnai3["id2"]) == {"ENSG00000065135"}
+
+        human_to_mouse = pd.read_hdf(output_dir / "orthomap.2.ensembl__1.ensembl.hdf5", key="orthomap")
+        # Atoh1 has a single Ensembl ID, so it keeps one row
+        assert human_to_mouse.to_numpy().tolist() == [
+            ["ENSG00000172238", "ATOH1", "ENSMUSG00000073043", "Atoh1", 8],
+        ]
 
     def test_mismatched_releases_stop_before_writing(self, orthomaps, monkeypatch, alliance_dir, tmp_path):
         write_alliance_tsv(alliance_dir / orthomaps.XREF_FILE_NAME, XREF_HEADER_COLUMNS, XREF_ROWS, version="9.1.0")

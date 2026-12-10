@@ -481,7 +481,7 @@ Creates the pairwise orthology maps (`orthomap.<org1>.ensembl__<org2>.ensembl.hd
 
 Without `--download_dir`, the downloads go to a temporary directory that is deleted afterward. The gene cross-reference file replaced the per-species `/api/geneMap/ensembl` routes, which the Alliance removed in release 9.0.0. The script stops if the two files come from different releases.
 
-Some genes have more than one Ensembl ID, for example many rat genes. `--gear_db` makes the script prefer the ID that is in gEAR's `gene` table; without it, the highest ID wins and many rat genes get IDs that gEAR datasets don't use.
+Some genes have more than one Ensembl ID, for example many rat genes. With `--gear_db` the script writes a row for every one of a gene's IDs that is in gEAR's `gene` table, because datasets built on different Ensembl releases can use different IDs for the same gene (#1416). Without it, or when gEAR has none of a gene's IDs, the highest ID is used, and many rat genes get IDs that gEAR datasets don't use.
 
 Only the Alliance species gEAR has (human, mouse, rat, zebrafish) are mapped. Species outside the Alliance, such as chicken and marmoset, are tracked in [#516](https://github.com/IGS/gEAR/issues/516).
 
