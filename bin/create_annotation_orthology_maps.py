@@ -47,7 +47,9 @@ Each pair of species is listed in only one of the two species' files, in either 
 the files of every species in COMPARA_SPECIES_TO_ORGANISM_ID are read (75-115 MB each).
 Only orthologs are kept; paralogs are dropped. The files have no gene symbols, so the
 symbols come from gEAR's gene table, and the Compara maps are only built with --gear_db.
-Rows whose IDs gEAR's gene table doesn't have are dropped.
+Rows whose IDs gEAR's gene table doesn't have are dropped. Genes gEAR has without a symbol
+(unnamed Ensembl genes, common in chicken and rat) keep an empty symbol, since projections
+map by ID.
 
 Compara IDs belong to the release the file comes from (--compara_release, default 116, the
 release gEAR's annotation was refreshed to). Datasets built on older annotations can use
@@ -579,18 +581,26 @@ def build_compara_orthomap_df(orthologs, gear_genes, organism_id1, organism_id2)
     """
     Builds the orthology map from organism_id1 (query) to organism_id2 (target) out of
     load_compara_orthologs() output, in the format written to the HDF5 files. Gene symbols
-    come from gear_genes (organism ID -> {Ensembl ID: symbol}, gEAR's gene table); rows
-    whose IDs have no symbol there are dropped. A gene's orthologs are listed best first.
+    come from gear_genes (organism ID -> {Ensembl ID: symbol}, gEAR's gene table). Rows whose
+    IDs aren't there are dropped; a gene there without a symbol keeps an empty symbol. A
+    gene's orthologs are listed best first.
     """
     pair_df = orthologs[(orthologs["org1"] == organism_id1) & (orthologs["org2"] == organism_id2)].copy()
+    genes1 = gear_genes.get(organism_id1, {})
+    genes2 = gear_genes.get(organism_id2, {})
 
-    pair_df["gs1"] = pair_df["id1"].map(gear_genes.get(organism_id1, {}))
-    pair_df["gs2"] = pair_df["id2"].map(gear_genes.get(organism_id2, {}))
-    unknown = pair_df[["gs1", "gs2"]].isna().any(axis=1)
-    if unknown.any():
-        print("\t\t{0} of {1} orthologs dropped: an ID isn't in gEAR's gene table".format(unknown.sum(), len(pair_df)),
-              file=sys.stderr)
-    pair_df = pair_df[~unknown]
+    # Drop rows whose IDs gEAR doesn't have. Genes gEAR has without a symbol (unnamed Ensembl
+    # genes) are kept with an empty symbol: projections map by ID, and the symbol lookups in
+    # lib/gear/orthology.py skip empty symbols.
+    known = pair_df["id1"].isin(list(genes1)) & pair_df["id2"].isin(list(genes2))
+    total = len(pair_df)
+    pair_df = pair_df[known].copy()
+
+    pair_df["gs1"] = pair_df["id1"].map(genes1)
+    pair_df["gs2"] = pair_df["id2"].map(genes2)
+    without_symbol = pair_df[["gs1", "gs2"]].isna().any(axis=1).sum()
+    print("\t\t{0} of {1} orthologs dropped: an ID isn't in gEAR's gene table; {2} kept without a gene symbol".format(
+        total - len(pair_df), total, without_symbol), file=sys.stderr)
 
     pair_df["algorithms_match_count"] = pair_df["score"].astype(int)
     pair_df = pair_df.sort_values(["id1", "algorithms_match_count", "id2"], ascending=[True, False, True])

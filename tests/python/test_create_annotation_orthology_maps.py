@@ -491,6 +491,32 @@ class TestComparaMaps:
         mouse_to_human = read_orthomap(output_dir, 1, 2)
         assert "ENSG00000000001" not in set(mouse_to_human["id2"])
 
+    def test_known_gene_without_symbol_is_kept(self, orthomaps, monkeypatch, compara_setup, tmp_path, capsys):
+        """Regression for #516: an ortholog of a gene gEAR has but that has no symbol (an unnamed Ensembl gene) is kept with an empty symbol, so ID-based projection can still use it."""
+        unnamed_chicken = "ENSGALG00010000005"
+        monkeypatch.setattr(orthomaps, "load_gear_gene_symbols",
+                            lambda organism_ids: {**GEAR_GENES, 5: {**GEAR_GENES[5], unnamed_chicken: None}})
+        write_compara_files(compara_setup, orthomaps, rows_by_species={
+            "gallus_gallus": CHICKEN_116_ROWS + [compara_row(unnamed_chicken, "gallus_gallus", "ortholog_one2one",
+                                                             "ENSMUSG00000099999", "mus_musculus")],
+            "mus_musculus": MOUSE_116_ROWS, "homo_sapiens": HUMAN_116_ROWS})
+        output_dir = tmp_path / "output"
+        output_dir.mkdir()
+        run_main(orthomaps, monkeypatch, compara_setup, output_dir, {10090: 1, 9606: 2}, ["--gear_db"])
+
+        chicken_to_mouse = read_orthomap(output_dir, 5, 1)
+        unnamed = chicken_to_mouse[chicken_to_mouse["id1"] == unnamed_chicken]
+        assert unnamed[["id2", "gs2", "algorithms_match_count"]].to_numpy().tolist() == [["ENSMUSG00000099999", "Gnai3", 4]]
+        assert unnamed["gs1"].isna().all()   # empty, never the Ensembl ID in its place
+
+        mouse_to_chicken = read_orthomap(output_dir, 1, 5)
+        assert mouse_to_chicken.loc[mouse_to_chicken["id2"] == unnamed_chicken, "gs2"].isna().all()
+
+        # OTOF's mouse ortholog is not in gEAR's gene table, so that row is still dropped, and the log tells the two apart
+        assert "ENSGALG00010000004" not in set(chicken_to_mouse["id1"])
+        log = capsys.readouterr().err
+        assert "1 of 6 orthologs dropped: an ID isn't in gEAR's gene table; 1 kept without a gene symbol" in log
+
     def test_without_gear_db_compara_is_skipped(self, orthomaps, monkeypatch, compara_setup, tmp_path, capsys):
         output_dir = tmp_path / "output"
         output_dir.mkdir()
