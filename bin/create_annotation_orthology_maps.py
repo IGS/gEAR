@@ -52,11 +52,13 @@ Output format, a dataframe stored under the HDF5 key "orthomap" with columns:
 Choosing among several Ensembl IDs:
 
 Some genes have more than one Ensembl ID in the cross-reference file. For example, many
-rat genes are listed with both an ENSRNOG00000... and an ENSRNOG00065... ID. Only one ID
-per gene goes into the maps, and it should be one that gEAR's own annotation (the MySQL
-gene table) uses. With --gear_db the script reads those IDs from the database and prefers
-them. Without it, or when gEAR knows none or several of the candidates, the highest ID
-wins. Run with --gear_db on a server, or rat genes will often get IDs gEAR datasets don't use.
+rat genes are listed with both an ENSRNOG00000... and an ENSRNOG00065... ID. The maps
+should use the IDs gEAR's own annotation (the MySQL gene table) uses. With --gear_db the
+script reads those IDs from the database and writes a row for every one of a gene's IDs
+gEAR knows, since datasets built on different Ensembl releases can use different IDs for
+the same gene (#1416). Without --gear_db, or when gEAR knows none of the candidates, the
+highest ID is used. Run with --gear_db on a server, or rat genes will often get IDs gEAR
+datasets don't use.
 
 Usage (from the bin/ directory, so gear.ini and lib/ are found when using --gear_db):
 
@@ -290,21 +292,22 @@ def load_gear_ensembl_ids(organism_ids):
     return known_ids
 
 
-def choose_ensembl_id(candidate_ids, known_ids=None):
+def choose_ensembl_ids(candidate_ids, known_ids=None):
     """
-    Picks one Ensembl ID for a gene that has several. An ID found in known_ids (gEAR's
-    gene table) wins; otherwise, or to break a tie, the highest ID wins. Newer Ensembl IDs
-    are numerically larger, and string comparison works because the IDs of one species
-    are zero-padded to the same length.
+    Picks the Ensembl IDs to use for a gene that has several: every ID found in known_ids
+    (gEAR's gene table), highest first, or, when gEAR knows none of them, just the highest
+    ID. Newer Ensembl IDs are numerically larger, and string comparison works because the
+    IDs of one species are zero-padded to the same length.
     """
     known_ids = known_ids or set()
-    return max(candidate_ids, key=lambda ensembl_id: (ensembl_id in known_ids, ensembl_id))
+    candidates = sorted(set(candidate_ids), reverse=True)
+    return [ensembl_id for ensembl_id in candidates if ensembl_id in known_ids] or candidates[:1]
 
 
 def load_ensembl_xrefs(fpath, taxon_ids, known_ensembl_ids=None):
     """
     Reads the Alliance gene cross-reference file and returns, for each taxon ID, a dict of
-    MOD gene ID -> Ensembl gene ID. Example rows (columns are tab-separated):
+    MOD gene ID -> list of Ensembl gene IDs. Example rows (columns are tab-separated):
 
     GeneID      GlobalCrossReferenceID      CrossReferenceCompleteURL   ResourceDescriptorPage      TaxonID
     HGNC:5      ENSEMBL:ENSG00000121410     http://www.ensembl.org/...  generic_cross_reference     NCBITaxon:9606
@@ -314,8 +317,8 @@ def load_ensembl_xrefs(fpath, taxon_ids, known_ensembl_ids=None):
     Some genes have more than one Ensembl ID. Human genes can have extra IDs for
     alternate haplotypes, and many rat genes have both an ENSRNOG00000... and an
     ENSRNOG00065... ID. Several MOD genes can also share one Ensembl ID. For a gene with
-    more than one, choose_ensembl_id() picks one, preferring IDs in known_ensembl_ids
-    (taxon ID -> set of IDs from gEAR's gene table) when given.
+    more than one, choose_ensembl_ids() keeps the ones in known_ensembl_ids (taxon ID -> set
+    of IDs from gEAR's gene table) when given, otherwise the highest.
     """
     print("Loading gene cross-reference file: {0}".format(fpath), file=sys.stderr)
 
@@ -336,15 +339,17 @@ def load_ensembl_xrefs(fpath, taxon_ids, known_ensembl_ids=None):
         candidates_by_gene = taxon_df.groupby("GeneID")["ensembl_id"].apply(list).to_dict()
         known_ids = known_ensembl_ids.get(taxon_id)
 
-        xrefs[taxon_id] = {gene_id: choose_ensembl_id(candidates, known_ids)
+        xrefs[taxon_id] = {gene_id: choose_ensembl_ids(candidates, known_ids)
                            for gene_id, candidates in candidates_by_gene.items()}
 
         multi_id_genes = [gene_id for gene_id, candidates in candidates_by_gene.items() if len(set(candidates)) > 1]
         message = "Taxon {0}: {1} genes with an Ensembl ID, {2} with more than one".format(
             taxon_id, len(candidates_by_gene), len(multi_id_genes))
         if known_ids is not None:
-            unresolved = [gene_id for gene_id in multi_id_genes if xrefs[taxon_id][gene_id] not in known_ids]
-            message += " ({0} of those have no ID in gEAR's gene table, so the highest ID was used)".format(len(unresolved))
+            unresolved = [gene_id for gene_id in multi_id_genes if xrefs[taxon_id][gene_id][0] not in known_ids]
+            several_known = [gene_id for gene_id in multi_id_genes if len(xrefs[taxon_id][gene_id]) > 1]
+            message += (" ({0} of those have no ID in gEAR's gene table, so the highest ID was used;"
+                        " {1} have several IDs in gEAR, and each gets a row)").format(len(unresolved), len(several_known))
         print(message, file=sys.stderr)
 
     return xrefs
@@ -382,7 +387,7 @@ def build_orthomap_df(orthomap_df, xrefs, tx1, tx2):
 
     Some genes in the orthology file have no Ensembl cross-reference (for example
     genes that are only provisional in Ensembl, like atoh1b in zebrafish). Those
-    rows are dropped.
+    rows are dropped. A gene with several Ensembl IDs gets a row for each.
     """
     pair_df = orthomap_df[(orthomap_df["query_taxon_id"] == str(tx1)) & (orthomap_df["target_taxon_id"] == str(tx2))].copy()
 
@@ -392,6 +397,7 @@ def build_orthomap_df(orthomap_df, xrefs, tx1, tx2):
     pair_df["gs2"] = pair_df["target_gene_symbol"]
 
     pair_df = pair_df.dropna(subset=["id1", "id2"])
+    pair_df = pair_df.explode("id1").explode("id2").reset_index(drop=True)
 
     return pair_df[["id1", "gs1", "id2", "gs2", "algorithms_match_count"]]
 
