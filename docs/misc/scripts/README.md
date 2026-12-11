@@ -254,6 +254,19 @@ Fixes issues with numeric column headers.
 
 **Use case**: Resolving upload errors from numeric headers
 
+#### `relabel_seurat_gene_order.py`
+
+One-off fix for #1421. Before the fix, RDS/Seurat uploads put the genes MyGene couldn't map (`Fake#` IDs) at the end of `var` while the expression matrix kept its order, so genes after the first unmapped one were labelled with another gene's values. The script reads the true order from the kept `www/datasets/<dataset_id>.rds` (row names, via `Rscript` and SeuratObject) and rewrites only the h5ad's `var` table in that order.
+
+```bash
+./relabel_seurat_gene_order.py <dataset_id> [<dataset_id> ...]          # dry run: reports what would change
+./relabel_seurat_gene_order.py <dataset_id> [<dataset_id> ...] --apply
+```
+
+With `--apply` it backs up the h5ad to `<dataset_id>.h5ad.pre1421.bak` (and refuses to run if that backup exists), and deletes the dataset's `.dups_removed.h5ad` and cached projections. Saved Single Cell Workbench analyses of the dataset are listed but not changed. `--rownames_file` takes row names exported beforehand instead of running `Rscript`.
+
+**Use case**: Fixing RDS-uploaded datasets affected by #1421, after talking to their owners
+
 ### Testing & Analysis
 
 #### `h5ad_test_read.py`
