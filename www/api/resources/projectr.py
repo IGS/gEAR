@@ -28,7 +28,7 @@ from flask import abort, request
 from flask_restful import Resource, inputs, reqparse
 from gear.analysis import SpatialAnalysis, get_analysis
 from gear.orthology import get_ortholog_file, map_dataframe_genes
-from gear.utils.gene_mapping import update_var_with_ensembl_ids, var_is_indexed_on_gene_symbols
+from gear.utils.gene_mapping import var_is_indexed_on_gene_symbols
 from gear.utils.job_coordination import release_lock_file, try_acquire_lock_file
 from gear.utils.resource_limits import catch_memory_error
 import google.auth.transport.requests
@@ -68,6 +68,12 @@ UNWEIGHTED_GENES_QUERY = """
     SELECT ensembl_id, gene_symbol, ensembl_release
       FROM gene
      WHERE organism_id = %s AND ensembl_id IS NOT NULL AND gene_symbol IN ({placeholders})
+"""
+
+GENE_LIST_ID_SYMBOLS_QUERY = """
+    SELECT DISTINCT ensembl_id, gene_symbol
+      FROM gene
+     WHERE organism_id = %s AND gene_symbol IS NOT NULL AND ensembl_id IN ({placeholders})
 """
 
 # limit of asynchronous tasks that can happen at a time
@@ -297,6 +303,49 @@ def create_new_uuid(*args) -> uuid.UUID:
     md5 = hashlib.md5(usedforsecurity=False)
     md5.update(uuid_str.encode("utf-8"))
     return uuid.UUID(md5.hexdigest())
+
+
+def index_symbols_on_gene_list_ids(var: pd.DataFrame, gene_list_ids, organism_id: int) -> pd.DataFrame:
+    """
+    For a dataset indexed on gene symbols: return a copy of its var where each symbol that
+    belongs to one of the gene list's IDs is replaced by that ID, so the two can match.
+
+    The gene list's IDs come from whichever annotation release (or orthology map) it was built
+    from, and the dataset's own release is unknown, so the symbols are matched to the list's
+    IDs rather than to a whole release. Symbols are compared case-insensitively. When several
+    of the list's IDs share a symbol, the first in gene_list_ids wins, as the list is already
+    in order of preference. Other rows keep their symbol. The dataset file is not changed.
+    """
+    gene_list_ids = list(dict.fromkeys(str(gene_id) for gene_id in gene_list_ids))
+    if not gene_list_ids:
+        return var
+
+    placeholders = ", ".join(["%s"] * len(gene_list_ids))
+    cnx = geardb.Connection()
+    cursor = cnx.get_cursor()
+    try:
+        cursor.execute(GENE_LIST_ID_SYMBOLS_QUERY.format(placeholders=placeholders), (organism_id, *gene_list_ids))
+        symbols_by_id = dict()
+        for gene_id, gene_symbol in cursor:
+            symbols_by_id.setdefault(gene_id, []).append(gene_symbol)
+    finally:
+        cursor.close()
+        cnx.close()
+
+    id_by_symbol = dict()
+    for gene_id in gene_list_ids:
+        for gene_symbol in symbols_by_id.get(gene_id, []):
+            id_by_symbol.setdefault(gene_symbol.upper(), gene_id)
+
+    # Each ID replaces one symbol only, so the index stays unique
+    new_index = []
+    for gene_symbol in var.index.astype(str):
+        gene_id = id_by_symbol.pop(gene_symbol.upper(), None)
+        new_index.append(gene_id if gene_id is not None else gene_symbol)
+
+    var = var.copy()
+    var.index = pd.Index(new_index, name=var.index.name)
+    return var
 
 
 def create_unweighted_loading_df(genecart: geardb.GeneCart) -> pd.DataFrame:
@@ -822,14 +871,13 @@ def projectr_callback(
 
     num_target_genes = adata.shape[1]
 
-    # Some older datasets are indexed on gene symbols. Map them to Ensembl IDs here, in memory
-    # only (the dataset file is not changed), so the gene list's IDs can match. Symbols the
-    # gene table doesn't know get an UNMAPPED_ ID and can't match.
+    # Some older datasets are indexed on gene symbols. Swap in the gene list's IDs for their
+    # symbols, in memory only (the dataset file is not changed), so the two can match.
     if var_is_indexed_on_gene_symbols(adata.var):
         try:
-            adata.var = update_var_with_ensembl_ids(adata.var, ds.organism_id, "UNMAPPED_")
+            adata.var = index_symbols_on_gene_list_ids(adata.var, loading_df.index, ds.organism_id)
         except Exception:
-            # No release matched, or the lookup failed: match on the symbols, which finds no common genes
+            # The lookup failed: match on the symbols, which finds no common genes
             traceback.print_exc(file=sys.stderr)
 
     # Keep the gene list rows whose ID the dataset has, then one row per gene list gene: the

@@ -687,3 +687,51 @@ def test_symbol_index_with_no_matching_release_still_reports_counts(mod, monkeyp
 
     assert status["result"]["num_common_genes"] == 0
     assert status["result"]["num_genecart_genes"] == 1
+
+
+# Chicken's gene table holds NCBI Gene IDs under release 104 and older Ensembl IDs under
+# releases 84-94. A 2023 dataset built on NCBI annotation matches release 104's symbols best,
+# but the mouse-to-chicken orthology map uses release 116 IDs.
+CHICKEN_MIXED_RELEASES = [
+    ("ENSGALG00000000011", 94, CHICKEN, "ATOH1"),
+    ("ENSGALG00000000012", 94, CHICKEN, "POU4F3"),
+    ("396001", 104, CHICKEN, "ATOH1"),
+    ("396002", 104, CHICKEN, "POU4F3"),
+    ("396003", 104, CHICKEN, "OTOF"),
+    ("396004", 104, CHICKEN, "CALB2"),
+    ("ENSGALG00010000011", 116, CHICKEN, "ATOH1"),
+    ("ENSGALG00010000012", 116, CHICKEN, "POU4F3"),
+]
+CHICKEN_NCBI_ERA_SYMBOLS = ["ATOH1", "POU4F3", "OTOF", "CALB2"]
+
+
+def test_symbol_index_matches_the_ids_the_gene_list_uses(mod, monkeypatch, tmp_path):
+    """A symbol-indexed chicken dataset whose symbols best match another release's IDs still matches the mouse list's release 116 orthologs."""
+    status, _ = run_projection(mod, monkeypatch, tmp_path, gene_rows=MOUSE_GENES + CHICKEN_MIXED_RELEASES,
+                               symbols=["Atoh1", "Pou4f3"], cart_organism=MOUSE,
+                               dataset_ids=CHICKEN_NCBI_ERA_SYMBOLS, dataset_symbols=CHICKEN_NCBI_ERA_SYMBOLS,
+                               dataset_organism=CHICKEN, orthomap_rows=MOUSE_TO_CHICKEN)
+
+    assert status["result"]["num_common_genes"] == 2
+    assert status["result"]["num_genecart_genes"] == 2
+
+
+def test_symbol_index_matches_same_species_list_from_several_releases(mod, monkeypatch, tmp_path):
+    """A chicken list whose symbols have IDs in several releases matches a symbol-indexed chicken dataset once per gene."""
+    status, _ = run_projection(mod, monkeypatch, tmp_path, gene_rows=CHICKEN_MIXED_RELEASES,
+                               symbols=["POU4F3", "OTOF"], dataset_ids=CHICKEN_NCBI_ERA_SYMBOLS,
+                               dataset_symbols=CHICKEN_NCBI_ERA_SYMBOLS, dataset_organism=CHICKEN)
+
+    assert status["result"]["num_common_genes"] == 2
+    assert status["result"]["num_genecart_genes"] == 2
+
+
+def test_symbol_index_matches_gene_list_symbols_in_another_case(mod, monkeypatch, tmp_path):
+    """A symbol-indexed dataset whose symbols differ in case from the gene table's still matches."""
+    dataset_symbols = ["Atoh1", "Pou4f3", "Otof"]
+    status, _ = run_projection(mod, monkeypatch, tmp_path, gene_rows=MOUSE_GENES + CHICKEN_116_GENES,
+                               symbols=["Atoh1", "Pou4f3"], cart_organism=MOUSE,
+                               dataset_ids=dataset_symbols, dataset_symbols=dataset_symbols,
+                               dataset_organism=CHICKEN, orthomap_rows=MOUSE_TO_CHICKEN)
+
+    assert status["result"]["num_common_genes"] == 2
