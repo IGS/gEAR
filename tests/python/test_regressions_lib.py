@@ -180,6 +180,44 @@ class TestStudySearchReadsRealStudyPages:
         assert "hiedra" in [hit.key for hit in hits]
 
 
+class TestSeuratGenesKeepTheirExpression:
+    """
+    RDS uploads map gene symbols to Ensembl IDs through MyGene. The new var must stay in the
+    matrix's column order, or genes after an unmapped one are given another gene's values.
+    """
+
+    @pytest.fixture
+    def seurat_uploader(self, monkeypatch):
+        """gear.seuratuploader imported with rpy2 (not installed for the tests) stubbed, and MyGene faked."""
+        import sys
+        from unittest import mock
+
+        for name in ("rpy2", "rpy2.rinterface_lib", "rpy2.rinterface_lib.callbacks",
+                     "rpy2.robjects", "rpy2.robjects.packages"):
+            monkeypatch.setitem(sys.modules, name, mock.MagicMock())
+        monkeypatch.delitem(sys.modules, "gear.seuratuploader", raising=False)
+        import gear.seuratuploader as seurat_uploader
+
+        # MyGene resolves A and B, not X; like MyGene, unresolved symbols are left out
+        known = {"A": "ENSMUSG00000000001", "B": "ENSMUSG00000000002"}
+        monkeypatch.setattr(seurat_uploader, "map_gene_symbols_via_mygene",
+                            lambda genes, taxid, verbose=False: {g: known[g] for g in genes if g in known})
+        return seurat_uploader
+
+    def test_unmapped_gene_in_the_middle_keeps_gene_order(self, seurat_uploader):
+        """Regression for #1421: after Ensembl mapping, each gene symbol still labels its own expression column, even when an unmapped gene comes before mapped ones."""
+        import anndata
+        import numpy as np
+
+        values = {"A": 1.0, "X": 100.0, "B": 2.0}
+        adata = anndata.AnnData(X=np.array([list(values.values())], dtype=np.float32),
+                                var=pd.DataFrame(index=list(values)))
+
+        result = seurat_uploader.genes_to_ensembl(adata, "10090")
+
+        assert result.var["gene_symbol"].tolist() == ["A", "X", "B"]
+        assert dict(zip(result.var["gene_symbol"], result.X[0])) == values
+        assert dict(zip(result.var["gene_symbol"], result.var.index))["B"] == "ENSMUSG00000000002"
 # ---------------------------------------------------------------- #1385 dataset.math_default no longer read
 
 

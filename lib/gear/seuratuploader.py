@@ -184,15 +184,16 @@ def genes_to_ensembl(adata, taxid=None):
     genes = adata.var.index.tolist()
     ensembl_mapping_dict = map_gene_symbols_via_mygene(genes, taxid, verbose=True)
 
+    # Build the IDs in the original gene order: var is matched to the matrix's columns by position
+    ensembl_ids = []
     count = 0
     for gene in genes:
         if gene not in ensembl_mapping_dict:
             ensembl_mapping_dict[gene] = f"Fake{count}"
             count += 1
+        ensembl_ids.append(ensembl_mapping_dict[gene])
 
-    adata.var = pd.DataFrame(
-        index=list(ensembl_mapping_dict.values()), data={"gene_symbol": list(ensembl_mapping_dict.keys())}
-    )
+    adata.var = pd.DataFrame(index=ensembl_ids, data={"gene_symbol": genes})
     return adata
 
 
