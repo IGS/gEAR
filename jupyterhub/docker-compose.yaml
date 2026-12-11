@@ -1,0 +1,28 @@
+services:
+  jupyterhub:
+    build:
+      context: .
+      dockerfile: images/hub/Dockerfile
+    image: gear-jupyterhub:5.4.4
+    container_name: gear-jupyterhub
+    restart: unless-stopped
+    ports:
+      # Only reachable from this host; Apache proxies public traffic to it
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./jupyterhub_config.py:/srv/jupyterhub/jupyterhub_config.py:ro
+      - ./gear_auth.py:/srv/jupyterhub/gear_auth.py:ro
+      - ./state/hub-data:/data
+      - ./userhomes:/srv/jupyterhub/userhomes
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${HOST_DATASETS_ROOT}:${HOST_DATASETS_ROOT}:ro
+      - ./notebooks:/srv/jupyterhub/notebooks:ro
+    environment:
+      JUPYTERHUB_CRYPT_KEY: "${JUPYTERHUB_CRYPT_KEY}"
+      GEAR_LAUNCH_SECRET: "${GEAR_LAUNCH_SECRET}"
+      HUB_PUBLIC_BASE_URL: "${HUB_PUBLIC_BASE_URL}"
+      HOST_JUPYTERHUB_ROOT: "${HOST_JUPYTERHUB_ROOT}"
+      HOST_DATASETS_ROOT: "${HOST_DATASETS_ROOT}"
+      HOST_SPAWNER_CPU_LIMIT: "${HOST_SPAWNER_CPU_LIMIT}"
+      HOST_SPAWNER_MEM_LIMIT: "${HOST_SPAWNER_MEM_LIMIT}"
+    command: ["jupyterhub", "-f", "/srv/jupyterhub/jupyterhub_config.py"]

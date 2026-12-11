@@ -162,7 +162,8 @@ class Dataset(types.SimpleNamespace):
         spec = next((d for d in _SPEC.get("datasets", []) if d.get("id") == kwargs.get("id")), {})
         defaults = {"is_downloadable": 1, "is_public": 1, "dtype": "single-cell-rnaseq", "title": "A dataset",
                     "ldesc": None, "pubmed_id": None, "geo_id": None, "organism_id": 1, "owner_id": None,
-                    "share_id": None, "schematic_image": None, "load_status": "completed"}
+                    "share_id": None, "schematic_image": None, "load_status": "completed",
+                    "log_transformation": None}
         merged = {**defaults, **spec, **kwargs}
         super().__init__(**merged)
 
@@ -470,10 +471,6 @@ class GeneCartCollection:
         return self._select("get_by_share_ids", lambda s: s.get("share_id") in (share_ids or []))
 
 
-_MULTIGENE_PLOT_TYPES = ("dotplot", "heatmap", "mg_violin", "quadrant", "volcano", "mg_tsne_static",
-                         "mg_umap_static", "mg_pca_static")
-
-
 class _AcctLayoutMember(types.SimpleNamespace):
     """A layout member (geardb.LayoutDisplay); save() logs the grid position it would store."""
 
@@ -495,8 +492,11 @@ class LayoutDisplay(_AcctLayoutMember):
                          start_row=start_row, grid_height=grid_height)
 
     def get_is_multigene(self):
+        # Same rule as the real LayoutDisplay. Imported here because this fake can load before the CGI puts lib/ on sys.path.
+        from gear import plot_types
+
         display = get_display_by_id(self.display_id)
-        self.is_multigene = display.get("plot_type") in _MULTIGENE_PLOT_TYPES if display else None
+        self.is_multigene = plot_types.is_multigene(display.get("plot_type")) if display else None
 
 
 def _layout_all_members(layout):
@@ -557,6 +557,11 @@ class LayoutCollection:
 
     def get_by_share_id(self, share_id=None):
         return self._select("get_by_share_id", lambda s: bool(share_id) and s.get("share_id") == share_id)
+
+    def get_by_share_ids(self, share_ids=None):
+        found = {layout.share_id: layout
+                 for layout in self._select("get_by_share_ids", lambda s: s.get("share_id") in (share_ids or []))}
+        return [found[share_id] for share_id in share_ids or [] if share_id in found]
 
 
 def get_default_display(user_id, dataset_id, is_multigene=0):

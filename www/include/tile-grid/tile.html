@@ -106,6 +106,14 @@
                                     <span>Multi-gene Displays</span>
                                 </span>
                             </a>
+                            <a class="dropdown-item" data-tool="jupyter-notebook">
+                                <span class="icon-text">
+                                    <span class="icon">
+                                        <i class="mdi mdi-24px mdi-notebook"></i>
+                                    </span>
+                                    <span>Jupyter Notebook</span>
+                                </span>
+                            </a>
                             <hr class="dropdown-divider">
                             <a class="dropdown-item" data-tool="download-bundle">
                                 <span class="icon-text">
@@ -306,6 +314,112 @@
                     </span>
                     <span>Copy to clipboard</span>
                 </button>
+            </section>
+        </div>
+    </div>
+</template>
+
+<template id="tmpl-tile-grid-jupyter-notebook-modal">
+    <div class="modal js-jupyter-notebook-modal">
+        <div class="modal-background"></div>
+        <div class="modal-card gear-notebook-browser">
+            <header class="modal-card-head">
+                <p class="modal-card-title">Open in a Jupyter notebook</p>
+                <button class="delete" aria-label="close"></button>
+            </header>
+            <section class="modal-card-body">
+                <p class="mb-3">
+                    Choose a ready-made analysis to run on
+                    <strong class="js-notebook-dataset-title"></strong>
+                    <span class="tag is-light ml-1 js-notebook-dataset-type"></span>
+                </p>
+                <details class="box p-3 mb-3 gear-notebook-datasets js-notebook-datasets is-hidden">
+                    <summary class="is-clickable is-size-7">
+                        <strong>Include other datasets from this profile</strong>
+                        <span class="has-text-grey js-notebook-dataset-summary" aria-live="polite"></span>
+                    </summary>
+                    <p class="is-size-7 has-text-grey mt-2 mb-1 js-notebook-dataset-limit"></p>
+                    <div class="gear-notebook-dataset-list js-notebook-dataset-list"></div>
+                </details>
+                <div class="field">
+                    <p class="control has-icons-left">
+                        <input class="input js-notebook-search" type="search" placeholder="Search by topic, tool or keyword (e.g. clustering, Seurat, pseudotime)" aria-label="Search notebooks">
+                        <span class="icon is-left"><i class="mdi mdi-magnify"></i></span>
+                    </p>
+                </div>
+                <div class="is-flex is-flex-wrap-wrap is-align-items-center is-justify-content-space-between mb-3 gear-notebook-filters">
+                    <div class="buttons has-addons mb-0 js-notebook-language-filter" role="group" aria-label="Filter by language">
+                        <button class="button is-small is-selected is-primary mb-0" data-language="all">All</button>
+                        <button class="button is-small mb-0" data-language="python">
+                            <span class="icon"><i class="mdi mdi-language-python"></i></span><span>Python</span>
+                        </button>
+                        <button class="button is-small mb-0" data-language="r">
+                            <span class="icon"><i class="mdi mdi-language-r"></i></span><span>R</span>
+                        </button>
+                    </div>
+                    <label class="checkbox is-size-7">
+                        <input type="checkbox" class="js-notebook-suited-only">
+                        Only notebooks suited to this dataset
+                    </label>
+                </div>
+                <div class="js-notebook-tag-filter tags mb-3" aria-label="Filter by topic"></div>
+                <p class="is-size-7 has-text-grey mb-2 js-notebook-count" aria-live="polite"></p>
+                <div class="js-notebook-list gear-notebook-list">
+                    <p class="has-text-grey js-notebook-loading">
+                        <span class="icon"><i class="mdi mdi-loading mdi-spin"></i></span> Loading notebooks...
+                    </p>
+                </div>
+            </section>
+            <footer class="modal-card-foot is-size-7 has-text-grey">
+                <p>Notebooks open in a new tab with the chosen datasets available read-only. Your copies are kept in <code>gear_notebooks/</code> in your notebook home, and results are saved to <code>results/</code>.</p>
+            </footer>
+        </div>
+    </div>
+</template>
+
+<template id="tmpl-tile-grid-jupyter-notebook-item">
+    <article class="box p-4 mb-3 gear-notebook-item">
+        <div class="is-flex is-justify-content-space-between is-align-items-flex-start">
+            <div class="mr-3">
+                <p class="mb-1">
+                    <strong class="js-title"></strong>
+                    <span class="tag is-rounded ml-1 js-language"></span>
+                    <span class="tag is-rounded is-white has-text-grey js-level"></span>
+                </p>
+                <p class="is-size-7 mb-1 js-summary"></p>
+                <p class="is-size-7 has-text-warning-dark mb-1 is-hidden js-suitability">
+                    <span class="icon is-small"><i class="mdi mdi-information-outline"></i></span>
+                    <span class="js-suitability-text"></span>
+                </p>
+                <p class="is-size-7 has-text-link-dark mb-1 is-hidden js-needs-datasets">
+                    <span class="icon is-small"><i class="mdi mdi-database-plus-outline"></i></span>
+                    <span class="js-needs-datasets-text"></span>
+                </p>
+                <div class="tags mb-1 js-tools"></div>
+                <details class="is-size-7">
+                    <summary class="has-text-link is-clickable">More about this notebook</summary>
+                    <p class="mt-1 js-description"></p>
+                </details>
+            </div>
+            <button class="button is-small is-primary js-open">
+                <span class="icon"><i class="mdi mdi-open-in-new"></i></span>
+                <span>Open</span>
+            </button>
+        </div>
+    </article>
+</template>
+
+<template id="tmpl-tile-grid-jupyter-notebook-login-required-modal">
+    <div class="modal js-jupyter-notebook-login-modal">
+        <div class="modal-background"></div>
+        <div class="modal-card">
+            <header class="modal-card-head">
+                <p class="modal-card-title">Login Required</p>
+                <button class="delete" aria-label="close"></button>
+            </header>
+            <section class="modal-card-body">
+                <p class="mb-4">You must be logged in to use the Jupyter Notebook feature.</p>
+                <p class="mb-4">Please <a href="#" class="js-trigger-navbar-login has-text-info has-text-weight-bold" data-dismiss-modal="true">log in</a> or <a href="./create_account.html" class="has-text-info has-text-weight-bold">create an account</a> to get started.</p>
             </section>
         </div>
     </div>

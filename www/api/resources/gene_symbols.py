@@ -8,7 +8,7 @@ import geardb
 from flask import Response, request
 from flask_restful import Resource
 
-from .common import get_adata_shadow, get_spatial_adata
+from .common import get_adata_shadow, get_spatial_adata, log_exception
 
 
 def text_response(body: str, status: int = 200) -> Response:
@@ -71,12 +71,14 @@ class GeneSymbols(Resource):
                 "success": -1,
                 'message': message
             }
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not load the genes for dataset {ds.id}:")
+            message = "Could not load the genes for this dataset."
             if as_text:
-                return text_response(str(e), 400)
+                return text_response(message, 400)
             return {
                 "success": -1,
-                'message': str(e)
+                'message': message
             }
 
         if as_text:

@@ -122,6 +122,10 @@ class BaseSpatialViewer(pn.viewable.Viewer):
                     if value is not None:
                         setattr(self.settings, bound, float(value))
 
+            # The expression scale, set by the gEAR API when it is known (#1406)
+            if 'scale_label' in args:
+                self.settings.scale_label = get_arg('scale_label')
+
             if 'nosave' in args:
                 nosave = get_arg('nosave', True)
                 if nosave is not None:
@@ -315,6 +319,10 @@ class BaseSpatialViewer(pn.viewable.Viewer):
         # Include expression clip if it exists
         if self.settings.expression_min_clip is not None:
             state["expression_min_clip"] = self.settings.expression_min_clip
+
+        # Keep the expression scale on the colorbars of downloaded HTML exports (#1406)
+        if self.settings.scale_label:
+            state["scale_label"] = self.settings.scale_label
 
         # Include user-defined colorbar bounds if they exist
         if self.settings.vmin is not None:
@@ -678,7 +686,8 @@ class CondensedSpatialViewer(BaseSpatialViewer):
         # Generate base plots
         expr_plot = create_spatial_plot(self.expression_df, y_col="y_plot", color_col='raw_value',
                                         cmap=self.expression_cmap, title=f"Expression: {self.current_gene}",
-                                        cbar_min=self.cbar_min, cbar_max=self.cbar_max, radius=self.marker_radius)
+                                        cbar_min=self.cbar_min, cbar_max=self.cbar_max, radius=self.marker_radius,
+                                        scale_label=self.settings.scale_label)
         cluster_plot = create_spatial_plot(self.clusters_df, y_col="y_plot", color_col='clusters',
                                         cmap=self.cluster_cmap, is_categorical=True, title="Clusters",
                                         category_renderers=category_renderers, radius=self.marker_radius)
@@ -785,7 +794,8 @@ class ExpandedSpatialViewer(BaseSpatialViewer):
             self.umap_row_container = pn.Row(expr_umap_pane, cluster_umap_pane, umap_legend_container, sizing_mode='stretch_width')
 
             ### Violin
-            violin_base = create_violin_plot(self.df, y_col='raw_value', group_col='clusters', cmap=self.cluster_cmap, title=f"Expression Distribution: {self.current_gene} by Cluster")
+            violin_base = create_violin_plot(self.df, y_col='raw_value', group_col='clusters', cmap=self.cluster_cmap, title=f"Expression Distribution: {self.current_gene} by Cluster",
+                                             scale_label=self.settings.scale_label)
             self.violin_row_container = pn.Row(violin_base, sizing_mode='stretch_width')
 
             return pn.Column(
@@ -812,7 +822,8 @@ class ExpandedSpatialViewer(BaseSpatialViewer):
         expr_plot = create_spatial_plot(self.expression_df, y_col="y_plot", color_col='raw_value',
                                         cmap=self.expression_cmap, title=f"Expression: {self.current_gene}",
                                         cbar_min=self.cbar_min, cbar_max=self.cbar_max, min_height=EXPANDED_PLOT_MIN_HEIGHT,
-                                        min_width=EXPANDED_PLOT_MIN_WIDTH, radius=self.marker_radius)
+                                        min_width=EXPANDED_PLOT_MIN_WIDTH, radius=self.marker_radius,
+                                        scale_label=self.settings.scale_label)
         cluster_plot = create_spatial_plot(self.clusters_df, y_col="y_plot", color_col='clusters',
                                         cmap=self.cluster_cmap, is_categorical=True, title="Clusters",
                                         category_renderers=category_renderers, min_height=EXPANDED_PLOT_MIN_HEIGHT,
@@ -834,7 +845,8 @@ class ExpandedSpatialViewer(BaseSpatialViewer):
         umap_category_renderers = {}
         expr_umap = create_umap_plot(
             self.umap_df, color_col='raw_value', cmap=self.expression_cmap, is_categorical=False,
-            title=f"{self.current_gene} Expression", cbar_min=self.cbar_min, cbar_max=self.cbar_max, radius=self.umap_marker_radius
+            title=f"{self.current_gene} Expression", cbar_min=self.cbar_min, cbar_max=self.cbar_max, radius=self.umap_marker_radius,
+            scale_label=self.settings.scale_label
             )
         cluster_umap = create_umap_plot(
             self.umap_df, color_col='clusters', cmap=self.cluster_cmap, is_categorical=True,

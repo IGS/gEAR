@@ -29,7 +29,7 @@ from flask import request
 from flask_restful import Resource
 from werkzeug.utils import secure_filename
 
-from .common import create_projection_adata, parse_color_bounds
+from .common import create_projection_adata, log_exception, parse_color_bounds
 
 TWO_LEVELS_UP = 2
 ABS_PATH_WWW = Path(__file__).resolve().parents[TWO_LEVELS_UP]  # web-root dir
@@ -41,6 +41,7 @@ PROJECTIONS_BASE_DIR = ABS_PATH_WWW.joinpath("projections")
 GEAR_ROOT = ABS_PATH_WWW.parent
 LIB_PATH = GEAR_ROOT.joinpath("lib")
 sys.path.append(str(LIB_PATH))
+from gear.expression_scale import expression_scale
 from gear.spatialhandler import SPATIALTYPE2CLASS
 
 if typing.TYPE_CHECKING:
@@ -405,7 +406,8 @@ class SpatialPanel(Resource):
         expression_min_clip, vmin, vmax, disable_save, and x/y range start/end.
 
         Returns:
-            dict: "script" (embed script or None), "success", and "message".
+            dict: "script" (embed script or None), "success", and "message"; on success also
+            "expression_scale" (from gear.expression_scale, None for a projection or an unknown scale).
         """
 
         req = request.get_json()
@@ -488,6 +490,13 @@ class SpatialPanel(Resource):
             response["message"] = "Invalid gene symbol."
             return response
 
+        # The viewer titles its expression colorbars with the scale (#1406). Projections show pattern
+        #  weights, not expression, and an unknown scale gets no label rather than a guess.
+        dataset = geardb.get_dataset_by_id(dataset_id)
+        scale = None if projection_id or not dataset else expression_scale(dataset.log_transformation)
+        if scale:
+            config["scale_label"] = scale["label"]
+
         DATASET_DIR = PANEL_CSV_CACHE_DIR / dataset_id
         DATASET_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -528,8 +537,9 @@ class SpatialPanel(Resource):
                         print(f"Image extraction failed for {dataset_id}, see {error_log_path}", file=sys.stderr)
             else:
                 message += "Dataset spatial type does not support image generation. "
-        except Exception as e:
-            response["message"] = f"Error preparing data image: {e}"
+        except Exception:
+            log_exception(f"Could not prepare the spatial image for dataset {dataset_id}:")
+            response["message"] = "Could not prepare the spatial image for this dataset."
             return response
 
         try:
@@ -551,15 +561,18 @@ class SpatialPanel(Resource):
                 gene_df.to_csv(csv_path, index=False)
 
             config["filename"] = str(csv_path.name)
-        except Exception as e:
-            response["message"] = f"Error preparing data markers: {e}"
+        except Exception:
+            log_exception(f"Could not prepare the spatial markers for dataset {dataset_id}:")
+            response["message"] = "Could not prepare the spatial data for this gene."
             return response
 
         # Generate the script to load the Panel app with the prepared data
         try:
             response["script"]  = get_viewer_script(is_zoomed, config)
             response["success"] = 1
-        except Exception as e:
-            response["message"] += f" Error generating viewer script: {e}"
+            response["expression_scale"] = scale
+        except Exception:
+            log_exception(f"Could not generate the spatial viewer script for dataset {dataset_id}:")
+            response["message"] += " Could not start the spatial viewer."
 
         return response

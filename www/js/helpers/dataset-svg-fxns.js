@@ -9,6 +9,13 @@ const NA_FIELD_PLACEHOLDER = -0.012345679104328156;
 const NA_FIELD_COLOR = '#808080';
 
 /**
+ * Returns " (log2)", " (natural log)", etc. to append to a legend title, or "" when the scale is unknown.
+ * @param {Object} chartData - The SVG data response, whose expression_scale names the scale (#1406).
+ * @returns {string}
+ */
+const legendScaleSuffix = (chartData) => chartData?.expression_scale ? ` (${chartData.expression_scale.label})` : "";
+
+/**
  * Color the SVG based on the chart data and plot configuration.
  * @param {Object} chartData - The data for the chart.
  * @param {string} datasetId - The ID of the dataset.
@@ -30,6 +37,7 @@ export const colorSVG = async (chartData, datasetId, plotConfig, containerInfo, 
     const {data: expression} = chartData;
 
     const [scoringMethodUsed, score] = getScoreObject(chartData, svgScoringMethod);
+    const scaleSuffix = legendScaleSuffix(chartData);
 
     const imageContainer = containerInfo.imageContainer
     if (!imageContainer) {
@@ -99,12 +107,12 @@ export const colorSVG = async (chartData, datasetId, plotConfig, containerInfo, 
                     title = "Expression";
             }
             // Draw the legend
-            drawSVGLegend([lowColor, midColor, highColor], containerInfo, title, score);
+            drawSVGLegend([lowColor, midColor, highColor], containerInfo, title + scaleSuffix, score);
             return;
         }
         if (scoringMethodUsed === 'tissue') {
             const geneSymbol = chartData.scores.gene.gene
-            createTissueColorMapping(paths, svgDiv, expression, score, lowColor, midColor, highColor, containerInfo, geneSymbol);
+            createTissueColorMapping(paths, svgDiv, expression, score, lowColor, midColor, highColor, containerInfo, geneSymbol, scaleSuffix);
         } else {
             throw new Error(`Invalid svg scoring method ${scoringMethodUsed}.`);
         }
@@ -373,8 +381,9 @@ const createSingleScaleColorMapping = (paths, svgDiv, expression, score, lowColo
  * @param {string} highColor - Color representing the highest expression value.
  * @param {Object} containerInfo - Information about the SVG container.
  * @param {string} geneSymbol - Gene symbol being visualized.
+ * @param {string} [scaleSuffix=""] - Expression scale to append to the legend title, e.g. " (log2)".
  */
-const createTissueColorMapping = (paths, svgDiv, expression, score, lowColor, midColor, highColor, containerInfo, geneSymbol) => {
+const createTissueColorMapping = (paths, svgDiv, expression, score, lowColor, midColor, highColor, containerInfo, geneSymbol, scaleSuffix="") => {
     // tissue scope
     const tissues = Object.keys(score);
     const color = {};
@@ -490,7 +499,7 @@ const createTissueColorMapping = (paths, svgDiv, expression, score, lowColor, mi
 
                 const tissueScore = {min: score[tissue].min, max: score[tissue].max};
 
-                const title = "Tissue-level expression";
+                const title = `Tissue-level expression${scaleSuffix}`;
                 // draw legend for this tissue class
                 drawSVGLegend([lowColor, midColor, highColor], containerInfo, title, tissueScore);
             });

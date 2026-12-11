@@ -9,6 +9,7 @@ import base64
 import json
 import sys  # for debug prints
 
+import gear.metadata_fields as mf
 import gear.mg_plotting as mg
 import geardb
 import numpy as np
@@ -17,62 +18,22 @@ import scipy.sparse
 from flask import request
 from flask_restful import Resource
 from gear.colorblind import CONTINUOUS_CMAP
+from gear.expression_scale import expression_scale
+from gear.legacy_log10_datasets import LOG10_TRANSFORMED_DATASETS
 from gear.mg_plotting import PlotError
 from gear.utils.resource_limits import catch_memory_error
 from plotly.utils import PlotlyJSONEncoder
 
 from .common import (
+    DATASET_LOAD_ERROR,
     clip_expression_values,
     create_projection_adata,
     get_adata_from_analysis,
     get_spatial_adata,
+    log_exception,
     order_by_time_point,
     parse_color_bounds,
 )
-
-# SAdkins - 2/15/21 - This is a list of datasets already log10-transformed where if selected will use log10 as the default dropdown option
-# This is meant to be a short-term solution until more people specify their data is transformed via the metadata
-LOG10_TRANSFORMED_DATASETS = [
-"320ca057-0119-4f32-8397-7761ea084ed1"
-, "df726e89-b7ac-d798-83bf-2bd69d7f3b52"
-, "bad48d04-db27-26bc-2324-e88506f751fd"
-, "dbd715bf-778a-4923-6fe7-c587987cdb00"
-, "c8d99d13-394f-a87f-5d3a-395968fdb619"
-, "bee735e5-d180-332c-7892-dd751dd76bb8"
-, "c4f16a12-9e98-47be-4335-b8321282919e"
-, "17a07bf4-b41a-d9c3-9aa7-b4729390f57a"
-, "6a0a2bca-0f86-59d0-4e3d-4457be3a71ff"
-, "39e01b71-415f-afa7-0c64-f0e996be0fb7"
-, "6482c608-a6bd-d8b1-6bc1-5b53c34ed61c"
-, "0c5a4c18-c2a9-930c-6e52-ef411f54eb67"
-, "3c02d449-61ab-4bcd-f100-5f5937b1794e"
-, "23e3797f-3016-8142-cbe8-69b03131ad95"
-, "b16eeb8d-d68e-c7c9-9dc9-a3f4821e9192"
-, "b96f448a-315d-549d-6e8a-83cdf1ce1b5c"
-, "b0420910-a0fa-e920-152d-420b6275d3af"
-, "f1ce4e63-3577-8020-8307-e88f1fb98953"
-, "2f79f784-f7f7-7dc3-9b3e-4c87a4346d91"
-, "c32835d3-cac4-bb0e-a90a-0b41dec6617a"
-, "48bab518-439e-4a17-b868-6b225abf2c73"    # Carlo dataset
-, "1b12dde9-1762-7564-8fbd-1b07b750505f"
-, "a2dd9f06-5223-0779-8dfc-8dce7a3897e1"
-, "f7de7db2-b4cb-ebe3-7f1f-b278f46f1a7f"
-, "e34fa5c6-1083-cacb-eedf-23f59f2e005f"
-, "0c5fb6b0-31ab-6bfc-075d-76756ccd56b4"
-, "a183b2e6-ab38-458a-52a6-5eb014d073da"
-, "c4f16a12-9e98-47be-4335-b8321282919e"
-, "2a25e445-2776-8913-076f-9a147a43e8b4"
-, "2786d849-f11c-2de6-b22e-12c940aafe07"
-, "2e3423b3-74db-d436-8357-abb3031d47e9"
-, "4cb2ac62-c283-86a9-83cb-2c1b381948f2"
-, "d0659d69-1a33-8b84-252c-f7ded46aa3d6"
-, "cee5325d-434f-fefe-d2e6-e0be39421951"    # Unsure if log2 or log10 but necessary for correct output
-, "34f8f131-8158-db83-7df9-db9003797dff"    # same as above
-, "7ddb4965-e710-faf7-ee26-4ce95d7602a8"    # same as above
-, "f122cac5-c79f-8ea2-166e-42415916db11"    # ""
-, "173ab634-a2b1-87bc-f1ef-d288de0bcd1a"    # ""
-, "80eadbe6-49ac-8eaf-f2fb-e07706cf117b"    # HRP dataset
-]
 
 CLUSTER_LIMIT = 5000
 
@@ -155,8 +116,8 @@ class MGPlotlyData(Resource):
             fdr_cutoff = _number_param(req, "fdr_cutoff", 0.05)
             # Volcano plot options
             pval_threshold = _number_param(req, "pvalue_threshold", 0.05)
-            lower_logfc_threshold = _number_param(req, "lower_logfc_threshold", -2)
-            upper_logfc_threshold = _number_param(req, "upper_logfc_threshold", 2)
+            lower_logfc_threshold = _number_param(req, "lower_logfc_threshold", -1)
+            upper_logfc_threshold = _number_param(req, "upper_logfc_threshold", 1)
         except PlotError as pe:
             return {
                 'success': -1,
@@ -205,10 +166,11 @@ class MGPlotlyData(Resource):
                 "success": -1,
                 'message': "No dataset file found."
             }
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not load dataset {ds.id} for a multigene plot:")
             return {
                 "success": -1,
-                'message': str(e)
+                'message': DATASET_LOAD_ERROR
             }
 
         # Apply transformations
@@ -238,11 +200,28 @@ class MGPlotlyData(Resource):
                 "message": "There are no categorical-datatype conditions found in this dataset."
             }
 
-        # Ensure datasets are not doubly log-transformed
-        # In the case of projection inputs, we don't want to log-transform either
-        is_log10 = False
-        if dataset_id in LOG10_TRANSFORMED_DATASETS or projection_id:
-            is_log10 = True
+        # Ensure datasets are not doubly log-transformed (#1385). log_base is the log scale the values
+        #  are already on ("e", "2" or "10"), or None for unlogged values, which the plots log2(x+1)-transform.
+        stored_log_transformation = ds.log_transformation
+        if stored_log_transformation is None and dataset_id in LOG10_TRANSFORMED_DATASETS:
+            stored_log_transformation = "log10 transformation"
+        log_base = mf.LOG_BASE_NAMES.get(stored_log_transformation)
+        de_log_base = log_base
+
+        # Scale of the plotted expression values, named in the dot plot, heatmap and violin labels (#1406).
+        #  Unlogged values are log2(x+1)-transformed by those plots, so their scale is an applied log2.
+        #  Volcano and quadrant plots show fold changes instead, so they report no scale.
+        scale = None
+        if plot_type in ["dotplot", "heatmap", "mg_violin"]:
+            scale = expression_scale(stored_log_transformation, applied_log_base="2")
+
+        # Projected pattern weights aren't expression values, so they are never transformed ("10" only
+        #  skips the log2 step), have no expression scale to label, and go to the differential
+        #  expression tests as they are ("e" needs no conversion to natural log).
+        if projection_id:
+            log_base = "10"
+            de_log_base = "e"
+            scale = None
 
         success = 1
         message = ""
@@ -442,7 +421,7 @@ class MGPlotlyData(Resource):
                     , query_val
                     , ref_val
                     , de_test_algo
-                    , is_log10
+                    , de_log_base
                     , use_adj_pvals
                     , pval_threshold
                     , [lower_logfc_threshold, upper_logfc_threshold]
@@ -492,7 +471,7 @@ class MGPlotlyData(Resource):
                         , fc_cutoff
                         , fdr_cutoff
                         , include_zero_fc
-                        , is_log10
+                        , de_log_base
                         )
             except PlotError as pe:
                 return {
@@ -565,8 +544,8 @@ class MGPlotlyData(Resource):
                 colorscale = CONTINUOUS_CMAP
 
             try:
-                fig = mg.create_dot_plot(df, groupby_filters, is_log10, title, colorscale, reverse_colorscale,
-                                         non_interactive=return_image, vmin=vmin, vmax=vmax)
+                fig = mg.create_dot_plot(df, groupby_filters, log_base, title, colorscale, reverse_colorscale,
+                                         non_interactive=return_image, vmin=vmin, vmax=vmax, expression_scale=scale)
             except PlotError as pe:
                 return {
                     'success': -1,
@@ -666,7 +645,7 @@ class MGPlotlyData(Resource):
                 fig = mg.create_heatmap(df
                     , groupby_filters
                     , clusterbar_fields
-                    , is_log10
+                    , log_base
                     , cluster_obs
                     , cluster_genes
                     , flip_axes
@@ -681,6 +660,7 @@ class MGPlotlyData(Resource):
                     , colorblind=bool(colorblind_mode)
                     , vmin=vmin
                     , vmax=vmax
+                    , expression_scale=scale
                     )
             except PlotError as pe:
                 return {
@@ -730,10 +710,11 @@ class MGPlotlyData(Resource):
 
             fig = violin_func(df
                 , groupby_filters
-                , is_log10
+                , log_base
                 , colorscale
                 , reverse_colorscale
                 , non_interactive=return_image
+                , expression_scale=scale
                 )
 
             # Add jitter-based args (to make beeswarm plot)
@@ -824,6 +805,7 @@ class MGPlotlyData(Resource):
                 , "message": message
                 , "image": img_b64
                 , "image_format": image_format
+                , "expression_scale": scale
             }
 
 
@@ -834,4 +816,5 @@ class MGPlotlyData(Resource):
             "success": success
             , "message": message
             , 'plot_json': json.loads(plot_json)
+            , "expression_scale": scale
         }

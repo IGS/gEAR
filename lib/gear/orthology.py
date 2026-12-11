@@ -143,39 +143,38 @@ def map_dataframe_genes(orig_df: pd.DataFrame, orthomap_file: Path):
     """
     Maps the genes in the original DataFrame to their orthologous genes based on the orthology mapping file.
 
+    A gene can map to several IDs: several orthologs, or one ortholog under each of the IDs
+    gEAR knows for it (a dataset uses the IDs of the annotation release it was built on).
+    Every one is kept as its own row, a copy of the original row, so the caller can keep the
+    one its dataset has (#1416). A gene's rows are ordered by algorithms_match_count, highest
+    first, and keep the order of the original rows.
+
+    Genes with no ortholog in the file keep their original ID.
+
     Args:
-        orig_df (pd.DataFrame): The original DataFrame containing gene data.
+        orig_df (pd.DataFrame): The original DataFrame, indexed by gene ID.
         orthomap_file (Path): The path to the orthology mapping file.
 
     Returns:
-        pd.DataFrame: The DataFrame with the genes mapped to their orthologous genes.
+        pd.DataFrame: A DataFrame indexed by the orthologous gene IDs, with the original columns.
     """
-
     orthology_df = create_orthology_df(orthomap_file)
+    matches = orthology_df[["id1", "id2", "algorithms_match_count"]].rename(
+        columns={"id1": "_id1", "id2": "_id2", "algorithms_match_count": "_match_count"}
+    )
 
-    # NOTE: Not all genes can be mapped. Unmappable genes do not change in the original DataFrame.
+    mapped_df = orig_df.copy()
+    mapped_df["_id1"] = orig_df.index
+    mapped_df["_row_order"] = range(len(orig_df))
+    mapped_df = mapped_df.merge(matches, on="_id1", how="left")
 
-    def get_best_match(gene_id: str) -> str:
-        """
-        Get the best match for the given gene ID based on the orthology mapping.
+    # Unmappable genes keep their original ID
+    mapped_df["_id2"] = mapped_df["_id2"].fillna(mapped_df["_id1"])
+    mapped_df = mapped_df.sort_values(["_row_order", "_match_count"], ascending=[True, False], kind="stable")
 
-        Args:
-            gene_id (str): The gene ID to find the best match for.
-
-        Returns:
-            str: The best matching gene ID or the original gene ID if no match is found.
-        """
-        matches = orthology_df[orthology_df["id1"] == gene_id]
-        if matches.empty:
-            return gene_id
-
-        best_match = matches.sort_values(by="algorithms_match_count", ascending=False).iloc[0] # type: ignore
-        return best_match["id2"]
-
-    # Rename orig_df index (id1) using orthologous id (id2).  If id1 maps to multiple id2, then use the id2 with the highest algorithms_match_count
-    orig_df.index = orig_df.index.map(get_best_match)
-
-    return orig_df
+    mapped_df = mapped_df.set_index("_id2").drop(columns=["_id1", "_row_order", "_match_count"])
+    mapped_df.index.name = orig_df.index.name
+    return mapped_df
 
 def map_single_gene(gene_symbol: str, orthomap_file: Path) -> list:
     """
@@ -198,8 +197,9 @@ def map_single_gene(gene_symbol: str, orthomap_file: Path) -> list:
     lc_gene_symbol = gene_symbol.lower()
     matching_rows = orthology_df[orthology_df["lc_gs1"] == lc_gene_symbol]["gs2"].tolist()
 
-    # Split comma-separated gene symbols into individual entries
-    orthologous_genes = split_comma_separated_genes(matching_rows)
+    # Split comma-separated gene symbols into individual entries. A gene can have a row for each
+    # of its IDs, so list each symbol once.
+    orthologous_genes = list(dict.fromkeys(split_comma_separated_genes(matching_rows)))
 
     return orthologous_genes
 
@@ -227,7 +227,7 @@ def map_multiple_genes(gene_symbols: list, orthomap_file: Path) -> dict:
     for gene_symbol in gene_symbols:
         lc_gene_symbol = gene_symbol.lower()
         matching_rows = orthology_df[orthology_df["lc_gs1"] == lc_gene_symbol]["gs2"].tolist()
-        gene_symbol_dict[gene_symbol] = split_comma_separated_genes(matching_rows)
+        gene_symbol_dict[gene_symbol] = list(dict.fromkeys(split_comma_separated_genes(matching_rows)))
 
     return gene_symbol_dict
 

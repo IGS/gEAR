@@ -205,20 +205,16 @@ Adds Ensembl gene IDs to H5AD var (gene) annotations.
 
 #### `add_ensembl_id_to_h5ad_missing_release.py`
 
-Finds best matching Ensembl release and adds IDs, creating fake IDs for unmapped genes.
+Re-indexes an H5AD's genes on Ensembl IDs. It looks the gene symbols up in the `gene` table, trying every Ensembl release loaded for the organism and using the best match. Unmapped genes get a fake ID made from `-idp` plus the symbol. If the file already has a column of Ensembl IDs that it isn't indexed on, pass the column with `-uec` (`--use_ensembl_column`) to re-index on it with no database lookup. Either way, duplicate symbols are dropped and the original symbols are kept in a `gene_symbol` column. `-r` (`--read_only`) prints the result without writing the output file.
 
 **Use case**: Handling datasets with only gene symbols
 
 ```bash
-./bin/add_ensembl_id_to_h5ad_missing_release.py -i input.h5ad -o output.h5ad
+./bin/add_ensembl_id_to_h5ad_missing_release.py -i input.h5ad -o output.h5ad -org 6 -idp UNMAPPED_
+./bin/add_ensembl_id_to_h5ad_missing_release.py -i input.h5ad -o output.h5ad -org 6 -idp UNMAPPED_ -uec ensembl_id
 ```
 
-#### `add_ensembl_id_to_h5ad_missing_release__file_based.py`
-
-File-based version that avoids memory issues with large datasets.
-
-**Use case**: Processing very large datasets
-**Note**: Requires `mapped/`, `unmapped/`, `merged/` directories in cwd
+This script replaced `add_ensembl_id_to_h5ad_missing_release__file_based.py` (#1414). `scan_datasets_for_ensembl_and_gene_symbols.py` writes commands for it to `fix_cmds.sh`.
 
 ### Modifying Observations/Variables
 
@@ -288,34 +284,64 @@ Scripts for loading data into the gEAR database.
 
 ### Annotation Loading
 
-#### `load_genbank_gbk_annotations.py` / `load_genbank_gbk_annotations_v2.py`
+#### `load_genbank_gbk_annotations.py`
 
-Loads gene annotations from GenBank GBK files.
-
-**Use case**: Initial setup - loading organism annotations
+Loads NCBI GenBank annotation (`.gbff`/`.gbk` files, gzipped or not) into the `gene`, `gene_go_link` and `gene_dbxref` tables for one organism. Use it only for genomes Ensembl doesn't annotate: gEAR's dataset mapping and orthology use Ensembl IDs, so prefer `load_ensembl_gbk_annotations.py` when Ensembl has the species.
 
 ```bash
-./bin/load_genbank_gbk_annotations.py -i /path/to/genbank -id 1 -r 94
+# from the bin/ directory
+./load_genbank_gbk_annotations.py -i /path/to/gbff_files -id 8 -r 106
+./load_genbank_gbk_annotations.py -f /path/to/genome.gbff.gz -id 8 -r 106 -a locus_tag --dry_run
 ```
 
-- `-id`: Organism ID
-- `-r`: Release number
+- `-i` / `-f`: a directory of annotation files, or one file
+- `-id`: organism ID
+- `-r`: NCBI annotation release (2 or more). It is stored as a negative number (`-r 106` becomes `-106`), and left out it is stored as `-1` (not applicable: the annotation has no release number). Negative releases keep these rows apart from Ensembl releases, and gene mapping at upload only uses releases of 1 or more, so NCBI GeneIDs are never taken for Ensembl IDs.
+- `-a`: the gene qualifier holding the ID stored in `ensembl_id` (default: the `GeneID:` db_xref; for example `locus_tag` for bacterial genomes)
+- `-g`: the gene qualifier holding the gene symbol (default: `gene`)
+- `--dry_run`: parse and count genes without writing to the database
+
+A release that is already loaded for the organism is refused. This script replaced `load_genbank_gbk_annotations_v2.py` (#1414).
 
 #### `load_ensembl_gbk_annotations.py`
 
-Loads annotations from Ensembl GBK files.
+Loads an Ensembl release's gene annotation (the GenBank `*.dat.gz` files) into the `gene`, `gene_go_link` and `gene_dbxref` tables for one organism. Older releases stay in the table, so loading a new release is additive. A release that is already loaded for the organism is refused, because loading it twice would duplicate every gene.
 
-**Use case**: Loading/updating Ensembl annotations
+```bash
+# from the bin/ directory, so gear.ini and lib/ are found
+# download release 116 for rat (organism 6) from the Ensembl FTP site and load it
+./load_ensembl_gbk_annotations.py -s rattus_norvegicus -id 6 -r 116
+
+# keep the downloaded files, or load files you already have
+./load_ensembl_gbk_annotations.py -s rattus_norvegicus -id 6 -r 116 --download_dir /path/to/genbank_files
+./load_ensembl_gbk_annotations.py -i /path/to/genbank_files -id 6 -r 116
+```
+
+The species name is Ensembl's (as in `https://ftp.ensembl.org/pub/release-<N>/genbank/<species>/`). Both the release 116 file naming (`...primary_assembly.<chr>.dat.gz`) and the older naming (`...chromosome.<chr>.dat.gz`) are read.
+
+**Use case**: Loading/updating Ensembl annotations (#1414)
 
 #### `load_gene_ontology.py`
 
-Loads Gene Ontology terms and relationships.
+Loads Gene Ontology terms (ID, name, namespace and definition) from GO's `go-basic.obo` into the `go` table. A gene's GO terms are only shown for IDs in this table, so run it after loading a new annotation release. Repeated runs are safe:
 
-**Use case**: Initial setup - populating GO database
+- terms already in the table are updated;
+- new terms are added;
+- terms no longer in the file are kept, because older releases can still link to them. Obsolete terms are loaded for the same reason.
 
 ```bash
-./bin/load_gene_ontology.py -i go.obo
+# from the bin/ directory, so gear.ini and lib/ are found
+# download the current go-basic.obo and load it
+./load_gene_ontology.py
+
+# keep the downloaded file, or load a copy you already have
+./load_gene_ontology.py --download_dir /path/to/go
+./load_gene_ontology.py -i /path/to/go-basic.obo
 ```
+
+The script prints the file's GO `data-version` and the number of terms loaded.
+
+**Use case**: Initial setup, and refreshing GO terms after an annotation load (#1414)
 
 #### `load_gene_synonyms.py`
 
@@ -440,9 +466,31 @@ Checks if H5AD files have gene_symbol column in .var.
 
 #### `create_annotation_orthology_maps.py`
 
-Creates orthology mappings between species.
+Creates the pairwise orthology maps (`orthomap.<org1>.ensembl__<org2>.ensembl.hdf5`) that `lib/gear/orthology.py` reads from `www/feature_mapping/`. It builds them from two [Alliance of Genome Resources](https://www.alliancegenome.org/) files, `ORTHOLOGY-ALLIANCE_COMBINED.tsv.gz` and `GENECROSSREFERENCE_COMBINED.tsv.gz`. By default the script downloads both files from the newest Alliance release already out, using the Alliance file management API:
 
-**Use case**: Cross-species analysis support
+```bash
+# from the bin/ directory, so gear.ini and lib/ are found
+./create_annotation_orthology_maps.py -o ../www/feature_mapping --gear_db
+
+# a specific release, keeping the downloaded files
+./create_annotation_orthology_maps.py -o ../www/feature_mapping --gear_db --release 9.0.0 --download_dir /path/to/alliance_files
+
+# files you already have (still gzipped)
+./create_annotation_orthology_maps.py -i /path/to/alliance_files -o ../www/feature_mapping --gear_db
+```
+
+Without `--download_dir`, the downloads go to a temporary directory that is deleted afterward. The gene cross-reference file replaced the per-species `/api/geneMap/ensembl` routes, which the Alliance removed in release 9.0.0. The script stops if the two files come from different releases.
+
+Some genes have more than one Ensembl ID, for example many rat genes. With `--gear_db` the script writes a row for every one of a gene's IDs that is in gEAR's `gene` table, because datasets built on different Ensembl releases can use different IDs for the same gene (#1416). Without it, or when gEAR has none of a gene's IDs, the highest ID is used, and many rat genes get IDs that gEAR datasets don't use.
+
+The Alliance covers human, mouse, rat and zebrafish. Every map that includes chicken or marmoset comes from [Ensembl Compara](https://ftp.ensembl.org/pub/current/tsv/ensembl-compara/homologies/) instead ([#516](https://github.com/IGS/gEAR/issues/516)). Those maps are built only with `--gear_db`, because Compara's homology files have no gene symbols, so the symbols come from gEAR's `gene` table:
+
+- The script downloads one homology file for each of the six species (`<species>/Compara.<release>.protein_default.homologies.tsv.gz`, 75–115 MB each), because each species pair is listed in only one of the two species' files. Loading them takes about 30 seconds and 1 GB of memory.
+- Only orthologs are kept, and only those whose IDs are in gEAR's `gene` table. Genes gEAR has without a symbol (unnamed Ensembl genes, about half of chicken's) keep an empty symbol, because projections map by ID; gene search skips them. The `algorithms_match_count` column holds a support score: 4 for a high-confidence one-to-one ortholog, 3 for another one-to-one, 2 for a high-confidence one-to-many, and 1 for the rest.
+- `--compara_release` picks the Ensembl release (default 116, which should match the release loaded into the `gene` table). Giving several, for example `--compara_release 116 104`, also adds the orthologs of older releases' IDs, for datasets built on them.
+- With `-i`, the Compara files are read from the same directory, named `<species>.Compara.<release>.protein_default.homologies.tsv.gz`. If none are there, the chicken and marmoset maps are skipped with a warning.
+
+**Use case**: Cross-species analysis support (projectR, gene search across organisms)
 
 #### `create_hdf5_from_ensembl_gbk.py`
 
@@ -853,16 +901,6 @@ cd bin && ./create_higlass_annotation_files.sh
 Scripts for performance profiling and generating statistics.
 
 ### Performance Profiling
-
-#### `profile_single_heatmap_run.py`
-
-Profiles a single heatmap rendering for performance.
-
-**Use case**: Debugging slow heatmap rendering
-
-```bash
-./bin/profile_single_heatmap_run.py -d dataset_id -g gene_list
-```
 
 #### `profile_single_projectr_tsne_run.py`
 

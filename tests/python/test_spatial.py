@@ -17,7 +17,7 @@ pytest.importorskip("spatialdata")
 pytest.importorskip("spatialdata_io")
 
 import gear.spatial_processor as sp  # noqa: E402
-from gear.spatialhandler import SPATIALTYPE2CLASS  # noqa: E402
+from gear.spatialhandler import SPATIALTYPE2CLASS, SpatialHandler  # noqa: E402
 from gear.utils.job_coordination import UploadCancelledError  # noqa: E402
 
 pytestmark = pytest.mark.spatial
@@ -263,6 +263,268 @@ def test_cosmx_missing_file_error_uses_upload_names(tmp_path, extract_dir):
     assert "spatialdata_" not in message
 
 
+# ---------------------------------------------------------------------------
+# Tarballs whose files all sit inside shared leading folders
+# ---------------------------------------------------------------------------
+
+# A complete set of (fake) files for each platform, laid out as the upload page asks
+PLATFORM_MEMBERS = {
+    "cosmx": COSMX_MEMBERS,
+    "curio": {name: b"fake" for name in [
+        "anndata.h5ad", "cluster_assignment.txt", "Metrics.csv",
+        "variable_features_clusters.txt", "variable_features_spatial_moransi.txt",
+    ]},
+    "geomx": {"segments.xlsx": b"not really xlsx"},
+    "visium": {
+        "filtered_feature_bc_matrix.h5": b"not really hdf5",
+        "clusters.csv": b"Barcode,Cluster\nAAAC-1,1\n",
+        "spatial/tissue_hires_image.png": b"fake png",
+        "spatial/tissue_lowres_image.png": b"fake png",
+        "spatial/scalefactors_json.json": b"{}",
+        "spatial/tissue_positions.csv": b"barcode,in_tissue\n",
+    },
+    "visium_hd": {
+        "clusters.csv": b"Barcode,Cluster\nAAAC-1,1\n",
+        "binned_outputs/feature_slice.h5": b"not really hdf5",
+        "binned_outputs/square_008um/filtered_feature_bc_matrix.h5": b"not really hdf5",
+        "binned_outputs/square_008um/spatial/scalefactors_json.json": b"{}",
+        "binned_outputs/square_008um/spatial/tissue_positions.parquet": b"fake parquet",
+        "binned_outputs/square_008um/spatial/tissue_hires_image.png": b"fake png",
+        "binned_outputs/square_008um/spatial/tissue_lowres_image.png": b"fake png",
+    },
+    "xenium": {
+        "experiment.xenium": b"{}",
+        "cell_feature_matrix.h5": b"not really hdf5",
+        "cells.parquet": b"fake parquet",
+        "morphology_focus.ome.tif": b"fake tif",
+        "clusters.csv": b"Barcode,Cluster\nAAAC-1,1\n",
+    },
+}
+
+# Where each platform's files should land after extraction, when that differs from the
+#  names in the tarball (CosMx renames its run prefix to STANDARD_DATASET_ID)
+EXTRACTED_PATHS = {
+    "cosmx": [
+        "spatialdata_exprMat_file.csv", "spatialdata_metadata_file.csv", "spatialdata_fov_positions_file.csv",
+        "CellComposite/CellComposite_F001.jpg", "CellLabels/CellLabels_F001.tif",
+    ],
+}
+
+# A tarball made with "tar cvf upload.tar /Users/..." from the home folder (macOS drops the
+#  leading "/"), and one made with "tar cvf upload.tar ." from inside the data folder
+LEADING_FOLDERS = {
+    "full_path": "Users/someone/Documents/project/Input/GSE264331_RAW/GSM8216248/",
+    "dot_slash": "./",
+}
+
+
+@pytest.mark.parametrize("leading", sorted(LEADING_FOLDERS))
+@pytest.mark.parametrize("spatial_type", sorted(PLATFORM_MEMBERS))
+def test_handler_strips_shared_leading_folders(spatial_type, leading, tmp_path, extract_dir):
+    """Every spatial platform finds its files when the whole tarball is wrapped in shared
+    leading folders (a Visium user's tarball was rejected because it was made with full paths)."""
+    prefix = LEADING_FOLDERS[leading]
+    members = PLATFORM_MEMBERS[spatial_type]
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes({prefix + name: data for name, data in members.items()}))
+
+    handler = SPATIALTYPE2CLASS[spatial_type]()
+    with pytest.raises(Exception) as excinfo:
+        handler.process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+
+    # It gets past the required-file check and fails later, on the fake file contents
+    assert "not found in tarball" not in str(excinfo.value), excinfo.value
+    files = extract_dir / "files"
+    for name in EXTRACTED_PATHS.get(spatial_type, members):
+        assert (files / name).is_file(), f"{name} was not extracted to the top level"
+
+
+@pytest.mark.parametrize("spatial_type, members, missing, present", [
+    # Only Visium's spatial/ folder: "spatial/" belongs to the layout and must not be stripped
+    ("visium",
+     {name: data for name, data in PLATFORM_MEMBERS["visium"].items() if name.startswith("spatial/")},
+     ["filtered_feature_bc_matrix.h5"],
+     ["spatial/scalefactors_json.json", "spatial/tissue_positions"]),
+    # Visium HD without clusters.csv: everything left sits under binned_outputs/
+    ("visium_hd",
+     {name: data for name, data in PLATFORM_MEMBERS["visium_hd"].items() if name != "clusters.csv"},
+     ["clusters.csv"],
+     ["binned_outputs/feature_slice.h5", "square_008um/filtered_feature_bc_matrix.h5"]),
+    # Only Xenium's morphology_focus/ folder
+    ("xenium",
+     {"morphology_focus/morphology_focus_0000.ome.tif": b"fake tif"},
+     ["experiment.xenium", "cells.parquet"],
+     ["morphology_focus"]),
+])
+def test_handler_keeps_platform_folders_when_stripping(spatial_type, members, missing, present, tmp_path, extract_dir):
+    """A folder that is part of the platform's own layout is never stripped, even when every
+    file in the tarball happens to sit inside it."""
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes({LEADING_FOLDERS["full_path"] + name: data for name, data in members.items()}))
+
+    handler = SPATIALTYPE2CLASS[spatial_type]()
+    with pytest.raises(Exception, match="^Required .* files not found in tarball") as excinfo:
+        handler.process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    message = str(excinfo.value)
+    for name in missing:
+        assert name in message
+    for name in present:
+        assert name not in message
+
+
+@pytest.mark.parametrize("spatial_type", sorted(PLATFORM_MEMBERS))
+def test_handler_reads_archive_in_one_pass(spatial_type, tmp_path, extract_dir, monkeypatch):
+    """Shared folders are removed after extraction, without listing the archive first (which
+    would mean decompressing a .tar.gz twice)."""
+    def fail_getmembers(self):
+        raise AssertionError("the archive was listed before extraction")
+
+    monkeypatch.setattr(tarfile.TarFile, "getmembers", fail_getmembers)
+    prefix = LEADING_FOLDERS["full_path"]
+    path = tmp_path / "upload.tar.gz"
+    path.write_bytes(tar_bytes({prefix + name: data for name, data in PLATFORM_MEMBERS[spatial_type].items()}, gzipped=True))
+
+    handler = SPATIALTYPE2CLASS[spatial_type]()
+    with pytest.raises(Exception) as excinfo:
+        handler.process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    assert not isinstance(excinfo.value, AssertionError), excinfo.value
+    assert "not found in tarball" not in str(excinfo.value), excinfo.value
+
+
+def test_xenium_finds_optional_files_inside_shared_folders(tmp_path, extract_dir, monkeypatch):
+    """Xenium's optional files (transcripts, boundaries) are still detected when the whole
+    tarball is wrapped in shared folders."""
+    import gear.spatialhandler as spatialhandler
+
+    class ReaderCalled(Exception):
+        pass
+
+    def fake_xenium(path, **kwargs):
+        raise ReaderCalled(kwargs)
+
+    monkeypatch.setattr(spatialhandler.sdio, "xenium", fake_xenium)
+    members = dict(PLATFORM_MEMBERS["xenium"], **{"transcripts.parquet": b"fake", "cell_boundaries.parquet": b"fake"})
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes({LEADING_FOLDERS["full_path"] + name: data for name, data in members.items()}))
+
+    with pytest.raises(ReaderCalled) as excinfo:
+        SPATIALTYPE2CLASS["xenium"]().process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    reader_kwargs = excinfo.value.args[0]
+    assert reader_kwargs["transcripts"] is True
+    assert reader_kwargs["cell_boundaries"] is True
+    assert reader_kwargs["nucleus_boundaries"] is False
+
+
+def test_shared_folder_may_contain_a_folder_with_the_same_name(tmp_path, extract_dir):
+    """A wrapping folder whose contents include a folder of the same name ("data/data/") is
+    removed without the two colliding."""
+    members = {f"data/{name}": content for name, content in PLATFORM_MEMBERS["curio"].items()}
+    members["data/data/notes.txt"] = b"kept"
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    with pytest.raises(Exception) as excinfo:
+        SPATIALTYPE2CLASS["curio"]().process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    assert "not found in tarball" not in str(excinfo.value), excinfo.value
+    files = extract_dir / "files"
+    assert (files / "anndata.h5ad").is_file()
+    assert (files / "data" / "notes.txt").read_bytes() == b"kept"
+
+
+# ---------------------------------------------------------------------------
+# Column checks on clusters.csv and Visium's tissue_positions.csv
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("header, wrong_column", [
+    ("Barcode,Clusters", "Clusters"),
+    ("Barcodes,Cluster", "Barcodes"),
+    ("barcode,cluster", "barcode"),
+])
+@pytest.mark.parametrize("spatial_type", ["visium", "visium_hd", "xenium"])
+def test_clusters_csv_needs_exact_column_names(spatial_type, header, wrong_column, tmp_path, extract_dir):
+    """clusters.csv must have columns named exactly "Barcode" and "Cluster". A user's
+    "Clusters" column passed the old check and failed later with a bare KeyError: 'Cluster'."""
+    members = dict(PLATFORM_MEMBERS[spatial_type], **{"clusters.csv": f"{header}\nAAAC-1,1\n".encode()})
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    handler = SPATIALTYPE2CLASS[spatial_type]()
+    with pytest.raises(Exception, match="^clusters.csv") as excinfo:
+        handler.process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    # The message names the columns that were found, so the typo is easy to spot
+    assert wrong_column in str(excinfo.value)
+
+
+@pytest.mark.parametrize("contents", [
+    b'"Barcode","Cluster"\nAAAC-1,1\n',
+    # Excel's "CSV UTF-8" format starts the file with an invisible byte-order mark
+    b'\xef\xbb\xbfBarcode,Cluster\nAAAC-1,1\n',
+], ids=["quoted", "excel_bom"])
+@pytest.mark.parametrize("spatial_type", ["visium", "visium_hd", "xenium"])
+def test_clusters_csv_with_exact_columns_passes_check(spatial_type, contents, tmp_path, extract_dir):
+    members = dict(PLATFORM_MEMBERS[spatial_type], **{"clusters.csv": contents})
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    handler = SPATIALTYPE2CLASS[spatial_type]()
+    with pytest.raises(Exception) as excinfo:
+        handler.process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    # Fails later, on the fake data files
+    assert not str(excinfo.value).startswith("clusters.csv"), excinfo.value
+
+
+def test_empty_clusters_csv_gets_a_clear_error(tmp_path, extract_dir):
+    members = dict(PLATFORM_MEMBERS["visium"], **{"clusters.csv": b""})
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    with pytest.raises(Exception, match="^clusters.csv in the tarball is empty"):
+        SPATIALTYPE2CLASS["visium"]().process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+
+
+def test_clusters_csv_with_excel_bom_is_read_with_clean_column_names(tmp_path):
+    """The later read of clusters.csv sees "Barcode", not "\\ufeffBarcode", so set_index("Barcode") works."""
+    import gear.spatialhandler as spatialhandler
+    import pandas as pd
+
+    path = tmp_path / "clusters.csv"
+    path.write_bytes(b"\xef\xbb\xbfBarcode,Cluster\nAAAC-1,1\n")
+    clustering = pd.read_csv(path, encoding=spatialhandler.CLUSTERS_CSV_ENCODING)
+    assert list(clustering.columns) == ["Barcode", "Cluster"]
+
+
+def test_headerless_visium_positions_file_gets_a_clear_error(tmp_path, extract_dir):
+    """A Space Ranger 1 positions file (no header row) uploaded under the Space Ranger 2 name
+    tissue_positions.csv failed inside spatialdata-io with
+    "None of [Index(['pxl_col_in_fullres', 'pxl_row_in_fullres'], ...)] are in the [columns]"."""
+    members = dict(PLATFORM_MEMBERS["visium"], **{"spatial/tissue_positions.csv": b"AAAC-1,1,0,0,100,200\n"})
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    with pytest.raises(Exception, match="^spatial/tissue_positions.csv") as excinfo:
+        SPATIALTYPE2CLASS["visium"]().process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    assert "tissue_positions_list.csv" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("positions_name, contents", [
+    # Space Ranger 2: header row with the pixel columns
+    ("tissue_positions.csv",
+     b"barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\nAAAC-1,1,0,0,100,200\n"),
+    # Space Ranger 1: no header, and that is expected under this name
+    ("tissue_positions_list.csv", b"AAAC-1,1,0,0,100,200\n"),
+])
+def test_valid_visium_positions_files_pass_check(positions_name, contents, tmp_path, extract_dir):
+    members = {name: data for name, data in PLATFORM_MEMBERS["visium"].items() if "tissue_positions" not in name}
+    members[f"spatial/{positions_name}"] = contents
+    path = tmp_path / "upload.tar"
+    path.write_bytes(tar_bytes(members))
+
+    with pytest.raises(Exception) as excinfo:
+        SPATIALTYPE2CLASS["visium"]().process_file(str(path), extract_dir=str(extract_dir), organism_id=1)
+    # Fails later, on the fake counts file
+    assert not str(excinfo.value).startswith("spatial/tissue_positions"), excinfo.value
+
+
 
 @pytest.mark.parametrize("extension, gzipped", [("tar.gz", True), ("tar", False)])
 def test_truncated_archive_is_reported_as_incomplete(spatial_staging, extension, gzipped):
@@ -288,3 +550,154 @@ def test_truncated_archive_is_reported_as_incomplete(spatial_staging, extension,
     assert result["message"].startswith("The uploaded archive appears to be incomplete"), result["message"]
     status = json.loads((spatial_staging / "status.json").read_text())
     assert status["status"] == "error" and status["message"] == result["message"]
+
+
+# #1407: gEAR normalizes and logs spatial uploads, and records it
+# ---------------------------------------------------------------------------
+
+def raw_count_adata(n_cells=40, n_genes=30, seed=0):
+    """Raw spatial counts, as platform output is."""
+    import anndata
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(seed)
+    X = rng.poisson(3, size=(n_cells, n_genes)).astype(np.float32)
+    obs = pd.DataFrame(index=[f"c{i}" for i in range(n_cells)])
+    var = pd.DataFrame(index=[f"G{i}" for i in range(n_genes)])
+    return anndata.AnnData(X=X, obs=obs, var=var)
+
+
+def handler_with_table(adata):
+    import types
+
+    handler = SPATIALTYPE2CLASS["visium"]()
+    handler.sdata = types.SimpleNamespace(tables={"table": adata})
+    return handler
+
+
+class TestIssue1407ComputeQcAndEmbeddings:
+    def test_raw_counts_are_normalized_and_logged(self):
+        """Regression for #1407: raw counts get normalize_total + log1p, and the handler says it applied them."""
+        import numpy as np
+
+        handler = handler_with_table(raw_count_adata())
+        handler.compute_qc_and_embeddings()
+
+        X = handler.sdata.tables["table"].X
+        totals = np.expm1(np.asarray(X.todense() if hasattr(X, "todense") else X)).sum(axis=1)
+        assert totals == pytest.approx(np.full_like(totals, totals[0]), rel=1e-4)
+        assert handler.applied_normalize_and_log1p is True
+
+    def test_already_logged_values_are_not_logged_again(self):
+        """Regression for #1407: an upload the uploader says is logged keeps its values, but still gets QC and a UMAP."""
+        import numpy as np
+
+        adata = raw_count_adata()
+        adata.X = np.log2(adata.X + 1)
+        before = adata.X.copy()
+        handler = handler_with_table(adata)
+        handler.compute_qc_and_embeddings(already_logged=True)
+
+        table = handler.sdata.tables["table"]
+        assert np.asarray(table.X) == pytest.approx(before)
+        assert "X_umap" in table.obsm
+        assert handler.applied_normalize_and_log1p is False
+
+    def test_upload_with_umap_is_left_alone(self):
+        """Regression for #1407: an upload that already has a UMAP is not normalized, and the handler says so."""
+        import numpy as np
+
+        adata = raw_count_adata()
+        adata.obsm["X_umap"] = np.zeros((adata.n_obs, 2))
+        before = adata.X.copy()
+        handler = handler_with_table(adata)
+        handler.compute_qc_and_embeddings()
+
+        assert np.asarray(handler.sdata.tables["table"].X) == pytest.approx(before)
+        assert handler.applied_normalize_and_log1p is False
+
+
+class FakeSpatialHandler:
+    """Stands in for a SpatialHandler in process_spatial_synchronously, recording compute_qc_and_embeddings."""
+
+    NORMALIZATION_METHOD = SpatialHandler.NORMALIZATION_METHOD
+    applies_normalization = True
+    calls = []
+
+    def __init__(self):
+        import types
+
+        self.sdata = types.SimpleNamespace(tables={"table": raw_count_adata(n_cells=4, n_genes=3)})
+        self.applied_normalize_and_log1p = False
+
+    def process_file(self, *args, **kwargs):
+        return self
+
+    def subset_sdata(self):
+        return self
+
+    def scale_and_translate_sdata(self):
+        return self
+
+    def merge_centroids_with_obs(self):
+        return self
+
+    def compute_qc_and_embeddings(self, already_logged=False):
+        FakeSpatialHandler.calls.append(already_logged)
+        self.applied_normalize_and_log1p = self.applies_normalization and not already_logged
+        return self
+
+    def write_to_zarr(self, filepath=None, overwrite=False):
+        return self
+
+
+class TestIssue1407SpatialUploadRecordsLog:
+    """process_spatial_synchronously passes the uploader's answer on, and records what gEAR applied in metadata.json."""
+
+    # What gEAR's normalize_total does, as recorded in normalization_method
+    GEAR_METHOD = "Total-count normalization to the median cell total (scanpy normalize_total)"
+
+    @pytest.fixture
+    def run(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sp.geardb, "get_organism_id_by_taxon_id", lambda taxid: 1)
+        monkeypatch.setattr(sp, "SPATIALTYPE2CLASS", {"visium": FakeSpatialHandler})
+        FakeSpatialHandler.calls = []
+        FakeSpatialHandler.applies_normalization = True
+
+        def run(log_transformation, normalization_method="None (raw counts)", applies_normalization=True):
+            FakeSpatialHandler.applies_normalization = applies_normalization
+            staging = tmp_path / "sess" / "SHARE"
+            staging.mkdir(parents=True, exist_ok=True)
+            (staging / "SHARE.tar").write_bytes(b"")
+            metadata = {"sample_taxid": 10090, "normalization_method": normalization_method}
+            if log_transformation is not None:
+                metadata["log_transformation"] = log_transformation
+            (staging / "metadata.json").write_text(json.dumps(metadata))
+            result = sp.process_spatial_synchronously("job-1", "SHARE", staging, staging / "status.json", "visium", False)
+            assert result["success"] == 1, result
+            return json.loads((staging / "metadata.json").read_text())
+
+        return run
+
+    @pytest.mark.parametrize("stated", ["No Transformation", None])
+    def test_raw_upload_is_recorded_as_natural_log(self, run, stated):
+        """Regression for #1407: when gEAR normalizes and logs an upload, the dataset records natural log and gEAR's normalization."""
+        saved = run(stated)
+        assert FakeSpatialHandler.calls == [False]
+        assert saved["log_transformation"] == "natural log transformation"
+        assert saved["normalization_method"] == self.GEAR_METHOD
+
+    @pytest.mark.parametrize("stated", ["natural log transformation", "log2 transformation", "log10 transformation"])
+    def test_logged_upload_is_not_logged_again(self, run, stated):
+        """Regression for #1407: an upload stated as logged skips gEAR's normalization and keeps the uploader's answers."""
+        saved = run(stated, normalization_method="CPM")
+        assert FakeSpatialHandler.calls == [True]
+        assert saved["log_transformation"] == stated
+        assert saved["normalization_method"] == "CPM"
+
+    def test_upload_gear_did_not_normalize_keeps_answers(self, run):
+        """Regression for #1407: if gEAR skipped normalization (the upload has a UMAP), the uploader's answers stay."""
+        saved = run("No Transformation", applies_normalization=False)
+        assert saved["log_transformation"] == "No Transformation"
+        assert saved["normalization_method"] == "None (raw counts)"

@@ -235,8 +235,8 @@ def test_horizontal_legend_reads_left_to_right(n_items, num_cols):
 def validation(monkeypatch):
     """Stub the dataset and analysis lookups behind validate_args; returns a record of the calls."""
     state = types.SimpleNamespace(
-        datasets={"DS1": types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq"),
-                  "SP1": types.SimpleNamespace(id="SP1", dtype="spatial")},
+        datasets={"DS1": types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq", log_transformation=None),
+                  "SP1": types.SimpleNamespace(id="SP1", dtype="spatial", log_transformation=None)},
         adata=build_adata(),
         analysis_error=None,
         adata_error=None,

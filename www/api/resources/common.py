@@ -6,6 +6,7 @@ import math
 import os
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 
 import pandas as pd
@@ -37,6 +38,21 @@ ANNOTATION_BEDDB_UID = {
     # "calJac3": "calJac3.annotation.beddb", # marmoset
 }
 HIGLASS_URL="https://higlass.umgear.org/api/v1"
+
+# Returned when a dataset or analysis cannot be loaded for an unexpected reason (see log_exception).
+DATASET_LOAD_ERROR = "Could not load this dataset."
+
+
+def log_exception(context: str) -> None:
+    """
+    Print a one-line context and the current exception's traceback to stderr (the Apache error log).
+
+    Call it in an except block that returns a fixed message instead of str(e): exception text from
+    h5py, anndata, zarr or RabbitMQ can name server paths or hosts, so it belongs in the log, not the response.
+    Keep user-controlled values (request parameters) out of the context, so they cannot forge log lines.
+    """
+    print(context, file=sys.stderr)
+    traceback.print_exc()
 
 def clip_expression_values(adata: "AnnData", min_clip: float | None=None, max_clip: float | None=None) -> "AnnData":
     """

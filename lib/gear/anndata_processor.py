@@ -17,6 +17,8 @@ import anndata
 import geardb
 import pandas as pd
 import scanpy as sc
+from gear.metadata_fields import parse_taxon_id
+from gear.ontology import annotate_upload_obs
 from gear.primary_analysis import (
     PrimaryAnalysisProcessingError,
     add_primary_analysis_to_dataset,
@@ -24,10 +26,12 @@ from gear.primary_analysis import (
 from gear.utils.gene_mapping import (
     map_gene_symbols_via_mygene,
     update_var_with_ensembl_ids,
+    var_is_indexed_on_gene_symbols,
 )
 from gear.utils.job_coordination import UploadCancelledError, raise_if_upload_deleted
 from gear.utils.archives import ARCHIVE_READ_ERRORS, archive_error_message
 from gear.utils.obs import (
+    find_primary_variable_candidates,
     flag_ambiguous_obs_columns,
     standardize_and_sanitize_obs,
 )
@@ -255,7 +259,13 @@ class AnndataProcessor:
         # obs/var are metadata only (small); safe to mutate in place on the backed object
         self._sanitize_and_flag_obs_columns(adata)
 
-        if "gene_symbol" not in adata.var.columns:
+        # Map a symbol index to Ensembl IDs, including files that also carry a gene_symbol
+        # column. Repeated symbols can't be mapped here (the matching X columns would have to
+        # be dropped), so those files keep their index as before.
+        symbol_index = "gene_symbol" not in adata.var.columns or (
+            var_is_indexed_on_gene_symbols(adata.var) and not adata.var.index.duplicated().any()
+        )
+        if symbol_index:
             self._update_progress(25, "Mapping gene symbols via Ensembl...")
             adata.var = self._update_var_with_ensembl_ids(adata.var)
 
@@ -538,7 +548,7 @@ class AnndataProcessor:
             metadata = json.load(f)
 
         self._update_progress(35, "Converting gene symbols to Ensembl IDs...")
-        sample_taxid = metadata.get("sample_taxid", None)
+        sample_taxid = parse_taxon_id(metadata.get("sample_taxid"))
         try:
             adata = SeuratUploader.genes_to_ensembl(adata, sample_taxid)
             if adata is None:
@@ -552,7 +562,10 @@ class AnndataProcessor:
 
         self._update_progress(50, "Writing initial H5AD file...")
         if adata.X is None:
-            # TODO: This is currently not an option in the UI, but was suggested to be one by @jorvis
+            # anndataR leaves X empty and copies each assay layer under its own name.
+            # TODO: Letting the user pick the layer is not an option in the UI yet, but was suggested by @jorvis
+            if 'data' not in adata.layers:
+                raise ProcessingError(self._missing_seurat_data_layer_message(list(adata.layers)))
             adata = SeuratUploader.layer_to_X(adata, layer_name='data')
         h5ad_path = self.staging_area / f"{self.share_uid}.new.h5ad"
         try:
@@ -570,6 +583,32 @@ class AnndataProcessor:
 
         self._update_progress(65, "Seurat processing complete.")
         return h5ad_path
+
+    @staticmethod
+    def _missing_seurat_data_layer_message(layer_names: list[str]) -> str:
+        """
+        Explain how to fix a Seurat object with no normalized "data" layer, the layer gEAR uses for
+        expression values. The raw counts are not used instead, because the dataset's metadata
+        describes normalized values.
+        """
+        found = ", ".join(f'"{name}"' for name in layer_names) or "none"
+        message = (
+            'Your Seurat object has no normalized expression layer named "data", which gEAR uses '
+            f"for expression values (layers found: {found}). "
+        )
+        # Seurat v5 objects split by sample (split() or integration) have one layer per sample,
+        #  e.g. "data.1" or "data.ctrl"
+        if any(name.startswith("data.") for name in layer_names):
+            message += (
+                "The data is split into one layer per sample. In R, run JoinLayers() on the object, "
+                "then save it again with saveRDS() and re-upload it."
+            )
+        else:
+            message += (
+                "In R, run NormalizeData() (or your usual normalization) on the object, then save it "
+                "again with saveRDS() and re-upload it."
+            )
+        return message + ' See "Preparing a Seurat object" in the gEAR upload documentation.'
 
     def _process_excel(self) -> Path:
         """Process Excel file with expression, observations, and genes sheets."""
@@ -801,7 +840,7 @@ class AnndataProcessor:
         with open(metadata_file, 'r') as f:
             metadata = json.load(f)
 
-        sample_taxid = metadata.get("sample_taxid", None)
+        sample_taxid = parse_taxon_id(metadata.get("sample_taxid"))
         organism_id = geardb.get_organism_id_by_taxon_id(sample_taxid)
 
         if not organism_id:
@@ -832,24 +871,29 @@ class AnndataProcessor:
 
     def _sanitize_and_flag_obs_columns(self, adata: anndata.AnnData) -> None:
         """
-        Standardize/sanitize the obs table, then scan it for numeric columns
+        Standardize/sanitize the obs table, add ontology term names (see
+        gear.ontology.annotate_upload_obs), then scan it for numeric columns
         that look like they may actually be categorical (e.g. replicate/slide
         numbers), and record them in metadata.json for the uploader's "review
         column types" step. Operates on the in-memory AnnData object, right
         before it's written, so the H5AD never needs to be reopened from disk
         for this.
         """
-        adata.obs = standardize_and_sanitize_obs(adata.obs)
-        questionable = flag_ambiguous_obs_columns(adata.obs)
-
         metadata_file = self.staging_area / 'metadata.json'
         with open(metadata_file, 'r') as f:
             metadata = json.load(f)
+
+        adata.obs = standardize_and_sanitize_obs(adata.obs)
+        # Add tissue/cell type names for ontology term IDs and check the sample metadata (#422)
+        annotate_upload_obs(adata, metadata)
+        questionable = flag_ambiguous_obs_columns(adata.obs)
 
         metadata['questionable_obs_columns'] = questionable
         # Nothing flagged -- nothing for the user to review, so the uploader
         # can skip straight past that step.
         metadata['obs_dtype_reviewed'] = not bool(questionable)
+        # Columns the user can choose as the primary variable in the same step (#435)
+        metadata['primary_variable_candidates'] = find_primary_variable_candidates(adata.obs)
 
         with open(metadata_file, 'w') as f:
             json.dump(metadata, f, indent=4)

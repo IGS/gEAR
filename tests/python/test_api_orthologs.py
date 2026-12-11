@@ -264,3 +264,14 @@ def test_post_dataset_load_errors(client, adata, message):
     resp = post(client, {"gene_symbols": ["sox2"]})
     assert resp.status_code == 400
     assert resp.get_json() == {"success": -1, "message": message}
+
+
+def test_post_load_error_text_is_logged_not_returned(client, capsys):
+    """Regression for code-scanning alert 422: an unexpected load error gives a fixed message; the exception goes to the server log only."""
+    server_path = "/var/www/datasets/DS1.h5ad"
+    client.adata = OSError(f"Unable to synchronously open file (name = '{server_path}')")
+    resp = post(client, {"gene_symbols": ["sox2"]})
+    assert resp.status_code == 400
+    assert resp.get_json()["success"] == -1
+    assert server_path not in resp.get_data(as_text=True)
+    assert server_path in capsys.readouterr().err

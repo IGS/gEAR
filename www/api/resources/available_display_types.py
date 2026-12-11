@@ -11,7 +11,12 @@ import geardb
 from flask import request
 from flask_restful import Resource
 
-from .common import get_adata_shadow, get_spatial_adata
+from .common import (
+    DATASET_LOAD_ERROR,
+    get_adata_shadow,
+    get_spatial_adata,
+    log_exception,
+)
 
 
 def tsne_or_umap_present(ana):
@@ -76,10 +81,11 @@ class MGAvailableDisplayTypes(Resource):
                 "success": -1,
                 'message': "No dataset file found."
             }
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not load dataset {ds.id} for its available display types:")
             return {
                 "success": -1,
-                'message': str(e)
+                'message': DATASET_LOAD_ERROR
             }
 
         columns = adata.obs.columns.tolist()
@@ -199,10 +205,11 @@ class AvailableDisplayTypes(Resource):
                 "success": -1,
                 'message': "No dataset file found."
             }
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not load dataset {ds.id} for its available display types:")
             return {
                 "success": -1,
-                'message': str(e)
+                'message': DATASET_LOAD_ERROR
             }
 
         if hasattr(adata, 'obsm') and 'X_tsne' in adata.obsm:

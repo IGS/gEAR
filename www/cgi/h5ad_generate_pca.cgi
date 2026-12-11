@@ -23,6 +23,13 @@ lib_path = os.path.abspath(os.path.join('..', '..', 'lib'))
 sys.path.append(lib_path)
 import geardb
 from gear.analysis import get_analysis
+from gear.expression_scale import (
+    analysis_expression_scale,
+    expression_color_map,
+    index_raw_by_gene_symbol,
+    save_figure,
+    title_colorbars,
+)
 
 # this is needed so that we don't get TclError failures in the underlying modules
 matplotlib.use('Agg')
@@ -120,6 +127,8 @@ def main():
     os.chdir(os.path.dirname(dest_datafile_path))
 
     missing_gene = None
+    # Only gene colors show expression
+    expression_scale = None
 
     if genes_to_color:
         # Catch the error if any gene names are passed which aren't in the dataset
@@ -130,17 +139,21 @@ def main():
 
             # ScanPy's pca function checks if there's a raw attribute
             # within adata. If raw attribute exists and use_raw argument is None,
-            # pca decides to set use_raw to true and uses that. So, we need to
-            # reinitialize Raw with our new adata. So it searches for gene symbols
-            # in the newer index.
-            # https://github.com/theislab/anndata/blob/master/anndata/base.py#L1020-L1022
-            if adata.raw is not None:
-                adata.raw = adata
+            # pca decides to set use_raw to true and uses that. So adata.raw must
+            # be indexed by gene symbol too.
+            index_raw_by_gene_symbol(adata)
 
             gene_symbols = adata.var.index.tolist()
             genes_to_color = normalize_genes_to_color(gene_symbols, genes_to_color)
 
-            ax = sc.pl.pca(adata, color=genes_to_color, save=".png")
+            # Gene colors come from adata.raw when there is one; each colorbar names their scale (#1407)
+            expression_scale = analysis_expression_scale(ds.log_transformation, adata,
+                                                         use_raw=adata.raw is not None)
+            # Cells that don't express a gene are gray, as in the tSNE curations
+            fig = sc.pl.pca(adata, color=genes_to_color, color_map=expression_color_map("viridis", expression_scale),
+                            show=False, return_fig=True)
+            title_colorbars(fig, expression_scale)
+            save_figure(fig, "pca")
         except ValueError as err:
             m = re.search("\: (.+?) is not a valid", str(err))
             if m:
@@ -179,7 +192,7 @@ def main():
         fig.savefig('./figures/pca_variance_ratio.png', transparent=True, bbox_inches="tight")
         """
 
-        result = {'success': 1, 'missing_gene': ''}
+        result = {'success': 1, 'missing_gene': '', 'expression_scale': expression_scale}
     else:
         result = {'success': 0, 'missing_gene': missing_gene}
 

@@ -7,8 +7,10 @@ in-memory AnnData objects standing in for the dataset loaders.
 
 import base64
 import importlib
+import re
 import sys
 import types
+from pathlib import Path
 
 import anndata
 import h5py
@@ -17,6 +19,7 @@ import pandas as pd
 import pytest
 from flask import Flask
 from flask_restful import Api
+from gear import metadata_fields as mf
 from resources import (
     aggregations,
     available_display_types,
@@ -24,11 +27,11 @@ from resources import (
     gene_symbols,
     h5ad,
     plotly_data,
-    spatial_scanpy_data,
+    svg_data,
     tsne_data,
 )
 
-SINGLE_CELL = types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq")
+SINGLE_CELL = types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq", log_transformation=None)
 SPATIAL = types.SimpleNamespace(id="SP1", dtype="spatial")
 
 
@@ -584,6 +587,37 @@ class TestIssue1048DatasetGeneList:
         assert resp.get_data(as_text=True).strip() == "No dataset found with that ID"
 
 
+class TestCodeScanning422GeneListErrorExposure:
+    """Code-scanning alert 422 (py/stack-trace-exposure): load errors in the dataset gene list must not reach the caller."""
+
+    # An error like the ones h5py or the analysis loader raise, naming a server path.
+    SERVER_PATH = "/var/www/datasets/DS1.h5ad"
+
+    @pytest.fixture
+    def client(self, monkeypatch):
+        monkeypatch.setattr(gene_symbols.geardb, "get_dataset_by_id", lambda dataset_id: SINGLE_CELL)
+
+        def failing_loader(*args, **kwargs):
+            raise OSError(f"Unable to synchronously open file (truncated file: name = '{self.SERVER_PATH}')")
+
+        monkeypatch.setattr(gene_symbols, "get_adata_shadow", failing_loader)
+        return make_client(gene_symbols.GeneSymbols, "/h5ad/<dataset_id>/genes")
+
+    def test_json_error_hides_exception_text(self, client, capsys):
+        """Regression for code-scanning alert 422: a load error gives a generic JSON message; the exception goes to the server log only."""
+        result = ok_json(client.get("/h5ad/DS1/genes"))
+        assert result["success"] == -1
+        assert self.SERVER_PATH not in result["message"]
+        assert self.SERVER_PATH in capsys.readouterr().err
+
+    def test_text_error_hides_exception_text(self, client, capsys):
+        """Regression for code-scanning alert 422: in text mode a load error gives a generic message; the exception goes to the server log only."""
+        resp = client.get("/h5ad/DS1/genes?format=text")
+        assert resp.status_code == 400
+        assert self.SERVER_PATH not in resp.get_data(as_text=True)
+        assert self.SERVER_PATH in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------- analysis parameter contract (all routes)
 
 # Each route, the analysis parameter the frontend sends to it, and that parameter's value.
@@ -604,8 +638,6 @@ ANALYSIS_PARAM_ROUTES = [
      {"json": {"gene_symbol": "G1", "plot_type": "tsne_static", "analysis": ANALYSIS_OBJECT}}),
     ("mg_tsne", "tsne_data", "MGTSNEData", "/plot/<dataset_id>/mg_tsne", "DS1", "post",
      {"json": {"gene_symbols": ["G1", "G2"], "plot_type": "tsne_static", "analysis": ANALYSIS_OBJECT}}),
-    ("spatial_scanpy", "spatial_scanpy_data", "SpatialScanpyData", "/plot/<dataset_id>/spatial_scanpy", "SP1", "post",
-     {"json": {"gene_symbols": ["G1"], "analysis": ANALYSIS_OBJECT}}),
     ("aggregations", "aggregations", "Aggregations", "/h5ad/<dataset_id>/aggregations", "DS1", "post",
      {"json": {"dataset_id": "DS1", "analysis_id": "A1", "filters": {}}}),
     ("aggregations-filtered", "aggregations", "Aggregations", "/h5ad/<dataset_id>/aggregations", "DS1", "post",
@@ -636,7 +668,6 @@ class TestAnalysisParamContract:
         "gene_symbols": gene_symbols,
         "h5ad": h5ad,
         "plotly_data": plotly_data,
-        "spatial_scanpy_data": spatial_scanpy_data,
         "tsne_data": tsne_data,
     }
     LOADERS = ("get_adata_from_analysis", "get_adata_shadow", "get_spatial_adata")
@@ -682,6 +713,65 @@ class TestAnalysisParamContract:
         expected = sent.get("analysis", sent.get("analysis_id"))
         received = self.received_analysis(request, monkeypatch, module_name, resource_name, route, dataset_id, method, kwargs)
         assert received == [expected]
+
+
+# ---------------------------------------------------------------- exception text kept out of responses
+
+# A load error like the ones h5py, anndata or zarr raise, naming a server path.
+SERVER_PATH = "/var/www/datasets/DS1.h5ad"
+
+
+def raise_server_path_error(*args, **kwargs):
+    raise OSError(f"Unable to synchronously open file (truncated file: name = '{SERVER_PATH}')")
+
+
+def assert_error_hidden_and_logged(body, capsys):
+    """The response body does not carry the exception text; the server log (stderr) does."""
+    assert SERVER_PATH not in body
+    assert SERVER_PATH in capsys.readouterr().err
+
+
+# tSNE routes are left out: they already log the error and return a fixed message (validate_args in tsne_data).
+LOAD_ERROR_ROUTES = [case for case in ANALYSIS_PARAM_ROUTES if case[1] != "tsne_data"]
+
+
+class TestCodeScanning422LoadErrorsHidden:
+    """Follow-up to code-scanning alert 422: no route that loads a dataset returns the load error's text."""
+
+    @pytest.mark.parametrize(
+        "module_name, resource_name, route, dataset_id, method, kwargs",
+        [case[1:] for case in LOAD_ERROR_ROUTES],
+        ids=[case[0] for case in LOAD_ERROR_ROUTES],
+    )
+    def test_load_error_text_is_logged_not_returned(self, request, monkeypatch, capsys, module_name, resource_name, route, dataset_id, method, kwargs):
+        """Regression for code-scanning alert 422: a dataset load error gives a fixed message; the exception goes to the server log only."""
+        if module_name == "mg_plotly_data":
+            module = request.getfixturevalue("mg_plotly_data")
+        else:
+            module = TestAnalysisParamContract.MODULES[module_name]
+
+        datasets = {"DS1": SINGLE_CELL, "SP1": SPATIAL}
+        monkeypatch.setattr(module.geardb, "get_dataset_by_id", lambda dataset_id, *a, **k: datasets.get(dataset_id))
+        for name in TestAnalysisParamContract.LOADERS:
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, raise_server_path_error)
+
+        client = make_client(getattr(module, resource_name), route)
+        resp = getattr(client, method)(route.replace("<dataset_id>", dataset_id), **kwargs)
+        assert resp.get_json()["success"] == -1
+        assert_error_hidden_and_logged(resp.get_data(as_text=True), capsys)
+
+    def test_plot_build_error_text_is_logged_not_returned(self, monkeypatch, capsys):
+        """Regression for code-scanning alert 422: an unexpected error while building a Plotly plot gives a fixed message; the exception goes to the server log only."""
+        monkeypatch.setattr(plotly_data, "generate_plot", raise_server_path_error)
+        client = make_client(plotly_data.PlotlyData, "/plot/<dataset_id>")
+        monkeypatch.setattr(plotly_data.geardb, "get_dataset_by_id", lambda *a, **k: SINGLE_CELL)
+        monkeypatch.setattr(plotly_data, "get_adata_from_analysis", lambda *a, **k: analysis_adata())
+        resp = client.post("/plot/DS1", json={"gene_symbol": "G1", "plot_type": "violin", "x_axis": "cluster"})
+        assert resp.get_json()["success"] == -1
+        assert_error_hidden_and_logged(resp.get_data(as_text=True), capsys)
+
+
 # ---------------------------------------------------------------- 3-D scatter (#446)
 
 class TestScatter3d:
@@ -747,3 +837,564 @@ class TestScatter3d:
         """#446: scatter3d needs three continuous axes: expression plus two numeric obs columns or an embedding."""
         types_ = display_types(monkeypatch, tmp_path, embedding_adata(obs_columns, obsm_key))
         assert types_["scatter3d"] is expected
+
+
+# ---------------------------------------------------------------- curator options ignored or mismatched (#1397)
+
+WWW_DIR = Path(__file__).resolve().parents[2] / "www"
+
+
+class TestCuratorOptionMismatches:
+    """Curator options that were silently ignored, or whose curator and API defaults disagreed."""
+
+    @staticmethod
+    def curator_option_classes():
+        """(curator JS file, element class, config key) for every classElt2Prop entry in the curators."""
+        for js in ("dataset_curator.js", "multigene_curator.js"):
+            src = (WWW_DIR / "js" / js).read_text()
+            for block in re.finditer(r"classElt2Prop\s*=\s*\{(.*?)\};", src, re.DOTALL):
+                for cls, prop in re.findall(r'"(js-[\w-]+)"\s*:\s*"(\w+)"', block.group(1)):
+                    yield js, cls, prop
+
+    def test_every_curator_option_class_exists_in_the_html(self):
+        """Regression for #1397: quadrant cutoffs used class names no input had, so they were never sent."""
+        pages = list(WWW_DIR.glob("*.html")) + list((WWW_DIR / "include").rglob("*.html"))
+        html_classes = set()
+        for page in pages:
+            for value in re.findall(r'class="([^"]*)"', page.read_text()):
+                html_classes.update(value.split())
+        missing = [(js, cls, prop) for js, cls, prop in self.curator_option_classes() if cls not in html_classes]
+        assert missing == []
+
+    def test_volcano_log2fc_inputs_default_to_the_api_defaults(self):
+        """Regression for #1397: the curator showed -1/1 (and capped the upper bound at 0) while the API defaulted to -2/2."""
+        html = (WWW_DIR / "include" / "plot_config" / "post_plot" / "advanced_volcano.html").read_text()
+        api = (WWW_DIR / "api" / "resources" / "mg_plotly_data.py").read_text()
+        for bound in ("lower", "upper"):
+            (tag,) = [t for t in re.findall(r"<input[^>]*>", html) if f"js-dash-{bound}-logfc-threshold" in t]
+            (api_default,) = re.findall(rf'_number_param\(req, "{bound}_logfc_threshold", (-?[\d.]+)\)', api)
+            assert float(re.search(r'value="(-?[\d.]+)"', tag).group(1)) == float(api_default), bound
+        assert float(api_default) == 1   # #1397: both bounds default to +/-1
+        (upper,) = [t for t in re.findall(r"<input[^>]*>", html) if "js-dash-upper-logfc-threshold" in t]
+        assert 'max="0"' not in upper
+
+    # SVG colors are applied in the browser (dataset-svg-fxns.js), not sent to the API
+    BROWSER_ONLY_KEYS = {"low_color", "mid_color", "high_color"}
+
+    def test_every_curator_config_key_is_read_by_the_api(self):
+        """Regression for #1397: the volcano "annotate non-significant" checkbox was saved as a key the API never read."""
+        api_source = "\n".join(p.read_text() for p in (WWW_DIR / "api" / "resources").glob("*.py"))
+        unread = [
+            (js, prop) for js, _cls, prop in self.curator_option_classes()
+            if prop not in self.BROWSER_ONLY_KEYS and f'"{prop}"' not in api_source and f"'{prop}'" not in api_source
+        ]
+        assert unread == []
+
+    @pytest.mark.parametrize("body, expected", [({}, True), ({"annotate_nonsignificant": False}, False)])
+    def test_volcano_annotate_nonsignificant(self, mg_plotly_data, mg_client, monkeypatch, body, expected):
+        """Regression for #1397: the API annotates non-significant genes unless annotate_nonsignificant is false."""
+        import plotly.graph_objects as go
+        mg = mg_plotly_data.mg
+        monkeypatch.setattr(mg, "validate_volcano_conditions", lambda *a, **k: ("condition", "x", "y"))
+        monkeypatch.setattr(mg, "prep_volcano_dataframe", lambda *a, **k: pd.DataFrame({"gene_symbol": ["G1", "G2"]}))
+        monkeypatch.setattr(mg, "create_volcano_plot", lambda *a, **k: go.Figure())
+        seen = []
+        monkeypatch.setattr(mg, "add_gene_annotations_to_volcano_plot", lambda fig, genes, annotate: seen.append(annotate))
+
+        result = mg_plot(mg_client, plot_type="volcano", query_condition="condition;-;x", ref_condition="condition;-;y", **body)
+        assert result["success"] == 1, result.get("message")
+        assert seen == [expected]
+
+    def test_skip_gene_plot_with_null_expression_palette(self, monkeypatch):
+        """Regression for #1397: with "skip gene plot" the curator sent expression_palette null, which crashed a continuous colorize panel."""
+        from matplotlib.figure import Figure
+        adata = anndata.AnnData(
+            X=np.linspace(0, 1, 12, dtype=np.float32).reshape(6, 2),
+            obs=pd.DataFrame(
+                {"tSNE_1": np.arange(6.0), "tSNE_2": np.arange(6.0)[::-1], "score": np.linspace(100, 200, 6)},
+                index=[f"c{i}" for i in range(6)],
+            ),
+            var=pd.DataFrame({"gene_symbol": ["G1", "G2"]}, index=["E1", "E2"]),
+        )
+        ana = types.SimpleNamespace(dataset_id="DS1", id="DS1", dataset_path="/nonexistent/DS1.h5ad")
+        monkeypatch.setattr(tsne_data.plt, "savefig", lambda *a, **k: None, raising=False)
+        monkeypatch.setattr(Figure, "savefig", lambda self, buf, *a, **k: buf.write(b"png"))
+        result = tsne_data.generate_tsne_figure(
+            adata, ana, ["G1"], "tsne_static", "tSNE_1", "tSNE_2",
+            colorize_by="score", expression_palette=None, skip_gene_plot=True,
+        )
+        assert result["success"] == 1, result
+
+
+# ---------------------------------------------------------------- stored log transformation (#1385)
+
+# dataset.log_transformation values for logged data, with the log base each one means and the
+#  name of that scale in plot labels
+LOGGED_DATASETS = [
+    ("natural log transformation", np.e, "natural log"),
+    ("log2 transformation", 2, "log2"),
+    ("log10 transformation", 10, "log10"),
+]
+# A dataset in the hardcoded LOG10_TRANSFORMED_DATASETS list, which predates the stored value
+LISTED_LOG10_DATASET = "320ca057-0119-4f32-8397-7761ea084ed1"
+
+
+def build_de_adata():
+    """6 cells, two in each of the conditions x, y and z, for the differential expression plots."""
+    obs = pd.DataFrame({"condition": pd.Categorical(["x", "x", "y", "y", "z", "z"])},
+                       index=[f"c{i}" for i in range(6)])
+    var = pd.DataFrame({"gene_symbol": ["G1", "G2"]}, index=pd.Index(["E1", "E2"], name="ensembl_id"))
+    X = np.array([[1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [11, 12]], dtype=np.float32)
+    return anndata.AnnData(X=X, obs=obs, var=var)
+
+
+class FakeDiffxpyTests:
+    """Stands in for diffxpy.api.test, recording the matrix and is_logged flag each test is given."""
+
+    def __init__(self):
+        self.calls = []
+
+    def t_test(self, data, grouping, gene_names, is_logged):
+        X = data.X.toarray() if hasattr(data.X, "toarray") else np.asarray(data.X)
+        self.calls.append({"X": X.astype(float), "is_logged": is_logged})
+        n = data.n_vars
+        summary = pd.DataFrame({"gene": list(gene_names), "pval": [0.5] * n, "qval": [0.5] * n, "log2fc": [0.0] * n})
+        return types.SimpleNamespace(summary=lambda: summary)
+
+    rank_test = t_test
+
+
+class TestIssue1385MultigeneStoredLogTransformation:
+    """The multigene plots read dataset.log_transformation instead of only the hardcoded log10 list."""
+
+    @pytest.fixture
+    def client_for(self, mg_plotly_data, monkeypatch):
+        """Returns a function that makes a client whose dataset has the given stored log_transformation."""
+        def make(log_transformation, adata_builder=build_mg_adata):
+            dataset = types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq", log_transformation=log_transformation)
+            monkeypatch.setattr(mg_plotly_data.geardb, "get_dataset_by_id", lambda *a, **k: dataset)
+            monkeypatch.setattr(mg_plotly_data, "get_adata_from_analysis", lambda *a, **k: adata_builder())
+            return make_client(mg_plotly_data.MGPlotlyData, "/plot/<dataset_id>/mg_plotly")
+        return make
+
+    @pytest.fixture
+    def fake_de(self, mg_plotly_data, monkeypatch):
+        """Replace diffxpy and the DE figures, keeping the real prep_volcano/quadrant_dataframe."""
+        import plotly.graph_objects as go
+        fake = FakeDiffxpyTests()
+        mg = mg_plotly_data.mg
+        monkeypatch.setattr(mg, "de", types.SimpleNamespace(test=fake), raising=False)
+        monkeypatch.setattr(mg, "create_volcano_plot", lambda *a, **k: go.Figure())
+        monkeypatch.setattr(mg, "create_quadrant_plot", lambda *a, **k: go.Figure())
+        return fake
+
+    @staticmethod
+    def colorbar_title(result, trace_type):
+        (trace,) = [t for t in result["plot_json"]["data"] if t["type"] == trace_type and (
+            "colorbar" in t or "colorbar" in t.get("marker", {}))]
+        colorbar = trace.get("colorbar") or trace["marker"]["colorbar"]
+        return colorbar["title"]["text"]
+
+    @pytest.mark.parametrize("stored, _base, _name", LOGGED_DATASETS)
+    def test_heatmap_plots_logged_values_as_stored(self, client_for, stored, _base, _name):
+        """Regression for #1385: a heatmap of an already-logged dataset shows its values as stored, not log2(x+1) of them."""
+        result = mg_plot(client_for(stored), matrixplot=False)
+        assert result["success"] == 1, result["message"]
+        assert sorted(heatmap_z(result)[0]) == pytest.approx([1, 3, 5, 7])
+
+    @pytest.mark.parametrize("stored, _base, _name", LOGGED_DATASETS)
+    def test_dotplot_plots_logged_means_as_stored(self, client_for, stored, _base, _name):
+        """Regression for #1385: dot plot colors of an already-logged dataset are the group means as stored."""
+        result = mg_plot(client_for(stored), plot_type="dotplot")
+        assert result["success"] == 1, result["message"]
+        # The expression trace is the one with the colorbar (the others are the dot size legend)
+        (trace,) = [t for t in result["plot_json"]["data"] if t["type"] == "scatter" and "colorbar" in t.get("marker", {})]
+        # Means per cluster: G1 a = 2, b = 6; G2 a = 3, b = 7
+        assert sorted(decode(trace["marker"]["color"])) == pytest.approx([2, 3, 6, 7])
+
+    @pytest.mark.parametrize("stored, _base, name", LOGGED_DATASETS)
+    @pytest.mark.parametrize("plot_type, trace_type", [("heatmap", "heatmap"), ("dotplot", "scatter")])
+    def test_colorbar_names_the_stored_scale(self, client_for, stored, _base, name, plot_type, trace_type):
+        """Regression for #1385: the colorbar names the scale the values are on (ln, log2 or log10)."""
+        result = mg_plot(client_for(stored), plot_type=plot_type)
+        assert result["success"] == 1, result["message"]
+        title = self.colorbar_title(result, trace_type).lower()
+        assert name in title, title
+
+    @pytest.mark.parametrize("stored, _base, name", LOGGED_DATASETS)
+    def test_violin_axis_names_the_stored_scale(self, client_for, stored, _base, name):
+        """Regression for #1385: the violin plot's expression axis names the scale the values are on."""
+        result = mg_plot(client_for(stored), plot_type="mg_violin")
+        assert result["success"] == 1, result["message"]
+        titles = [axis["title"]["text"] for key, axis in result["plot_json"]["layout"].items()
+                  if key.startswith("yaxis") and axis.get("title", {}).get("text")]
+        assert titles and all(name in t.lower() for t in titles), titles
+
+    @pytest.mark.parametrize("stored", [None, "No Transformation"])
+    def test_unlogged_or_unknown_is_still_log2_transformed(self, client_for, stored):
+        """Regression for #1385: NULL (unknown) and "No Transformation" keep the log2(x+1) transformation."""
+        result = mg_plot(client_for(stored), matrixplot=False)
+        assert result["success"] == 1, result["message"]
+        assert sorted(heatmap_z(result)[0]) == pytest.approx(np.log2([2, 4, 6, 8]))
+
+    def test_stored_value_overrides_hardcoded_log10_list(self, client_for):
+        """Regression for #1385: a stored log_transformation wins over the old hardcoded log10 list."""
+        client = client_for("No Transformation")
+        result = ok_json(client.post(f"/plot/{LISTED_LOG10_DATASET}/mg_plotly", json={
+            "gene_symbols": ["G1", "G2"], "plot_type": "heatmap", "primary_col": "cluster", "matrixplot": False}))
+        assert result["success"] == 1, result["message"]
+        assert sorted(heatmap_z(result)[0]) == pytest.approx(np.log2([2, 4, 6, 8]))
+
+    def test_hardcoded_log10_list_still_applies_when_unknown(self, client_for):
+        """Regression for #1385: until it is backfilled, a listed dataset with no stored value is still treated as log10."""
+        client = client_for(None)
+        result = ok_json(client.post(f"/plot/{LISTED_LOG10_DATASET}/mg_plotly", json={
+            "gene_symbols": ["G1", "G2"], "plot_type": "heatmap", "primary_col": "cluster", "matrixplot": False}))
+        assert result["success"] == 1, result["message"]
+        assert sorted(heatmap_z(result)[0]) == pytest.approx([1, 3, 5, 7])
+
+    DE_PLOTS = [
+        {"plot_type": "volcano", "query_condition": "condition;-;y", "ref_condition": "condition;-;x"},
+        {"plot_type": "quadrant", "ref_condition": "condition;-;x",
+         "compare1_condition": "condition;-;y", "compare2_condition": "condition;-;z"},
+    ]
+
+    @pytest.mark.parametrize("stored, base, _name", LOGGED_DATASETS)
+    @pytest.mark.parametrize("body", DE_PLOTS, ids=["volcano", "quadrant"])
+    def test_de_tests_get_logged_values_in_natural_log(self, client_for, fake_de, stored, base, _name, body):
+        """Regression for #1385: diffxpy takes logged values as natural logs, so log2/log10 values are converted to ln (x * ln(base)) for correct log2 fold changes."""
+        result = mg_plot(client_for(stored, build_de_adata), **body)
+        # 2 is a warning that searched genes aren't annotated, since the figure is a stand-in
+        assert result["success"] in (1, 2), result.get("message")
+        assert fake_de.calls
+        for call in fake_de.calls:
+            assert call["is_logged"] is True
+        # The first test compares the reference condition x (cells c0, c1) with condition y (c2, c3)
+        expected = np.array([[1, 2], [3, 4], [5, 6], [7, 8]]) * np.log(base)
+        assert fake_de.calls[0]["X"] == pytest.approx(expected)
+
+    @pytest.mark.parametrize("stored", [None, "No Transformation"])
+    @pytest.mark.parametrize("body", DE_PLOTS, ids=["volcano", "quadrant"])
+    def test_de_tests_on_unlogged_values_are_unchanged(self, client_for, fake_de, stored, body):
+        """Regression for #1385: unlogged and unknown data still go to diffxpy as x + 1 with is_logged False."""
+        result = mg_plot(client_for(stored, build_de_adata), **body)
+        assert result["success"] in (1, 2), result.get("message")
+        assert fake_de.calls[0]["is_logged"] is False
+        assert fake_de.calls[0]["X"] == pytest.approx(np.array([[1, 2], [3, 4], [5, 6], [7, 8]]) + 1)
+
+
+# ---------------------------------------------------------------- #1406: expression scale on single-gene plots
+
+class TestIssue1406SingleGeneExpressionScale:
+    """The single-gene curator reports the scale of the plotted expression values and names it on the colorbar."""
+
+    NATURAL, LOG2, LOG10 = mf.LOG_TRANSFORMATIONS[1:]
+
+    @staticmethod
+    def plot(monkeypatch, stored, projection=False, **body):
+        dataset = types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq", log_transformation=stored)
+        monkeypatch.setattr(plotly_data.geardb, "get_dataset_by_id", lambda *a, **k: dataset)
+        monkeypatch.setattr(plotly_data, "get_adata_from_analysis", lambda *a, **k: analysis_adata())
+        if projection:
+            monkeypatch.setattr(plotly_data, "create_projection_adata", lambda adata, *a, **k: adata)
+            body["projection_id"] = "P1"
+        client = make_client(plotly_data.PlotlyData, "/plot/<dataset_id>")
+        result = ok_json(client.post("/plot/DS1", json={"gene_symbol": "G1", "plot_type": "scatter", **body}))
+        assert result["success"] == 1, result["message"]
+        return result
+
+    @pytest.mark.parametrize("stored, log_base, label", [(NATURAL, "e", "natural log"), (LOG2, "2", "log2"), (LOG10, "10", "log10")])
+    def test_logged_dataset_reports_stored_scale(self, monkeypatch, stored, log_base, label):
+        """Regression for #1406: a dataset logged before upload reports its scale in the response."""
+        result = self.plot(monkeypatch, stored, x_axis="cluster", y_axis="raw_value")
+        assert result["expression_scale"] == {"log_base": log_base, "label": label, "source": "stored"}
+
+    @pytest.mark.parametrize("stored", ["No Transformation", None])
+    def test_unlogged_or_unknown_dataset_reports_no_scale(self, monkeypatch, stored):
+        """Regression for #1406: raw and not-yet-backfilled datasets report no scale instead of a guess."""
+        result = self.plot(monkeypatch, stored, x_axis="cluster", y_axis="raw_value")
+        assert result["expression_scale"] is None
+
+    def test_projection_reports_no_scale(self, monkeypatch):
+        """Regression for #1406: a projection plots pattern weights, not expression, so it has no expression scale."""
+        result = self.plot(monkeypatch, self.LOG2, projection=True, x_axis="cluster", y_axis="raw_value")
+        assert result["expression_scale"] is None
+
+    def test_colorbar_names_gene_and_scale(self, monkeypatch):
+        """Regression for #1406: coloring by expression titles the colorbar with the gene and scale, not "raw_value"."""
+        result = self.plot(monkeypatch, self.LOG2, x_axis="X_tsne_1", y_axis="X_tsne_2", color_name="raw_value")
+        assert result["plot_json"]["layout"]["coloraxis"]["colorbar"]["title"]["text"] == "G1 (log2)"
+
+    @pytest.mark.parametrize("stored", ["No Transformation", None])
+    def test_colorbar_names_gene_when_scale_unknown(self, monkeypatch, stored):
+        """Regression for #1406: without a known scale the colorbar shows just the gene."""
+        result = self.plot(monkeypatch, stored, x_axis="X_tsne_1", y_axis="X_tsne_2", color_name="raw_value")
+        assert result["plot_json"]["layout"]["coloraxis"]["colorbar"]["title"]["text"] == "G1"
+
+    def test_user_axis_title_is_left_alone(self, monkeypatch):
+        """Regression for #1406: a curator-typed y title is returned and drawn unchanged."""
+        result = self.plot(monkeypatch, self.LOG2, x_axis="cluster", y_axis="raw_value", y_title="My title")
+        assert result["y_title"] == "My title"
+        assert result["plot_json"]["layout"]["yaxis"]["title"]["text"] == "My title"
+
+    @staticmethod
+    def y_title_annotations(result):
+        return [a["text"] for a in result["plot_json"]["layout"].get("annotations", []) if a.get("textangle") == -90]
+
+    @pytest.mark.parametrize("stored, label", [(NATURAL, "natural log"), (LOG2, "log2"), (LOG10, "log10")])
+    def test_default_y_title_names_scale(self, monkeypatch, stored, label):
+        """Regression for #1406: the default y title says which log scale the expression values are on."""
+        result = self.plot(monkeypatch, stored, x_axis="cluster", y_axis="raw_value")
+        assert result["plot_json"]["layout"]["yaxis"]["title"]["text"] == f"expression of G1 ({label})"
+        # Gene display pages still get no y title back, as before
+        assert result["y_title"] is None
+
+    @pytest.mark.parametrize("stored", ["No Transformation", None])
+    def test_default_y_title_unchanged_when_scale_unknown(self, monkeypatch, stored):
+        """Regression for #1406: raw and not-yet-backfilled datasets keep the plain default y title."""
+        result = self.plot(monkeypatch, stored, x_axis="cluster", y_axis="raw_value")
+        assert result["plot_json"]["layout"]["yaxis"]["title"]["text"] == "expression of G1"
+
+    def test_projection_default_y_title_has_no_scale(self, monkeypatch):
+        """Regression for #1406: projection pattern weights are not expression, so their title gets no scale."""
+        result = self.plot(monkeypatch, self.LOG2, projection=True, x_axis="cluster", y_axis="raw_value")
+        assert result["plot_json"]["layout"]["yaxis"]["title"]["text"] == "relative expression of G1"
+
+    def test_violin_shared_y_title_names_scale(self, monkeypatch):
+        """Regression for #1406: violin plots draw one shared y title, which names the scale."""
+        result = self.plot(monkeypatch, self.LOG2, plot_type="violin", x_axis="cluster", y_axis="raw_value")
+        assert self.y_title_annotations(result) == ["expression of G1 (log2)"]
+
+    def test_facet_rows_share_one_y_title(self, monkeypatch):
+        """Regression for #1406: with facet rows the scale is named once, in the shared y title, not per row."""
+        result = self.plot(monkeypatch, self.LOG2, x_axis="cluster", y_axis="raw_value", facet_row="cluster")
+        assert self.y_title_annotations(result) == ["expression of G1 (log2)"]
+        layout = result["plot_json"]["layout"]
+        per_row_titles = [v.get("title", {}).get("text") for k, v in layout.items() if k.startswith("yaxis")]
+        assert not any(per_row_titles)
+
+    def test_3d_default_z_title_names_scale(self, monkeypatch):
+        """Regression for #1406: a 3-D scatter with expression on z names the scale in the default z title."""
+        result = self.plot(monkeypatch, self.LOG2, plot_type="scatter3d",
+                           x_axis="X_tsne_1", y_axis="X_tsne_2", z_axis="raw_value")
+        assert result["plot_json"]["layout"]["scene"]["zaxis"]["title"]["text"] == "expression of G1 (log2)"
+
+
+# ---------------------------------------------------------------- #1406: expression scale on tSNE/UMAP plots
+
+class TestIssue1406EmbeddingExpressionScale:
+    """Static tSNE/UMAP plots label each expression colorbar with the scale, and report it in the response."""
+
+    LOG2 = mf.LOG_TRANSFORMATIONS[2]
+    LOG2_SCALE = {"log_base": "2", "label": "log2", "source": "stored"}
+
+    @staticmethod
+    def build_adata():
+        rng = np.random.default_rng(0)
+        obs = pd.DataFrame(
+            {
+                "cluster": pd.Categorical(["a"] * 3 + ["b"] * 3),
+                "score": np.linspace(100, 200, 6),
+                "tSNE_1": rng.normal(size=6),
+                "tSNE_2": rng.normal(size=6),
+            },
+            index=[f"cell{i}" for i in range(6)],
+        )
+        var = pd.DataFrame({"gene_symbol": ["G1", "G2"]}, index=["ENSG1", "ENSG2"])
+        return anndata.AnnData(X=rng.uniform(size=(6, 2)).astype(np.float32), obs=obs, var=var)
+
+    def validate(self, monkeypatch, stored, projection_id=None):
+        dataset = types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq", log_transformation=stored)
+        ana = types.SimpleNamespace(dataset_id="DS1", id="DS1", get_adata=lambda **k: self.build_adata())
+        monkeypatch.setattr(tsne_data.geardb, "get_dataset_by_id", lambda *a, **k: dataset)
+        monkeypatch.setattr(tsne_data, "get_analysis", lambda *a, **k: ana)
+        monkeypatch.setattr(tsne_data, "create_projection_adata", lambda adata, *a, **k: adata)
+        result = tsne_data.validate_args("DS1", "G1", None, "sess", projection_id)
+        assert result["success"] == 1, result["message"]
+        return result
+
+    def draw(self, monkeypatch, **kwargs):
+        """Run generate_tsne_figure with the real scanpy plot; return the result and the colorbar labels."""
+        real_embedding = tsne_data.sc.pl.embedding
+        captured = {}
+
+        def keep_figure(adata, **kw):
+            captured["fig"] = real_embedding(adata, **kw)
+            return captured["fig"]
+
+        monkeypatch.setattr(tsne_data.sc.pl, "embedding", keep_figure)
+        ana = types.SimpleNamespace(dataset_id="DS1", id="DS1", dataset_path="/nonexistent/DS1.h5ad")
+        result = tsne_data.generate_tsne_figure(
+            self.build_adata(), ana, ["G1"], "tsne_static", "tSNE_1", "tSNE_2", **kwargs
+        )
+        assert result["success"] == 1, result["message"]
+        # The scale is the colorbar's title, above the bar
+        labels = [a.get_title() for a in captured["fig"].get_axes() if a.get_label() == "<colorbar>"]
+        return result, labels
+
+    def test_validate_args_reports_stored_scale(self, monkeypatch):
+        """Regression for #1406: the dataset's stored log scale is looked up alongside the analysis."""
+        assert self.validate(monkeypatch, self.LOG2)["expression_scale"] == self.LOG2_SCALE
+
+    @pytest.mark.parametrize("stored", ["No Transformation", None])
+    def test_validate_args_unlogged_or_unknown_has_no_scale(self, monkeypatch, stored):
+        """Regression for #1406: raw and not-yet-backfilled datasets have no scale."""
+        assert self.validate(monkeypatch, stored)["expression_scale"] is None
+
+    def test_validate_args_projection_has_no_scale(self, monkeypatch):
+        """Regression for #1406: projections color by pattern weights, not expression."""
+        assert self.validate(monkeypatch, self.LOG2, projection_id="P1")["expression_scale"] is None
+
+    def test_expression_colorbar_names_scale(self, monkeypatch):
+        """Regression for #1406: the gene panel's colorbar is labeled with the scale, which the response reports."""
+        result, labels = self.draw(monkeypatch, expression_scale=self.LOG2_SCALE)
+        assert labels == ["log2"]
+        assert result["expression_scale"] == self.LOG2_SCALE
+
+    def test_unknown_scale_leaves_colorbar_unlabeled(self, monkeypatch):
+        """Regression for #1406: without a known scale the colorbar stays unlabeled."""
+        result, labels = self.draw(monkeypatch, expression_scale=None)
+        assert labels == [""]
+        assert result["expression_scale"] is None
+
+    def test_continuous_colorize_colorbar_is_not_labeled(self, monkeypatch):
+        """Regression for #1406: a continuous colorize_by column is not expression, so its colorbar gets no scale."""
+        _, labels = self.draw(monkeypatch, expression_scale=self.LOG2_SCALE, colorize_by="score")
+        assert labels == ["log2", ""]
+
+    def test_plot_by_group_colorbars_name_scale(self, monkeypatch):
+        """Regression for #1406: every expression panel of a split-by-group plot names the scale."""
+        _, labels = self.draw(monkeypatch, expression_scale=self.LOG2_SCALE, colorize_by="cluster", plot_by_group="cluster")
+        assert labels == ["log2", "log2", "log2"]
+
+    @pytest.mark.parametrize("resource, route, body", [
+        ("TSNEData", "/plot/<dataset_id>/tsne", {"gene_symbol": "G1"}),
+        ("MGTSNEData", "/plot/<dataset_id>/mg_tsne", {"gene_symbols": ["G1", "G2"]}),
+    ])
+    def test_routes_pass_scale_to_the_figure(self, monkeypatch, resource, route, body):
+        """Regression for #1406: both tSNE routes hand the looked-up scale to the figure."""
+        received = {}
+        monkeypatch.setattr(tsne_data, "validate_args", lambda *a, **k: {
+            "success": 1, "adata": None, "ana": None, "expression_scale": self.LOG2_SCALE,
+        })
+        monkeypatch.setattr(tsne_data, "generate_tsne_figure",
+                            lambda *a, **k: received.update(k) or {"success": 1, "message": ""})
+        client = make_client(getattr(tsne_data, resource), route)
+        ok_json(client.post(route.replace("<dataset_id>", "DS1"), json=body))
+        assert received.get("expression_scale") == self.LOG2_SCALE
+
+
+# ---------------------------------------------------------------- #1406: expression scale on multigene plots
+
+class TestIssue1406MultigeneExpressionScale:
+    """Multigene expression plots name the scale after the title ("Expression (log2)"), and report it."""
+
+    NATURAL, LOG2, LOG10 = mf.LOG_TRANSFORMATIONS[1:]
+    LOGGED = [(NATURAL, "e", "natural log"), (LOG2, "2", "log2"), (LOG10, "10", "log10")]
+    APPLIED_LOG2 = {"log_base": "2", "label": "log2", "source": "applied"}
+
+    @pytest.fixture
+    def plot(self, mg_plotly_data, monkeypatch):
+        """Returns a function that plots a dataset with the given stored log_transformation."""
+        def run(stored, dataset_id="DS1", projection=False, **body):
+            dataset = types.SimpleNamespace(id=dataset_id, dtype="single-cell-rnaseq", log_transformation=stored)
+            monkeypatch.setattr(mg_plotly_data.geardb, "get_dataset_by_id", lambda *a, **k: dataset)
+            monkeypatch.setattr(mg_plotly_data, "get_adata_from_analysis", lambda *a, **k: build_mg_adata())
+            if projection:
+                monkeypatch.setattr(mg_plotly_data, "create_projection_adata", lambda adata, *a, **k: adata)
+                body["projection_id"] = "P1"
+            client = make_client(mg_plotly_data.MGPlotlyData, "/plot/<dataset_id>/mg_plotly")
+            result = ok_json(client.post(f"/plot/{dataset_id}/mg_plotly", json={
+                "gene_symbols": ["G1", "G2"], "plot_type": "heatmap", "primary_col": "cluster", **body}))
+            assert result["success"] == 1, result["message"]
+            return result
+        return run
+
+    colorbar_title = staticmethod(TestIssue1385MultigeneStoredLogTransformation.colorbar_title)
+
+    @staticmethod
+    def violin_y_titles(result):
+        layout = result["plot_json"]["layout"]
+        axis_titles = [axis["title"]["text"] for key, axis in layout.items()
+                       if key.startswith("yaxis") and axis.get("title", {}).get("text")]
+        rotated = [a["text"] for a in layout.get("annotations", []) if a.get("textangle") == -90]
+        return axis_titles + rotated
+
+    @pytest.mark.parametrize("stored, log_base, label", LOGGED)
+    def test_logged_dataset_labels_and_reports_stored_scale(self, plot, stored, log_base, label):
+        """Regression for #1406: heatmap title and colorbar name the stored scale, and the response reports it."""
+        result = plot(stored)
+        assert result["plot_json"]["layout"]["title"]["text"] == f"Gene Expression ({label})"
+        assert self.colorbar_title(result, "heatmap") == f"Expr. ({label})"
+        assert result["expression_scale"] == {"log_base": log_base, "label": label, "source": "stored"}
+
+    @pytest.mark.parametrize("stored", [None, "No Transformation"])
+    def test_unlogged_or_unknown_reports_applied_log2(self, plot, stored):
+        """Regression for #1406: unlogged data are log2(x+1)-transformed by the plot, so the scale is an applied log2."""
+        result = plot(stored)
+        assert self.colorbar_title(result, "heatmap") == "Expr. (log2)"
+        assert result["expression_scale"] == self.APPLIED_LOG2
+
+    @pytest.mark.parametrize("stored, _log_base, label", LOGGED)
+    def test_dotplot_colorbar_names_scale(self, plot, stored, _log_base, label):
+        """Regression for #1406: the dot plot colorbar puts the scale after "Mean Expression"."""
+        result = plot(stored, plot_type="dotplot")
+        assert self.colorbar_title(result, "scatter") == f"Mean Expression ({label})"
+
+    @pytest.mark.parametrize("stored, _log_base, label", LOGGED)
+    def test_violin_y_title_names_scale(self, plot, stored, _log_base, label):
+        """Regression for #1406: the violin plot's expression axis puts the scale after "Expression"."""
+        result = plot(stored, plot_type="mg_violin")
+        assert self.violin_y_titles(result) == [f"Expression ({label})"]
+
+    def test_listed_log10_dataset_reports_stored_log10(self, plot):
+        """Regression for #1406: a dataset on the old log10 list with no stored value is labeled log10, as stored."""
+        result = plot(None, dataset_id=LISTED_LOG10_DATASET)
+        assert self.colorbar_title(result, "heatmap") == "Expr. (log10)"
+        assert result["expression_scale"] == {"log_base": "10", "label": "log10", "source": "stored"}
+
+    def test_projection_has_no_scale(self, plot):
+        """Regression for #1406: projected pattern weights are not expression, so they get no scale."""
+        result = plot(self.LOG2, projection=True)
+        assert self.colorbar_title(result, "heatmap") == "Expr."
+        assert result["expression_scale"] is None
+
+
+# ---------------------------------------------------------------- #1406: expression scale on SVG plots
+
+class TestIssue1406SvgExpressionScale:
+    """The SVG endpoint reports the scale of its expression values, for the color legend's title."""
+
+    LOG2 = mf.LOG_TRANSFORMATIONS[2]
+
+    def get(self, tmp_path, monkeypatch, stored, projection=False):
+        h5_path = tmp_path / "DS1.h5ad"
+        obs = pd.DataFrame({"cell_type": pd.Categorical(["a", "a", "b"])}, index=["t1", "t2", "t3"])
+        var = pd.DataFrame({"gene_symbol": ["G1", "G2"]}, index=["E1", "E2"])
+        X = np.array([[1, 10], [3, 20], [5, 30]], dtype=np.float32)
+        anndata.AnnData(X=X, obs=obs, var=var).write_h5ad(h5_path)
+
+        dataset = types.SimpleNamespace(id="DS1", log_transformation=stored, get_file_path=lambda: str(h5_path))
+        monkeypatch.setattr(svg_data.geardb, "get_dataset_by_id", lambda *a, **k: dataset)
+        query = "gene=G1"
+        if projection:
+            monkeypatch.setattr(svg_data, "create_projection_adata", lambda adata, *a, **k: adata)
+            query += "&projection_id=P1"
+        client = make_client(svg_data.SvgData, "/plot/<dataset_id>/svg")
+        result = ok_json(client.get(f"/plot/DS1/svg?{query}"))
+        assert result["success"] == 1, result["message"]
+        return result
+
+    def test_logged_dataset_reports_stored_scale(self, tmp_path, monkeypatch):
+        """Regression for #1406: an SVG of a logged dataset reports its stored scale for the legend."""
+        result = self.get(tmp_path, monkeypatch, self.LOG2)
+        assert result["expression_scale"] == {"log_base": "2", "label": "log2", "source": "stored"}
+
+    @pytest.mark.parametrize("stored", ["No Transformation", None])
+    def test_unlogged_or_unknown_reports_no_scale(self, tmp_path, monkeypatch, stored):
+        """Regression for #1406: raw and not-yet-backfilled datasets report no scale."""
+        assert self.get(tmp_path, monkeypatch, stored)["expression_scale"] is None
+
+    def test_projection_reports_no_scale(self, tmp_path, monkeypatch):
+        """Regression for #1406: projected pattern weights are not expression, so they have no scale."""
+        assert self.get(tmp_path, monkeypatch, self.LOG2, projection=True)["expression_scale"] is None

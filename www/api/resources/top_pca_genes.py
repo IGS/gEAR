@@ -11,7 +11,12 @@ from flask import request
 from flask_restful import Resource
 from gear.analysis import get_analysis
 
-from .common import get_adata_from_analysis, get_spatial_adata
+from .common import (
+    DATASET_LOAD_ERROR,
+    get_adata_from_analysis,
+    get_spatial_adata,
+    log_exception,
+)
 
 
 class TopPCAGenes(Resource):
@@ -73,10 +78,11 @@ class TopPCAGenes(Resource):
         # Read from the requested analysis before redirecting where the figure is saved
         try:
             adata = ana.get_adata()
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not load the analysis of dataset {ds.id} for PCA loadings:")
             return {
                 "success": -1,
-                "message": str(e),
+                "message": DATASET_LOAD_ERROR,
             }
 
         # primary or public analysis should not be overwritten (and the primary directory is shared
@@ -102,9 +108,10 @@ class TopPCAGenes(Resource):
 
         try:
             sc.pl.pca_loadings(adata, components=pcs, save='.png')
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not plot the PCA loadings of dataset {ds.id}:")
             return {
-                "message": str(e),
+                "message": "Could not plot the PCA loadings.",
                 "success": -1,
             }
         # Code below is to grab top genes from PCA. Will have to use

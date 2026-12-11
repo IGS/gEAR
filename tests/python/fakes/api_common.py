@@ -15,3 +15,13 @@ get_adata_from_analysis = _not_patched
 get_adata_shadow = _not_patched
 get_adata_shadow_from_analysis = _not_patched
 get_spatial_adata = _not_patched
+
+DATASET_LOAD_ERROR = "Could not load this dataset."
+
+
+def log_exception(context):
+    """Same as the real helper: the context and traceback go to stderr."""
+    import sys
+    import traceback
+    print(context, file=sys.stderr)
+    traceback.print_exc()

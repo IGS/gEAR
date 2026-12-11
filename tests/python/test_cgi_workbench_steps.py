@@ -58,7 +58,6 @@ STEP_QUERIES = {
     "h5ad_generate_pca.cgi": {"compute_pca": "true"},
     "h5ad_identify_variable_genes.cgi": {"norm_counts_per_cell": "1e4", "flavor": "seurat", "n_top_genes": "5",
                                          "min_mean": "0.0125", "max_mean": "3", "min_dispersion": "0.5",
-                                         "regress_out": "false", "scale_unit_variance": "false",
                                          "save_dataset": "1"},
     "h5ad_qc_by_mito.cgi": {"genes_prefix": "mt-", "filter_mito_perc": "", "filter_mito_count": "",
                             "save_dataset": "1"},
@@ -187,19 +186,6 @@ class TestIdentifyVariableGenes:
         assert saved.raw is not None
         assert (unsaved_dir(tmp_path) / "figures" / "filter_genes_dispersion.png").exists()
 
-    def test_regress_out_and_scale(self, tmp_path, adata_builder):
-        import anndata
-        import numpy as np
-        # Continues an unsaved analysis whose QC step stored n_counts and percent_mito
-        adata = adata_builder()
-        adata.obs["n_counts"] = adata.X.sum(axis=1)
-        adata.obs["percent_mito"] = adata.X[:, -3:].sum(axis=1) / adata.obs["n_counts"]
-        write_analysis(tmp_path, adata, "user_unsaved", "owner", "A1")
-        body = self.run(tmp_path, analysis_type="user_unsaved", regress_out="true", scale_unit_variance="true")
-        assert body["success"] == 1
-        saved = anndata.read_h5ad(unsaved_dir(tmp_path) / "DS1.h5ad")
-        assert np.allclose(saved.X.mean(axis=0), 0, atol=1e-4) and saved.X.max() <= 10
-
     def test_dispersion_cutoffs_without_saving(self, tmp_path):
         body = self.run(tmp_path, n_top_genes="", save_dataset="0")
         assert body["success"] == 1 and body["n_obs"] == 60
@@ -223,9 +209,10 @@ class TestGeneratePca:
 
     def test_compute_then_replot_from_saved_pca(self, tmp_path):
         import anndata
-        # Gene names are matched case-insensitively; unknown ones are ignored
+        # Gene names are matched case-insensitively; unknown ones are ignored. The primary analysis holds
+        #  unlogged counts, so the gene colors have no scale to name.
         assert self.run(tmp_path, compute_pca="true", genes_to_color="g0, G1,NOPE") == \
-            {"success": 1, "missing_gene": ""}
+            {"success": 1, "missing_gene": "", "expression_scale": None}
         saved = anndata.read_h5ad(unsaved_dir(tmp_path) / "DS1.h5ad")
         assert "X_pca" in saved.obsm and "PCs" in saved.varm
         figures = unsaved_dir(tmp_path) / "figures"
@@ -233,7 +220,8 @@ class TestGeneratePca:
 
         # Without compute_pca the stored PCA is plotted again
         (figures / "pca.png").unlink()
-        assert self.run(tmp_path, analysis_type="user_unsaved") == {"success": 1, "missing_gene": ""}
+        assert self.run(tmp_path, analysis_type="user_unsaved") == \
+            {"success": 1, "missing_gene": "", "expression_scale": None}
         assert (figures / "pca.png").exists()
 
 
@@ -258,7 +246,7 @@ class TestGenerateTsne:
     def run(self, tmp_path, n_pcs, **query):
         query = {"dataset_id": "DS1", "analysis_id": "A1", "analysis_type": "user_unsaved", "session_id": "owner",
                  "n_pcs": str(n_pcs), "n_neighbors": "15", "random_state": "2", "genes_to_color": "",
-                 "use_scaled": "false", "compute_neighbors": "1", "compute_tsne": "1", "compute_umap": "0",
+                 "compute_neighbors": "1", "compute_tsne": "1", "compute_umap": "0",
                  "plot_tsne": "1", "plot_umap": "0", **query}
         result = run_step(tmp_path, "h5ad_generate_tsne.cgi", **query)
         assert result.returncode == 0, result.stderr[-3000:]
@@ -266,7 +254,7 @@ class TestGenerateTsne:
 
     def test_default_perplexity(self, tmp_path, adata_builder):
         n_pcs = self.analysis_with_pca(tmp_path, adata_builder, 60)
-        assert self.run(tmp_path, n_pcs) == {"success": 1, "missing_gene": ""}
+        assert self.run(tmp_path, n_pcs) == {"success": 1, "missing_gene": "", "expression_scale": None}
 
     def test_perplexity_lowered_for_few_observations(self, tmp_path, adata_builder):
         import anndata
@@ -654,9 +642,14 @@ def stage_h5ad(share):
     anndata = pytest.importorskip("anndata")
     import numpy as np
     import pandas as pd
-    obs = pd.DataFrame({"replicate": [1, 2, 1, 2], "dose": ["0.5", "1", "2", "x"]},
+    obs = pd.DataFrame({"replicate": [1, 2, 1, 2], "dose": ["0.5", "1", "2", "x"],
+                        "condition": pd.Categorical(["control", "treated", "control", "treated"]),
+                        "depth": [1.5, 2.5, 3.5, 4.5]},
                        index=[f"c{i}" for i in range(4)])
-    anndata.AnnData(X=np.ones((4, 3), dtype=np.float32), obs=obs).write_h5ad(share / f"{share.name}.h5ad")
+    adata = anndata.AnnData(X=np.ones((4, 3), dtype=np.float32), obs=obs)
+    adata.raw = adata.copy()
+    adata.uns["gear_obs_columns"] = {"cell_clusters": "replicate", "umap": ["UMAP_1", "UMAP_2"]}
+    adata.write_h5ad(share / f"{share.name}.h5ad")
 
 
 class TestGetAmbiguousObsColumns:
@@ -668,7 +661,30 @@ class TestGetAmbiguousObsColumns:
     def test_returns_flagged_columns(self, staged):
         session_id, _ = staged
         assert self.run(session_id).json() == {"success": 1, "message": "", "questionable_columns": QUESTIONABLE,
-                                                "reviewed": False}
+                                                "reviewed": False, "sample_metadata_warnings": [], "ontology_terms": {},
+                                                "primary_variable_candidates": {}, "primary_variable": None,
+                                                "primary_variable_reviewed": False, "primary_variable_max_values": 30}
+
+    def test_returns_primary_variable_choices(self, staged):
+        session_id, share = staged
+        metadata = json.loads((share / "metadata.json").read_text())
+        candidates = {"condition": {"n_unique": 2, "sample_values": ["control", "treated"]}}
+        metadata.update(primary_variable_candidates=candidates, primary_variable="condition",
+                        primary_variable_reviewed=True)
+        (share / "metadata.json").write_text(json.dumps(metadata))
+        body = self.run(session_id).json()
+        assert body["primary_variable_candidates"] == candidates
+        assert body["primary_variable"] == "condition" and body["primary_variable_reviewed"] is True
+
+    def test_returns_sample_metadata_results(self, staged):
+        session_id, share = staged
+        metadata = json.loads((share / "metadata.json").read_text())
+        metadata["sample_metadata_warnings"] = ["These recommended sample metadata columns are missing: age_value."]
+        metadata["ontology_terms"] = {"cell_type": ["CL:0000601"]}
+        (share / "metadata.json").write_text(json.dumps(metadata))
+        body = self.run(session_id).json()
+        assert body["sample_metadata_warnings"] == metadata["sample_metadata_warnings"]
+        assert body["ontology_terms"] == {"cell_type": ["CL:0000601"]}
 
     @pytest.mark.parametrize("share_uid, logged_in, message", [
         ("", True, "session_id and share_uid are required."),
@@ -689,12 +705,19 @@ class TestGetAmbiguousObsColumns:
 
 
 class TestApplyObsDtypeChoices:
-    def run(self, session_id, choices, share_uid="pytestshare", logged_in=True):
+    def run(self, session_id, choices, share_uid="pytestshare", logged_in=True, primary_variable=None):
         db = {"sessions": {session_id: 1}} if logged_in else {}
         form = {"session_id": session_id, "share_uid": share_uid}
         if choices is not None:
             form["choices"] = choices if isinstance(choices, str) else json.dumps(choices)
+        if primary_variable is not None:
+            form["primary_variable"] = primary_variable
         return run_cgi("apply_obs_dtype_choices.cgi", db=db, form=form)
+
+    @staticmethod
+    def read_h5ad(share):
+        import anndata
+        return anndata.read_h5ad(share / "pytestshare.h5ad")
 
     def test_applies_choices_and_marks_reviewed(self, staged):
         session_id, share = staged
@@ -710,9 +733,94 @@ class TestApplyObsDtypeChoices:
         assert obs["dose"].iloc[:3].tolist() == [0.5, 1.0, 2.0] and pd.isna(obs["dose"].iloc[3])
         metadata = json.loads((share / "metadata.json").read_text())
         assert metadata["obs_dtype_reviewed"] is True and metadata["questionable_obs_columns"] == {}
+        assert "primary_variable_reviewed" not in metadata
+
+    def test_choices_keep_raw_and_uns(self, staged):
+        """The obs rewrite leaves the rest of the file alone; a backed adata.write() used to delete raw."""
+        session_id, share = staged
+        stage_h5ad(share)
+        assert self.run(session_id, {"replicate": "categorical"}).json()["success"] == 1
+        adata = self.read_h5ad(share)
+        assert adata.raw is not None and adata.raw.shape == (4, 3)
+        assert adata.uns["gear_obs_columns"]["cell_clusters"] == "replicate"
+
+    def test_sets_primary_variable_with_choices(self, staged):
+        """#435: the primary variable is saved in uns["gear_obs_columns"], and may be a column made categorical in the same request."""
+        session_id, share = staged
+        stage_h5ad(share)
+        body = self.run(session_id, {"replicate": "categorical"}, primary_variable="replicate").json()
+        assert body == {"success": 1, "message": "Column types updated."}
+        adata = self.read_h5ad(share)
+        assert adata.uns["gear_obs_columns"]["primary_variable"] == "replicate"
+        assert list(adata.uns["gear_obs_columns"]["umap"]) == ["UMAP_1", "UMAP_2"]
+        assert adata.raw is not None
+        metadata = json.loads((share / "metadata.json").read_text())
+        assert metadata["primary_variable"] == "replicate" and metadata["primary_variable_reviewed"] is True
+        assert metadata["obs_dtype_reviewed"] is True
+
+    def test_sets_primary_variable_without_choices(self, staged):
+        session_id, share = staged
+        stage_h5ad(share)
+        assert self.run(session_id, None, primary_variable="condition").json()["success"] == 1
+        assert self.read_h5ad(share).uns["gear_obs_columns"]["primary_variable"] == "condition"
+        metadata = json.loads((share / "metadata.json").read_text())
+        assert metadata["primary_variable"] == "condition"
+        # The column types weren't reviewed in this request
+        assert metadata["questionable_obs_columns"] == QUESTIONABLE and "obs_dtype_reviewed" not in metadata
+
+    def test_primary_variable_without_existing_column_map(self, staged):
+        """Uploads staged before gear_obs_columns was written still get the primary variable."""
+        anndata = pytest.importorskip("anndata")
+        import numpy as np
+        import pandas as pd
+        session_id, share = staged
+        obs = pd.DataFrame({"condition": pd.Categorical(["a", "b"])}, index=["c0", "c1"])
+        anndata.AnnData(X=np.ones((2, 2), dtype=np.float32), obs=obs).write_h5ad(share / "pytestshare.h5ad")
+        assert self.run(session_id, None, primary_variable="condition").json()["success"] == 1
+        assert self.read_h5ad(share).uns["gear_obs_columns"] == {"primary_variable": "condition"}
+
+    def test_empty_primary_variable_removes_it(self, staged):
+        session_id, share = staged
+        stage_h5ad(share)
+        self.run(session_id, None, primary_variable="condition")
+        assert self.run(session_id, None, primary_variable="").json()["success"] == 1
+        column_map = self.read_h5ad(share).uns["gear_obs_columns"]
+        assert "primary_variable" not in column_map and column_map["cell_clusters"] == "replicate"
+        metadata = json.loads((share / "metadata.json").read_text())
+        assert metadata["primary_variable"] is None and metadata["primary_variable_reviewed"] is True
+
+    @pytest.mark.parametrize("choices, primary_variable, message", [
+        (None, "missing", 'The primary variable "missing" is not a column in the dataset.'),
+        (None, "depth", 'The primary variable "depth" must be a categorical column.'),
+        ({"replicate": "continuous"}, "replicate", 'The primary variable "replicate" must be a categorical column.'),
+    ])
+    def test_bad_primary_variable_changes_nothing(self, staged, choices, primary_variable, message):
+        session_id, share = staged
+        stage_h5ad(share)
+        before = (share / "pytestshare.h5ad").read_bytes()
+        metadata_before = (share / "metadata.json").read_text()
+        body = self.run(session_id, choices, primary_variable=primary_variable).json()
+        assert body == {"success": 0, "message": message}
+        assert (share / "pytestshare.h5ad").read_bytes() == before
+        assert (share / "metadata.json").read_text() == metadata_before
+
+    def test_primary_variable_with_too_many_values_changes_nothing(self, staged):
+        """A primary variable has at most 30 values, so the default displays grouped by it stay readable."""
+        anndata = pytest.importorskip("anndata")
+        import numpy as np
+        import pandas as pd
+        session_id, share = staged
+        obs = pd.DataFrame({"sample": pd.Categorical([f"s{i % 31}" for i in range(40)])},
+                           index=[f"c{i}" for i in range(40)])
+        anndata.AnnData(X=np.ones((40, 2), dtype=np.float32), obs=obs).write_h5ad(share / "pytestshare.h5ad")
+        before = (share / "pytestshare.h5ad").read_bytes()
+        body = self.run(session_id, None, primary_variable="sample").json()
+        assert body == {"success": 0, "message": 'The primary variable "sample" has 31 values. '
+                                                 'Choose a column with at most 30, so the default displays stay readable.'}
+        assert (share / "pytestshare.h5ad").read_bytes() == before
 
     @pytest.mark.parametrize("choices, logged_in, message", [
-        (None, True, "session_id, share_uid, and choices are required."),
+        (None, True, "session_id, share_uid, and choices or primary_variable are required."),
         ({"replicate": "categorical"}, False, "Invalid session_id."),
         ("{bad", True, "Invalid choices JSON"),
     ])

@@ -219,8 +219,13 @@ def expression_clim(cbar_min:float|None=None, cbar_max:float|None=None) -> tuple
 
 def create_spatial_plot(df:pd.DataFrame, x_col:str='spatial1', y_col:str='spatial2', color_col:str='raw_value', cmap="YlOrRd",
                         is_categorical:bool=False, title:str|None=None, cbar_max:float|None=None, category_renderers:dict|None=None,
-                        min_height:int=DEFAULT_PLOT_HEIGHT, min_width:int=DEFAULT_PLOT_WIDTH, radius:int=3, cbar_min:float|None=None):
-    """Generates a Datashaded spatial plot colored by expression of the specified gene."""
+                        min_height:int=DEFAULT_PLOT_HEIGHT, min_width:int=DEFAULT_PLOT_WIDTH, radius:int=3, cbar_min:float|None=None,
+                        scale_label:str|None=None):
+    """
+    Generates a Datashaded spatial plot colored by expression of the specified gene.
+
+    scale_label (such as "natural log") titles the expression colorbar (#1406); None leaves it untitled.
+    """
 
     plot_kwargs = dict(
         x=x_col, y=y_col,
@@ -231,7 +236,7 @@ def create_spatial_plot(df:pd.DataFrame, x_col:str='spatial1', y_col:str='spatia
 
         #Kill the colorbar if it's categorical
         colorbar=not is_categorical,
-        clabel="",  # No label for the colorbar
+        clabel=scale_label or "",  # The expression scale, as the colorbar title
         clim = expression_clim(cbar_min, cbar_max),
         legend=False,    # using a ghost legend so the legend does not squish the plot
 
@@ -279,8 +284,13 @@ def create_spatial_plot(df:pd.DataFrame, x_col:str='spatial1', y_col:str='spatia
         ))
     return plot
 
-def create_umap_plot(df:pd.DataFrame, color_col:str="raw_value", cmap="YlOrRd", is_categorical:bool=False, title:str|None=None, cbar_max:float|None=None, category_renderers:dict|None=None, radius:float=0.15, cbar_min:float|None=None):
-    """Generates a Datashaded UMAP."""
+def create_umap_plot(df:pd.DataFrame, color_col:str="raw_value", cmap="YlOrRd", is_categorical:bool=False, title:str|None=None, cbar_max:float|None=None, category_renderers:dict|None=None, radius:float=0.15, cbar_min:float|None=None,
+                     scale_label:str|None=None):
+    """
+    Generates a Datashaded UMAP.
+
+    scale_label (such as "natural log") titles the expression colorbar (#1406); None leaves it untitled.
+    """
 
     color_col_title = title if title else color_col.title()
 
@@ -294,7 +304,7 @@ def create_umap_plot(df:pd.DataFrame, color_col:str="raw_value", cmap="YlOrRd", 
 
         #Kill the colorbar if it's categorical
         colorbar=not is_categorical,
-        clabel="",  # No label for the colorbar
+        clabel=scale_label or "",  # The expression scale, as the colorbar title
         clim = expression_clim(cbar_min, cbar_max),
         legend=False,    # using a ghost legend so the legend does not squish the plot
 
@@ -342,8 +352,12 @@ def create_umap_plot(df:pd.DataFrame, color_col:str="raw_value", cmap="YlOrRd", 
         ))
     return plot
 
-def create_violin_plot(df, y_col, group_col='cluster', cmap='Category10', title=None):
-    """Generates standard bokeh violin plots (no Datashader needed here)."""
+def create_violin_plot(df, y_col, group_col='cluster', cmap='Category10', title=None, scale_label=None):
+    """
+    Generates standard bokeh violin plots (no Datashader needed here).
+
+    scale_label (such as "natural log") is added to the expression axis title (#1406).
+    """
     plot_title = title if title else f"Expression Distribution: {y_col}"
 
     # Sort df by the group_col
@@ -351,7 +365,7 @@ def create_violin_plot(df, y_col, group_col='cluster', cmap='Category10', title=
 
     plot = df.hvplot.violin(
         y=y_col, by=group_col, color=group_col, cmap=cmap,
-        ylabel='Expression', xlabel='Annotation Cluster',
+        ylabel=f"Expression ({scale_label})" if scale_label else 'Expression', xlabel='Annotation Cluster',
         title=plot_title,
         min_height=400, responsive=True, legend=False
     )
@@ -736,6 +750,8 @@ class Settings(param.Parameterized):
     expression_min_clip = param.Number(doc="Minimum expression value to clip", default=None, allow_None=True)
     vmin = param.Number(doc="User-defined expression colorbar minimum", default=None, allow_None=True)
     vmax = param.Number(doc="User-defined expression colorbar maximum", default=None, allow_None=True)
+    scale_label = param.String(doc="Scale of the expression values, such as \"natural log\" (#1406)",
+                               default=None, allow_None=True)
 
     save = param.Boolean(
         doc="If true, save this configuration as a new display.", default=False

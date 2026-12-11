@@ -25,6 +25,7 @@ This directory contains guides for setting up and configuring a gEAR server inst
 - **[Docker](./docker.md)** - Docker-based development environment
 - **[MySQL in Docker](./docker_mysql.md)** - Docker-based MySQL installation and configuration
 - **[Systemd Services](./systemd.md)** - Background worker services
+- **[Jupyter Notebooks](./notebooks.md)** - JupyterHub for opening datasets in Python or R notebooks
 
 ## Quick Start
 

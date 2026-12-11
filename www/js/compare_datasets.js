@@ -7,55 +7,23 @@ import { GeneCart, WeightedGeneCart } from "./classes/genecart.v2.js";
 import { DatasetTree } from "./classes/tree.js";
 import { fetchGeneCartData, geneCollectionState, registerEventListeners as registerGeneListEventListeners } from "../include/gene-collection-selector/gene-collection-selector.js";
 
-// SAdkins - 2/15/21 - This is a list of datasets already log10-transformed where if selected will use log10 as the default dropdown option
-// This is meant to be a short-term solution until more people specify their data is transformed via the metadata
-const LOG10_TRANSFORMED_DATASETS = [
-"320ca057-0119-4f32-8397-7761ea084ed1"
-, "df726e89-b7ac-d798-83bf-2bd69d7f3b52"
-, "bad48d04-db27-26bc-2324-e88506f751fd"
-, "dbd715bf-778a-4923-6fe7-c587987cdb00"
-, "c8d99d13-394f-a87f-5d3a-395968fdb619"
-, "bee735e5-d180-332c-7892-dd751dd76bb8"
-, "c4f16a12-9e98-47be-4335-b8321282919e"
-, "17a07bf4-b41a-d9c3-9aa7-b4729390f57a"
-, "6a0a2bca-0f86-59d0-4e3d-4457be3a71ff"
-, "39e01b71-415f-afa7-0c64-f0e996be0fb7"
-, "6482c608-a6bd-d8b1-6bc1-5b53c34ed61c"
-, "0c5a4c18-c2a9-930c-6e52-ef411f54eb67"
-, "3c02d449-61ab-4bcd-f100-5f5937b1794e"
-, "23e3797f-3016-8142-cbe8-69b03131ad95"
-, "b16eeb8d-d68e-c7c9-9dc9-a3f4821e9192"
-, "b96f448a-315d-549d-6e8a-83cdf1ce1b5c"
-, "b0420910-a0fa-e920-152d-420b6275d3af"
-, "f1ce4e63-3577-8020-8307-e88f1fb98953"
-, "2f79f784-f7f7-7dc3-9b3e-4c87a4346d91"
-, "c32835d3-cac4-bb0e-a90a-0b41dec6617a"
-, '48bab518-439e-4a17-b868-6b225abf2c73'
-, "1b12dde9-1762-7564-8fbd-1b07b750505f"
-, "a2dd9f06-5223-0779-8dfc-8dce7a3897e1"
-, "f7de7db2-b4cb-ebe3-7f1f-b278f46f1a7f"
-, "e34fa5c6-1083-cacb-eedf-23f59f2e005f"
-, "0c5fb6b0-31ab-6bfc-075d-76756ccd56b4"
-, "a183b2e6-ab38-458a-52a6-5eb014d073da"
-, "c4f16a12-9e98-47be-4335-b8321282919e"
-, "2a25e445-2776-8913-076f-9a147a43e8b4"
-, "2786d849-f11c-2de6-b22e-12c940aafe07"
-, "2e3423b3-74db-d436-8357-abb3031d47e9"
-, "4cb2ac62-c283-86a9-83cb-2c1b381948f2"
-, "d0659d69-1a33-8b84-252c-f7ded46aa3d6"
-, "cee5325d-434f-fefe-d2e6-e0be39421951"
-, "34f8f131-8158-db83-7df9-db9003797dff"
-, "7ddb4965-e710-faf7-ee26-4ce95d7602a8"
-, "f122cac5-c79f-8ea2-166e-42415916db11"
-, "173ab634-a2b1-87bc-f1ef-d288de0bcd1a"
-, "80eadbe6-49ac-8eaf-f2fb-e07706cf117b"
-];
-
 let facetWidget;	// stores aggregation data
 let datasetId;
 let organismId;	// Used for saving as gene cart
 let compareData;;
+
+// dataset.log_transformation values for data that was logged before upload, and the name of each
+// scale, as in gear.expression_scale. Those values are compared as stored instead of being logged
+// again (#1385).
+const STORED_SCALE_LABELS = {
+	"natural log transformation": "natural log",
+	"log2 transformation": "log2",
+	"log10 transformation": "log10",
+};
 let selectedGeneData;
+
+// Collection types that save only the genes selected in the plot
+const SELECTED_GENE_CART_TYPES = ["unweighted", "weighted-selected"];
 
 // imported from gene-collection-selector.js
 // let geneCollectionState.selectedGenes = new Set();
@@ -78,6 +46,7 @@ const datasetTree = new DatasetTree({
 
         const newDatasetId = e.node.data.dataset_id;
         organismId = e.node.data.organism_id;
+        applyStoredLogTransformation(e.node.data.log_transformation);
 
         // We don't want to needless run this if the same dataset was clicked
         if (newDatasetId === datasetId) {
@@ -182,23 +151,70 @@ const activateDatasetFromParam = async (urlParams, paramName, fetchInfoFn) => {
 
 
 /**
- * Adjusts the labels in the gene fold change table based on the selected log base.
- * Clears the existing content of the table header and updates it with a new label
- * and an icon indicating numeric sorting. If the log base is "raw", the label is
- * set to "Fold Change". Otherwise, it includes the log base in the label.
+ * Describes the scale the plotted x/y values of a comparison are on, for the settings summary.
  *
- * Dependencies:
- * - Assumes the presence of an element with ID "tbl-gene-foldchanges" for the table header.
- * - Assumes the presence of an element with ID "log-base" whose value determines the log base.
+ * @param {Object} data - The comparison response, whose expression_scale names the scale (#1406).
+ * @returns {string} For example "log2", "natural log (as stored)" or "raw".
+ */
+const describePlottedScale = (data) => {
+	const scale = data?.expression_scale;
+	if (!scale) return "raw";
+	return scale.source === "stored" ? `${scale.label} (as stored)` : scale.label;
+}
+
+/**
+ * Returns " (log2)", " (natural log)", etc. to append to an axis title, or "" for raw values.
  *
- * Example:
- * If the log base is "2", the label will be "Log2 Fold Change".
- * If the log base is "raw", the label will be "Fold Change".
+ * @param {Object} data - The comparison response, whose expression_scale names the scale (#1406).
+ * @returns {string}
+ */
+const axisScaleSuffix = (data) => data?.expression_scale ? ` (${data.expression_scale.label})` : "";
+
+/**
+ * Sets the "Report output as" option for the chosen dataset. If its values were logged before
+ * upload, they are plotted as stored, so the option is locked to an "As stored (<scale>)" choice
+ * that is shown only then, and a note says why.
+ *
+ * @param {string|null} logTransformation - The dataset's stored log_transformation.
+ */
+const applyStoredLogTransformation = (logTransformation) => {
+	const logBaseElt = document.getElementById("log-base");
+	const noteElt = document.getElementById("log-base-note");
+	const storedLabel = STORED_SCALE_LABELS[logTransformation];
+
+	// Remove the "As stored" choice left by a previously chosen logged dataset
+	const wasLocked = logBaseElt.disabled;
+	document.getElementById("log-base-stored")?.remove();
+
+	if (storedLabel) {
+		// The CGI ignores the requested log for logged data, so this value only labels the menu
+		const storedOption = new Option(`As stored (${storedLabel})`, "stored", true, true);
+		storedOption.id = "log-base-stored";
+		storedOption.dataset.testid = "log-base-stored-option";
+		logBaseElt.prepend(storedOption);
+		logBaseElt.value = "stored";
+		logBaseElt.disabled = true;
+		noteElt.textContent = `This dataset's values are already ${storedLabel}-transformed, so they are plotted as stored.`;
+		noteElt.classList.remove("is-hidden");
+		return;
+	}
+
+	// Only restore the default if the previous dataset had locked the option
+	if (wasLocked) {
+		logBaseElt.disabled = false;
+		logBaseElt.value = "2";
+	}
+	noteElt.textContent = "";
+	noteElt.classList.add("is-hidden");
+}
+
+/**
+ * Sets the header of the fold change column in the selected genes table, with a numeric sort icon.
+ * Fold changes are always on the linear scale (larger over smaller), whatever scale the plot uses.
  */
 const adjustGeneTableLabels = () => {
     const geneFoldchanges = document.getElementById("tbl-gene-foldchanges");
 	geneFoldchanges.replaceChildren();
-	const logBase = document.getElementById("log-base").value;
 
 	const spanIcon = document.createElement("span");
 	spanIcon.classList.add("icon");
@@ -207,12 +223,7 @@ const adjustGeneTableLabels = () => {
 	i.setAttribute("aria-hidden", "true");
 	spanIcon.appendChild(i);
 	geneFoldchanges.appendChild(spanIcon);
-
-	if (logBase === "raw") {
-		geneFoldchanges.prepend("Fold Change ");
-		return;
-	}
-	geneFoldchanges.prepend(`Log${logBase} Fold Change `);
+	geneFoldchanges.prepend("Fold Change ");
 }
 
 const appendGeneTagButton = (geneTagElt) => {
@@ -400,16 +411,12 @@ const downloadSelectedGenes = (event) => {
 	const xLabel = JSON.stringify([...document.querySelectorAll("#compare-x input:checked")].map((elt) => elt.value));
 	const yLabel = JSON.stringify([...document.querySelectorAll("#compare-y input:checked")].map((elt) => elt.value));
 
-	const logBase = document.getElementById("log-base").value;
+	const scaleSuffix = axisScaleSuffix(compareData);
 
 	let fileContents =
-		logBase === "raw"
-		? "gene_symbol\tEnsembl ID\tp-value\traw fold change\t"
-		+ xLabel + "\t"
-		+ yLabel + "\n"
-		: "gene_symbol\tEnsembl ID\tp-value\traw fold change\t"
-		+ xLabel + " (log" + logBase +")\t"
-		+ yLabel + " (log" + logBase +")\n";
+		"gene_symbol\tEnsembl ID\tp-value\traw fold change\t"
+		+ xLabel + scaleSuffix + "\t"
+		+ yLabel + scaleSuffix + "\n";
 
 
 	selectedGeneData.forEach((gene) => {
@@ -509,8 +516,8 @@ const getComparisons = async (event) => {
 		let value = document.getElementById(elt).disabled ? "N/A" : document.getElementById(elt).value || "None"
 
 		// Append extra flavor text
-		if (elt == "log-base" && !(value === "raw" )) {
-			value = `log${value}`
+		if (elt == "log-base") {
+			value = describePlottedScale(compareData);
 		}
 
 		if (elt == "standard-deviation" && !(value === "0" )) {
@@ -571,7 +578,7 @@ const loadDatasetTree = async (shareId) => {
             // User has some profiles
             for (const item of datasetData.user.datasets) {
                 if (item) {
-                    userDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id });
+                    userDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id, log_transformation: item.log_transformation });
                 }
             };
         }
@@ -579,7 +586,7 @@ const loadDatasetTree = async (shareId) => {
         if (datasetData.shared_with_user.datasets.length > 0) {
             for (const item of datasetData.shared_with_user.datasets) {
                 if (item) {
-                    sharedDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id });
+                    sharedDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id, log_transformation: item.log_transformation });
                 }
             };
         }
@@ -587,7 +594,7 @@ const loadDatasetTree = async (shareId) => {
         if (datasetData.public.datasets.length > 0) {
             for (const item of datasetData.public.datasets) {
                 if (item) {
-                    domainDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id });
+                    domainDatasets.push({ value: counter++, text: item.title, dataset_id : item.id, organism_id: item.organism_id, log_transformation: item.log_transformation });
                 }
             };
         }
@@ -733,13 +740,14 @@ const plotDataToGraph = (data) => {
 		plotData.push(dataObj);
 	}
 
+	// Plotly.js 3 ignores a plain string title, so each title is given as {text}
 	const layout = {
-		title: titleText || "Dataset Comparison",
+		title: { text: titleText || "Dataset Comparison" },
 		xaxis: {
-			title: xaxisText || data.condition_x.join(", "),
+			title: { text: xaxisText || data.condition_x.join(", ") + axisScaleSuffix(data) },
 		},
 		yaxis: {
-			title: yaxisText || data.condition_y.join(", "),
+			title: { text: yaxisText || data.condition_y.join(", ") + axisScaleSuffix(data) },
 		},
 		annotations: [],
 		hovermode: "closest",
@@ -766,6 +774,10 @@ const plotDataToGraph = (data) => {
 
 	plotContainer.append(plotlyPreview);
 
+	// Without a height, Plotly uses 450px, which is short and wide for this x-vs-y comparison.
+	//  Make it about square, but not taller than most of the window.
+	layout.height = Math.max(450, Math.min(plotlyPreview.clientWidth, window.innerHeight * 0.8));
+
 	Plotly.purge("plotly-preview"); // clear old Plotly plots
 
 	Plotly.newPlot("plotly-preview", plotData, layout, config);
@@ -773,27 +785,22 @@ const plotDataToGraph = (data) => {
 	// Trigger resize to make sure it fits in the container
 	Plotly.Plots.resize(document.getElementById('plotly-preview'));
 
-	// Hide table when plot is first loaded
+	// Hide table when plot is first loaded. A new plot has no selection, so only "all genes" can be saved.
 	document.getElementById("tbl-selected-genes").classList.add("is-hidden");
+	setSelectedGeneCartTypesEnabled(false);
 
 	// If plot data is selected, create the right-column table and do other misc things
 	plotlyPreview.on("plotly_selected", (eventData) => {
 
-		// Hide selected genes table and disable unweighted radio button if no genes are selected
+		// Hide selected genes table and the selected-genes collection types if no genes are selected
 		document.getElementById("tbl-selected-genes").classList.add("is-hidden");
 		document.getElementById("download-selected-genes-btn").classList.add("is-hidden");
-		document.querySelector("input[name='genecart_type'][value='unweighted']").disabled = true;
-		document.querySelector("input[name='genecart_type'][value='unweighted']").parentElement.setAttribute("disabled", "disabled");
-		// click the weighted radio button
-		document.querySelector("input[name='genecart_type'][value='weighted']").click();
+		setSelectedGeneCartTypesEnabled(false);
 
 		if (eventData?.points.length) {
 			document.getElementById("tbl-selected-genes").classList.remove("is-hidden");
 			document.getElementById("download-selected-genes-btn").classList.remove("is-hidden");
-			document.querySelector("input[name='genecart_type'][value='unweighted']").disabled = false;
-			document.querySelector("input[name='genecart_type'][value='unweighted']").parentElement.removeAttribute("disabled");
-			// click the unweighted radio button
-			document.querySelector("input[name='genecart_type'][value='unweighted']").click();
+			setSelectedGeneCartTypesEnabled(true);
 
 			adjustGeneTableLabels();
 			populateGeneTable(eventData);
@@ -832,7 +839,10 @@ const plotDataToGraph = (data) => {
 	plotlyNote.innerHTML = `<p><strong>Tip:</strong> Use the Plotly box and lasso select tools (upper-right) to select genes to view as a table. Double-clicking clears any selections.</p>
 
 	<p>You can also click the plot title or axis labels to edit them. Hit Enter to apply edit.</p>`;
-	plotlyPreview.append(plotlyNote);
+	// The tip goes after the plot, not inside it: Plotly sizes the plot from its own div's height,
+	//  so a tip inside that div made the plot grow by the tip's height on every redraw, such as
+	//  choosing the lasso tool or selecting genes.
+	plotContainer.append(plotlyNote);
 }
 
 
@@ -869,7 +879,8 @@ const populateGeneTable = (data) => {
 			gene_symbol: pt.data.id[pt.pointNumber],
 			ensembl_id: pt.data.ensembl_id[pt.pointNumber], // Assuming Ensembl ID is stored in the same "id" property as gene symbol for simplicity; adjust if needed
 			pval: statisticalTest ? pt.data.pvals[pt.pointNumber].toExponential(2) : "NA",
-			foldchange: pt.data.foldchange[pt.pointNumber].toFixed(1),
+			foldchange: pt.data.foldchange[pt.pointNumber].toFixed(1),	// rounded, for the table and download
+			foldchangeValue: pt.data.foldchange[pt.pointNumber],	// full precision, saved as the gene's weight
 			x: pt.data.x[pt.pointNumber].toFixed(1),
 			y: pt.data.y[pt.pointNumber].toFixed(1)
 		});
@@ -933,7 +944,7 @@ const populatePostCompareBox = (scope, series, groups) => {
 	}
 }
 
-const saveGeneCart = () => {
+const saveGeneCart = async () => {
     // must have access to USER_SESSION_ID
     const gc = new GeneCart({
         session_id: getCurrentUser()?.session_id
@@ -951,10 +962,32 @@ const saveGeneCart = () => {
         gc.addGene(gene);
     }
 
-    gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
+    await gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
 }
 
-const saveWeightedGeneCart = () => {
+/**
+ * Enables or disables the collection types that save only the genes selected in the plot
+ * (unweighted, and weighted with fold changes). When disabled, "all genes" is chosen; when
+ * enabled, the unweighted type is chosen.
+ *
+ * @param {boolean} enabled - Whether genes are selected in the plot.
+ */
+const setSelectedGeneCartTypesEnabled = (enabled) => {
+	for (const value of SELECTED_GENE_CART_TYPES) {
+		const radio = document.querySelector(`input[name='genecart_type'][value='${value}']`);
+		radio.disabled = !enabled;
+		radio.parentElement.toggleAttribute("disabled", !enabled);
+	}
+	const chosenType = enabled ? "unweighted" : "weighted";
+	document.querySelector(`input[name='genecart_type'][value='${chosenType}']`).click();
+}
+
+/**
+ * Saves a weighted gene list, with each gene's fold change as its weight.
+ *
+ * @param {Array<{id: string, symbol: string, foldchange: number}>} genes - The genes to save.
+ */
+const saveWeightedGeneCart = async (genes) => {
 	// Saving raw FC by default so it is easy to transform weight as needed
 	const weightLabels = ["FC"];
 
@@ -967,18 +1000,26 @@ const saveWeightedGeneCart = () => {
 		, is_public: 0
 	}, weightLabels);
 
-	compareData.gene_ids.forEach((gene_id, i) => {
-		const weights = [compareData.fold_changes[i]];
+	for (const {id, symbol, foldchange} of genes) {
+		gc.addGene(new WeightedGene({id, gene_symbol: symbol}, [foldchange]));
+	}
 
-		const gene = new WeightedGene({
-			id: gene_id,
-			gene_symbol: compareData.symbols[i]
-		}, weights);
-		gc.addGene(gene);
-	});
-
-	gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
+	await gc.save(updateUIAfterGeneCartSaveSuccess, updateUIAfterGeneCartSaveFailure);
 }
+
+/** Every gene in the comparison, with its fold change. */
+const allComparedGenes = () => compareData.gene_ids.map((id, i) => ({
+	id,
+	symbol: compareData.symbols[i],
+	foldchange: compareData.fold_changes[i],
+}));
+
+/** The genes selected in the plot, with their fold changes. */
+const selectedGenesWithFoldchanges = () => selectedGeneData.map((gene) => ({
+	id: gene.ensembl_id,
+	symbol: gene.gene_symbol,
+	foldchange: gene.foldchangeValue,
+}));
 
 // Taken from https://www.w3schools.com/howto/howto_js_sort_table.asp
 const sortGeneTable = (mode) => {
@@ -1401,19 +1442,28 @@ document.getElementById("new-genecart-label").addEventListener("input", (event) 
     saveBtn.disabled = event.target.value ? false : true;
 });
 
-document.getElementById("save-genecart-btn").addEventListener("click", (event) => {
+document.getElementById("save-genecart-btn").addEventListener("click", async (event) => {
     event.preventDefault();
-    event.target.classList.add("is-loading");
-    // get value of genecart radio button group
-    const geneCartName = document.querySelector("input[name='genecart_type']:checked").value;
-    if (getCurrentUser()) {
+    const button = event.currentTarget;
+    if (!getCurrentUser()) return;
+
+    // Spin (and block a second click) until the server has saved the list
+    button.classList.add("is-loading");
+    button.disabled = true;
+    try {
+        const geneCartName = document.querySelector("input[name='genecart_type']:checked").value;
         if (geneCartName === "unweighted") {
-            saveGeneCart();
+            await saveGeneCart();
+        } else if (geneCartName === "weighted-selected") {
+            await saveWeightedGeneCart(selectedGenesWithFoldchanges());
         } else {
-            saveWeightedGeneCart();
+            await saveWeightedGeneCart(allComparedGenes());
         }
+    } finally {
+        button.classList.remove("is-loading");
+        // Saving needs a name; the name box's listener disables the button while it's empty
+        button.disabled = !document.getElementById("new-genecart-label").value;
     }
-    event.target.classList.remove("is-loading");
 });
 
 // handle when the dropdown-gene-list-search-input input box is changed

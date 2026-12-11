@@ -26,6 +26,12 @@ html, body {
     border-bottom-width: 0 !important;
 }
 
+/* bulma-tooltip hyphenates long words (e.g. "ac-cession"); wrap whole words instead */
+[data-tooltip]:not(.is-loading)::before {
+    hyphens: manual;
+    overflow-wrap: break-word;
+}
+
 .columns {
     /* Without this, the entire page has a gap at the bottom.  Discussed here:
          https://stackoverflow.com/questions/55568335/100vh-flex-item-is-not-full-height
@@ -259,4 +265,34 @@ div#beta-site-modal h3 {
     text-decoration: underline;
     border: 2px solid #362e5c;
     outline: none;
+}
+
+/* Jupyter notebook browser (tile grid "Jupyter Notebook" menu) */
+.gear-notebook-browser {
+    width: min(860px, calc(100vw - 32px));
+}
+.gear-notebook-browser .modal-card-body {
+    min-height: 50vh;
+}
+.gear-notebook-filters {
+    gap: 0.5rem;
+}
+.gear-notebook-item.is-unsuited {
+    opacity: 0.75;
+}
+.gear-notebook-item .js-open {
+    flex-shrink: 0;
+}
+.gear-notebook-browser .js-notebook-tag-filter .tag {
+    cursor: pointer;
+}
+.gear-notebook-dataset-list {
+    max-height: 12rem;
+    overflow-y: auto;
+}
+.gear-notebook-dataset-list .checkbox {
+    padding: 0.15rem 0;
+}
+.gear-notebook-dataset-list .checkbox + .checkbox {
+    margin-left: 0;
 }

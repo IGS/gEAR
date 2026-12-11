@@ -29,8 +29,11 @@ import scanpy as sc
 import seaborn as sns
 from flask import request
 from flask_restful import Resource, inputs, reqparse
+from gear import plot_types
 from gear.analysis import SpatialAnalysis, get_analysis
 from gear.colorblind import CONTINUOUS_CMAP, categorical_colors
+from gear.expression_scale import create_colorscale_with_zero_gray
+from gear.expression_scale import expression_scale as get_expression_scale
 from gear.plotting import PlotError
 
 if typing.TYPE_CHECKING:
@@ -52,16 +55,10 @@ sc.settings.verbosity = 0
 sns.set_theme()
 sns.set_style("white")
 
-PLOT_TYPE_TO_BASIS = {
-    "tsne_static": "tsne",
-    "tsne": "tsne",  # legacy
-    "umap_static": "umap",
-    "pca_static": "pca",
-    "mg_tsne_static": "tsne",
-    "mg_umap_static": "umap",
-    "mg_pca_static": "pca",
-}
 COLOR_HEX_PTRN = r"^#(?:[0-9a-fA-F]{3}){1,2}$"
+
+# Colormap for the gene expression panels when the request does not choose one
+DEFAULT_EXPRESSION_PALETTE = "YlOrRd"
 
 # Colormap for a continuous colorize_by panel, so it does not look like gene expression (issue #1091).
 # Viridis is colorblind-safe and distinct from the colorblind expression scale (cividis_r).
@@ -91,7 +88,7 @@ parser.add_argument("colorize_legend_by", type=str, default=None)
 parser.add_argument(
     "max_columns", type=int, default=None
 )  # Max number of columns before plotting to a new row
-parser.add_argument("expression_palette", type=str, default="YlOrRd")
+parser.add_argument("expression_palette", type=str, default=DEFAULT_EXPRESSION_PALETTE)
 parser.add_argument("reverse_palette", type=inputs.boolean, default=False, location="json")
 parser.add_argument("colors", type=dict, default={}, location="json")
 parser.add_argument("order", type=dict, default={}, location="json")
@@ -305,31 +302,6 @@ def create_bluered_colorscale() -> None:
     # register the color map with matplotlib
     register_colormap("bluered", bluered)
     register_colormap("bluered_r", bluered_r)
-
-
-def create_colorscale_with_zero_gray(colorscale: str) -> mcolors.ListedColormap:
-    """
-    Create a custom colormap based on a predefined colorscale, replacing the color for the lowest value (0.0) with gray.
-
-    Args:
-        colorscale (str): The name of a predefined matplotlib colormap.
-
-    Returns:
-        matplotlib.colors.ListedColormap: A new colormap identical to the input, except the color at the 0.0 level is gray.
-
-    Example:
-        >>> cmap = create_colorscale_with_zero_gray('viridis')
-    """
-
-    # Create custom colorscale with gray at the 0.0 level
-    # Src: https://matplotlib.org/tutorials/colors/colormap-manipulation.html
-    cmap = plt.get_cmap(colorscale, 256)
-    newcolors = cmap(
-        np.linspace(0, 1, 256)
-    )  # split colormap into 256 parts over 0:1 range
-    gray = np.array([192 / 256, 192 / 256, 192 / 256, 1])
-    newcolors[0, :] = gray
-    return mcolors.ListedColormap(newcolors)
 
 
 def create_bublrd_colorscale() -> None:
@@ -615,6 +587,8 @@ def validate_args(
         "message": "Validation successful.",
         "adata": adata,
         "ana": ana,
+        # Projections color by pattern weights, not expression, so they have no expression scale (#1406)
+        "expression_scale": None if projection_id else get_expression_scale(ds.log_transformation),
     }
 
 
@@ -891,6 +865,7 @@ def generate_tsne_figure(
     plot_by_group=None,
     hide_group_nonmembers=False,
     two_way_palette=None,
+    expression_scale=None,
 ) -> dict:
     """
     Generates a t-SNE (or other embedding) figure for single-cell gene expression data.
@@ -963,6 +938,9 @@ def generate_tsne_figure(
         Whether to hide data points that are not members of a particular group when using plot_by_group.
     two_way_palette : str or None, optional
         Name of a two-way color palette for special sorting.
+    expression_scale : dict or None, optional
+        Log scale of the expression values, from gear.expression_scale (#1406). When set, each
+        expression colorbar is titled with its "label" ("natural log", "log2" or "log10").
 
     Returns
     -------
@@ -971,6 +949,7 @@ def generate_tsne_figure(
         - 'success': int, 1 if successful, -1 if an error occurred.
         - 'message': str, error or status message.
         - 'image': str, base64-encoded image of the plot (if successful).
+        - 'expression_scale': dict or None, the scale passed in (if successful).
     """
     # --- Validation and preparation ---
 
@@ -1009,13 +988,17 @@ def generate_tsne_figure(
     message = dedup["message"]
     dedup_copy = dedup["dedup_copy"]
 
-    try:
-        basis = PLOT_TYPE_TO_BASIS[plot_type]
-    except KeyError:
+    # The plot-type registry (www/plot_types.json) gives each embedding plot type its basis
+    basis = plot_types.embedding_basis(plot_type)
+    if basis is None:
         return {"success": -1, "message": f"{plot_type} was not a valid plot type"}
 
     if marker_size:
         marker_size = int(marker_size)
+
+    # A missing or null palette (the curator used to send null when the gene plot is skipped) means the default
+    if not expression_palette:
+        expression_palette = DEFAULT_EXPRESSION_PALETTE
 
     if reverse_palette:
         expression_palette += "_r"
@@ -1243,6 +1226,17 @@ def generate_tsne_figure(
         shown_palette = CONTINUOUS_CMAP if colorblind_mode else expression_palette
         apply_annotation_colormap(ax, annotation_colormap(shown_palette), na_color)
 
+    # Name the scale above each expression colorbar (#1406). Panel titles already name the gene.
+    # A title on top reads more easily than a rotated side label, and uses the axis label size.
+    # scanpy adds each colorbar right after its panel, so the colorbars follow the panel order.
+    if expression_scale:
+        colorbar_axes = [a for a in io_fig.get_axes() if a.get_label() == "<colorbar>"]
+        if continuous_colorize:
+            # The colorize_by panel is last, and its values are not expression
+            colorbar_axes = colorbar_axes[:-1]
+        for colorbar_ax in colorbar_axes:
+            colorbar_ax.set_title(expression_scale["label"], fontsize=label_scale, color="#333333", pad=8)
+
     # Axes/legend logic (shared)
     if isinstance(ax, list):
         for f in ax:
@@ -1351,7 +1345,13 @@ def generate_tsne_figure(
         plt.close()
         image = base64.b64encode(io_pic.read()).decode("utf-8")
 
-    return {"success": success, "message": message, "image": image, "image_format": image_format}
+    return {
+        "success": success,
+        "message": message,
+        "image": image,
+        "image_format": image_format,
+        "expression_scale": expression_scale,
+    }
 
 
 # --- Resource classes ---
@@ -1399,14 +1399,15 @@ class MGTSNEData(Resource):
             args.get("center_around_median", False),
             args.get("vmax", None),
             args.get("vmin", None),
-            args.get("expression_palette", "YlOrRd"),
+            args.get("expression_palette", DEFAULT_EXPRESSION_PALETTE),
             args.get("reverse_palette", False),
             args.get("high_dpi", False),
             args.get("max_columns", None),
             args.get("horizontal_legend", False),
             args.get("expression_min_clip", None),
             args.get("make_zero_gray", True),
-            args.get("enforce_equal_aspect", False)
+            args.get("enforce_equal_aspect", False),
+            expression_scale=validation["expression_scale"],
         )
 
 
@@ -1451,7 +1452,7 @@ class TSNEData(Resource):
             args.get("center_around_median", False),
             args.get("vmax", None),
             args.get("vmin", None),
-            args.get("expression_palette", "YlOrRd"),
+            args.get("expression_palette", DEFAULT_EXPRESSION_PALETTE),
             args.get("reverse_palette", False),
             args.get("high_dpi", False),
             args.get("max_columns", None),
@@ -1464,4 +1465,5 @@ class TSNEData(Resource):
             args.get("plot_by_group", None),
             args.get("hide_group_nonmembers", False),
             args.get("two_way_palette", False),
+            expression_scale=validation["expression_scale"],
         )

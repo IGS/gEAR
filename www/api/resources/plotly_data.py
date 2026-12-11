@@ -18,15 +18,19 @@ import plotly.express.colors as pxc
 import scipy.sparse
 from flask import request
 from flask_restful import Resource
+from gear import plot_types
 from gear.colorblind import CONTINUOUS_CMAP, categorical_colors
+from gear.expression_scale import expression_scale
 from gear.plotting import PlotError, generate_plot, plotly_color_map
 from plotly.utils import PlotlyJSONEncoder
 
 from .common import (
+    DATASET_LOAD_ERROR,
     clip_expression_values,
     create_projection_adata,
     get_adata_from_analysis,
     get_spatial_adata,
+    log_exception,
     order_by_time_point,
     parse_color_bounds,
 )
@@ -118,8 +122,8 @@ class PlotlyData(Resource):
         gene_symbol = req.get('gene_symbol', None)
         plot_type = req.get('plot_type')
 
-        # tsne/umap_dynamic is just a symlink to scatter (support legacy tsne_dynamic)
-        if plot_type in [ 'tsne_dynamic', 'tsne/umap_dynamic']:
+        # tsne/umap_dynamic (and its legacy aliases) is drawn as a scatter plot
+        if plot_types.normalize(plot_type) == "tsne/umap_dynamic":
             plot_type = 'scatter'
 
         x_axis = req.get('x_axis')
@@ -236,10 +240,11 @@ class PlotlyData(Resource):
                 "success": -1,
                 'message': "No dataset file found."
             }
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not load dataset {ds.id} for a plot:")
             return {
                 "success": -1,
-                'message': str(e)
+                'message': DATASET_LOAD_ERROR
             }
 
         # quick check to ensure x, y, color, facet columns are in the adata.obs
@@ -527,13 +532,18 @@ class PlotlyData(Resource):
                 kwargs['traces']['marker']['size'] = int(markersize)
 
 
+        # Scale of the plotted expression values, named in the default titles (#1406).
+        # Projections plot pattern weights, not expression, so they have no expression scale.
+        scale = None if projection_id else expression_scale(ds.log_transformation)
+        scale_suffix = f" ({scale['label']})" if scale else ""
+
         x_title = x_title if x_title else x_axis
 
         # Modification to y_axis title if title not provided
         if not y_title:
             y_title = y_axis
             if y_axis == "raw_value":
-                y_title = "expression of {}".format(gene_symbol)
+                y_title = "expression of {}{}".format(gene_symbol, scale_suffix)
                 if projection_id is not None:
                     y_title = "relative " + y_title
 
@@ -541,9 +551,14 @@ class PlotlyData(Resource):
         if plot_type == "scatter3d" and not z_title:
             z_title = z_axis
             if z_axis == "raw_value":
-                z_title = "expression of {}".format(gene_symbol)
+                z_title = "expression of {}{}".format(gene_symbol, scale_suffix)
                 if projection_id is not None:
                     z_title = "relative " + z_title
+
+        # Coloring by expression: title the colorbar with the gene and scale instead of "raw_value"
+        if color_name == "raw_value" and projection_id is None:
+            colorbar = kwargs["coloraxes"].setdefault("colorbar", {})
+            colorbar.setdefault("title", {"text": gene_symbol + scale_suffix})
 
         # Create plot
         try:
@@ -586,12 +601,10 @@ class PlotlyData(Resource):
             return_dict["success"] = -1
             return_dict["message"] = str(pe)
             return return_dict
-        except Exception as e:
-            # print stacktrace to stderr
-            import traceback
-            traceback.print_exc()
+        except Exception:
+            log_exception(f"Could not build a plot for dataset {ds.id}:")
             return_dict["success"] = -1
-            return_dict["message"] = "Encountered error: {}".format(str(e))
+            return_dict["message"] = "Could not build this plot."
             return return_dict
 
         # Return image as base-encoded PDF if requested
@@ -650,4 +663,5 @@ class PlotlyData(Resource):
             "reverse_palette":reverse_palette,
             "obs_filters": filters,
             "plot_order": order_res,
+            "expression_scale": scale,
         }

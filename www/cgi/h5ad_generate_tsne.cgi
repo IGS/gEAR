@@ -4,7 +4,7 @@
 h5ad_generate_tsne.cgi - Compute neighbors/tSNE/UMAP for an analysis and render the requested plots.
 
 Input: analysis_id, analysis_type, dataset_id, session_id, n_pcs, n_neighbors, random_state, genes_to_color,
-       use_scaled, compute_neighbors, compute_tsne, compute_umap, plot_tsne, plot_umap (0/1 flags).
+       compute_neighbors, compute_tsne, compute_umap, plot_tsne, plot_umap (0/1 flags).
 Output: JSON {success, missing_gene} plus "error" when a computation fails and "warning" when the
         tSNE perplexity was lowered to fit a small dataset; writes tSNE/UMAP PNGs.
 """
@@ -27,6 +27,13 @@ sys.path.append(lib_path)
 import geardb
 from gear.analysis import get_analysis
 from gear.colorblind import CONTINUOUS_CMAP, is_enabled, remove_colorblind_copies
+from gear.expression_scale import (
+    analysis_expression_scale,
+    expression_color_map,
+    index_raw_by_gene_symbol,
+    save_figure,
+    title_colorbars,
+)
 
 # this is needed so that we don't get TclError failures in the underlying modules
 
@@ -75,7 +82,6 @@ def main():
     n_neighbors = int(form.getfirst('n_neighbors'))
     random_state = int(form.getfirst('random_state'))
     genes_to_color = form.getfirst('genes_to_color')
-    use_scaled = form.getfirst('use_scaled')
 
     compute_neighbors = int(form.getfirst('compute_neighbors'))
     compute_tsne = int(form.getfirst('compute_tsne'))
@@ -161,20 +167,20 @@ def main():
     os.chdir(os.path.dirname(dest_datafile_path))
 
     missing_gene = None
+    # Only gene colors show expression
+    expression_scale = None
 
     def plot_embeddings(color_map, suffix=""):
         """Plot the requested embeddings, saved as figures/{tsne,umap}{suffix}.png"""
-        plot_kwargs = {'color_map': color_map, 'save': "{0}.png".format(suffix)}
+        plot_kwargs = {'color_map': color_map, 'show': False, 'return_fig': True}
         if genes_to_color:
             plot_kwargs['color'] = genes_to_color
-            if use_scaled == 'true':
-                plot_kwargs['use_raw'] = False
 
-        if plot_tsne == 1:
-            sc.pl.tsne(adata, **plot_kwargs)
-
-        if plot_umap == 1:
-            sc.pl.umap(adata, **plot_kwargs)
+        for name, plotter, plotted in (('tsne', sc.pl.tsne, plot_tsne), ('umap', sc.pl.umap, plot_umap)):
+            if plotted == 1:
+                fig = plotter(adata, **plot_kwargs)
+                title_colorbars(fig, expression_scale)
+                save_figure(fig, f"{name}{suffix}")
 
     # Only gene coloring uses a colormap, so that is the only case that gets a colorblind copy
     make_colorblind_copy = colorblind_mode and bool(genes_to_color)
@@ -183,21 +189,23 @@ def main():
         # Catch the error if any gene names are passed which aren't in the dataset
         try:
             adata.var = adata.var.reset_index().set_index('gene_symbol')
-            # We also need to change the adata's Raw var dataframe
-            # We can't explicitly reset its index so we reinitialize it with
-            # the newer adata object.
-            # https://github.com/theislab/anndata/blob/master/anndata/base.py#L1020-L1022
-            if adata.raw is not None:
-                adata.raw = adata
+            # adata.raw must be indexed by gene symbol too, keeping its (unscaled) values
+            index_raw_by_gene_symbol(adata)
 
             gene_symbols = adata.var.index.tolist()
             genes_to_color = normalize_genes_to_color(gene_symbols, genes_to_color)
 
+            # Gene colors come from adata.raw (the logged values, before any scaling) when there is one;
+            #  each colorbar names their scale (#1407)
+            expression_scale = analysis_expression_scale(ds.log_transformation, adata,
+                                                         use_raw=adata.raw is not None)
+
             # This can error like: ValueError: key "RFX7" is invalid! specify valid sample annotation
             # original color map: RdBu_r
-            plot_embeddings('YlOrRd')
+            # Cells that don't express a gene are gray, as in the tSNE curations
+            plot_embeddings(expression_color_map('YlOrRd', expression_scale))
             if make_colorblind_copy:
-                plot_embeddings(CONTINUOUS_CMAP, suffix="_colorblind")
+                plot_embeddings(expression_color_map(CONTINUOUS_CMAP, expression_scale), suffix="_colorblind")
         except ValueError as err:
             # scanpy seems to change this error string every release
             #print("DEBUG: error string:{0}".format(str(err)), file=sys.stderr)
@@ -216,7 +224,7 @@ def main():
         remove_colorblind_copies('figures', replotted)
 
     if missing_gene is None:
-        result = {'success': 1, 'missing_gene': ''}
+        result = {'success': 1, 'missing_gene': '', 'expression_scale': expression_scale}
     else:
         result = {'success': 0, 'missing_gene': missing_gene}
 

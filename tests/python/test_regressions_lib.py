@@ -218,3 +218,48 @@ class TestSeuratGenesKeepTheirExpression:
         assert result.var["gene_symbol"].tolist() == ["A", "X", "B"]
         assert dict(zip(result.var["gene_symbol"], result.X[0])) == values
         assert dict(zip(result.var["gene_symbol"], result.var.index))["B"] == "ENSMUSG00000000002"
+# ---------------------------------------------------------------- #1385 dataset.math_default no longer read
+
+
+def test_dataset_collection_maps_each_column_without_math_default(monkeypatch, tmp_path):
+    """
+    Regression for #1385: DatasetCollection.get_by_dataset_ids no longer selects dataset.math_default, so the
+    columns after it moved up one place. Each column must still land on the right Dataset attribute.
+    """
+    import datetime
+
+    import geardb
+
+    row = ("DS1", "Utricle", "mouse", "12345", "GSE1", 1, 0, "A description", "single-cell-rnaseq", 7, "Sally",
+           "img.png", "S1", 0, datetime.datetime(2026, 1, 2), "completed", "Hair cells,Utricle", "Ensembl", "104", 3)
+
+    class Cursor:
+        def execute(self, query, params):
+            self.query = query
+
+        def fetchall(self):
+            return [row]
+
+        def close(self):
+            pass
+
+    class Connection:
+        def get_cursor(self, use_dict=False):
+            return Cursor()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(geardb, "Connection", Connection)
+    (dataset,) = geardb.DatasetCollection().get_by_dataset_ids(["DS1"])
+
+    assert (dataset.id, dataset.title, dataset.organism, dataset.pubmed_id, dataset.geo_id) == \
+        ("DS1", "Utricle", "mouse", "12345", "GSE1")
+    assert (dataset.is_public, dataset.is_downloadable, dataset.ldesc, dataset.dtype) == \
+        (1, 0, "A description", "single-cell-rnaseq")
+    assert (dataset.owner_id, dataset.user_name, dataset.schematic_image, dataset.share_id) == \
+        (7, "Sally", "img.png", "S1")
+    assert (dataset.date_added, dataset.load_status, dataset.tags) == \
+        ("2026-01-02T00:00:00", "completed", ["Hair cells", "Utricle"])
+    assert (dataset.annotation_source, dataset.annotation_release, dataset.organism_id) == ("Ensembl", "104", 3)
+    assert not hasattr(dataset, "math_default") and not hasattr(dataset, "math_format")

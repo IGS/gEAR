@@ -2,6 +2,7 @@
 
 import { apiCallsMixin, convertToFormData, createToast, getCurrentUser, guid, initCommonUI, openModal } from "./common.v2.js";
 import { HubContainer, TrackContainer, TRACK_STATUS_COLORS } from "./classes/trackhub.js";
+import { failStep, goToStep } from "./helpers/stepper-fxns.js";
 
 /* --- constants and variables --- */
 
@@ -17,19 +18,298 @@ let trackContainer;
 
 let processingStatus = null;
 const processingStatusCheckInterval = 10; // seconds
+let processingStatusTimer = null;   // the interval polling the processing status, while on that step
 
-const requiredMetadataFields = ['metadata-title', 'metadata-summary', 'metadata-dataset-type',
-    'metadata-contact-name', 'metadata-annotation-source', 'metadata-annotation-version',
-    'metadata-contact-name', 'metadata-contact-email',
-    'metadata-taxon-id', 'metadata-organism'
-];
+// Metadata template field rules, built from lib/gear/metadata_fields.py by bin/build_metadata_templates.py
+let metadataFields = [];
+let maxKeywords = null;
+let maxKeywordLength = null;
+let annotationReleaseMaxLength = null;
+let geoIdMaxLength = null;
+let deviceRoot = null;   // term saved as the device when the user names one that has no term
 
-const optionalMetadataFields = ['metadata-contact-institute', 'metadata-platform-id',
-    'metadata-instrument', 'metadata-library-selection', 'metadata-library-source',
-    'metadata-geo-id', 'metadata-library-strategy', 'metadata-pubmed-id'
-];
+// Device suggestions shown in the device search box: lowercased name -> term ID, and term ID -> name
+let deviceIdsByLabel = new Map();
+let deviceLabelsById = new Map();
+
+// A device term ID on its own, e.g. "OBI:0002630" (or "obi_0002630", as some spreadsheets give it)
+const DEVICE_TERM_ID = /^(?:OBI|EFO|COB)[:_]\d{7}$/i;
+
+// Template fields entered through a different visible control than their own (hidden) input
+const VISIBLE_CONTROLS = {
+    device: 'metadata-device-search',
+    device_description: 'metadata-device-search',
+};
 
 /* --- Functions and Classes --- */
+
+/**
+ * Returns the form element for a metadata template field, e.g. 'contact_name' -> #metadata-contact-name
+ *
+ * @param {string} fieldName - The template field name.
+ * @returns {HTMLElement} The form element.
+ */
+const metadataElement = (fieldName) => {
+    return document.getElementsByName(`metadata-${fieldName.replaceAll('_', '-')}`)[0];
+}
+
+/**
+ * Returns the control the user sees for a metadata template field, to mark it when it has an error.
+ *
+ * @param {string} fieldName - The template field name.
+ * @returns {HTMLElement} The visible form element.
+ */
+const visibleMetadataElement = (fieldName) => {
+    const controlId = VISIBLE_CONTROLS[fieldName];
+    return controlId ? document.getElementById(controlId) : metadataElement(fieldName);
+}
+
+/**
+ * Returns the form value for a metadata template field. Yes/No fields shown as checkboxes give 'Yes' or 'No'.
+ *
+ * @param {string} fieldName - The template field name.
+ * @returns {string} The field's value.
+ */
+const getMetadataValue = (fieldName) => {
+    const element = metadataElement(fieldName);
+    if (element.type === 'checkbox') return element.checked ? 'Yes' : 'No';
+    return element.value;
+}
+
+/**
+ * Sets the form value for a metadata template field. A checkbox is checked for 'Yes' (any case).
+ *
+ * @param {string} fieldName - The template field name.
+ * @param {string} value - The value to set.
+ */
+const setMetadataValue = (fieldName, value) => {
+    const element = metadataElement(fieldName);
+    if (element.type === 'checkbox') {
+        element.checked = String(value).trim().toLowerCase() === 'yes';
+        return;
+    }
+    element.value = value;
+}
+
+/**
+ * Returns true if a metadata field is required, given the values currently in the form.
+ *
+ * @param {Object} field - A field from metadata_fields.json.
+ * @returns {boolean}
+ */
+const isMetadataFieldRequired = (field) => {
+    if (field.required) return true;
+    if (Object.keys(field.required_unless ?? {}).length) {
+        return !Object.entries(field.required_unless).some(([other, unwanted]) => getMetadataValue(other) === unwanted);
+    }
+    return Object.entries(field.required_if).some(([other, wanted]) => getMetadataValue(other) === wanted);
+}
+
+/**
+ * Shows the required marker (*) of a field that is only sometimes required, such as the log
+ * transformation (not asked for with epigenome datasets), only while the field is required.
+ */
+const updateConditionalRequiredMarkers = () => {
+    for (const field of metadataFields) {
+        const isConditional = Object.keys(field.required_if).length || Object.keys(field.required_unless ?? {}).length;
+        if (field.required || !isConditional) continue;
+
+        const label = document.querySelector(`label[for="${metadataElement(field.name).id}"]`);
+        label?.querySelector('.js-required-marker')?.classList.toggle('is-hidden', !isMetadataFieldRequired(field));
+    }
+}
+
+/**
+ * Loads the metadata template field rules used to validate the metadata form.
+ */
+const loadMetadataFields = async () => {
+    const {data} = await axios.get('./user_templates/metadata_fields.json');
+    metadataFields = data.fields;
+    maxKeywords = data.max_keywords;
+    maxKeywordLength = data.max_keyword_length;
+    annotationReleaseMaxLength = data.annotation_release_max_length;
+    geoIdMaxLength = data.geo_id_max_length;
+    deviceRoot = data.device_root;
+    updateConditionalRequiredMarkers();
+
+    // Stop typing past the database column widths (GitHub #1323). Values filled in from a
+    // spreadsheet can still be longer, and validateMetadataForm reports those.
+    for (const field of metadataFields) {
+        const element = metadataElement(field.name);
+        if (field.max_length && field.max_length < 65535 && element && 'maxLength' in element) {
+            element.maxLength = field.max_length;
+        }
+    }
+}
+
+/**
+ * The microarray hybridization protocol is only asked for with microarray datasets.
+ */
+const toggleMicroarrayFields = () => {
+    const isMicroarray = metadataElement('dataset_type').value === 'microarray';
+    document.getElementById('metadata-microarray-hybridization-protocol-c').classList.toggle('is-hidden', !isMicroarray);
+}
+
+/**
+ * Spatial uploads of raw counts are normalized and logged by gEAR (#1407), so the log
+ * transformation field explains that when the dataset type is spatial.
+ */
+const toggleSpatialLogHelp = () => {
+    const isSpatial = metadataElement('dataset_type').value === 'spatial';
+    document.getElementById('metadata-log-transformation-spatial-help').classList.toggle('is-hidden', !isSpatial);
+}
+
+/**
+ * Fills the principal investigator suggestions with PI names already in gEAR, so a PI is chosen
+ * instead of typed again with a different spelling. Each is shown with its institute, to tell
+ * apart PIs who share a name. The field still takes a new name.
+ */
+const loadPiNameOptions = async () => {
+    let piNames = [];
+    try {
+        const {data} = await axios.post('./cgi/get_pi_name_suggestions.cgi', convertToFormData({
+            session_id: getCurrentUser()?.session_id
+        }));
+        piNames = data.pi_names || [];
+    } catch (error) {
+        // Suggestions are a convenience; the field works without them
+        console.error('Could not load PI names', error);
+        return;
+    }
+
+    const datalist = document.getElementById('metadata-pi-name-options');
+    datalist.replaceChildren(...piNames.map(({name, institute}) => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.label = institute ? `${name} (${institute})` : name;
+        return option;
+    }));
+}
+
+/**
+ * Fills the suggestions for the free-text experimental method fields (library construction, RNA
+ * extraction, microarray hybridization) with values other gEAR datasets use, most used first, so the
+ * same kit or protocol is chosen instead of typed again with a different spelling. The fields still
+ * take any text.
+ */
+const loadMethodOptions = async () => {
+    let methods = {};
+    try {
+        const {data} = await axios.post('./cgi/get_method_suggestions.cgi', convertToFormData({
+            session_id: getCurrentUser()?.session_id
+        }));
+        methods = data.methods || {};
+    } catch (error) {
+        // Suggestions are a convenience; the fields work without them
+        console.error('Could not load experimental method suggestions', error);
+        return;
+    }
+
+    for (const [fieldName, values] of Object.entries(methods)) {
+        const datalist = document.getElementById(`metadata-${fieldName.replaceAll('_', '-')}-options`);
+        if (!datalist) continue;
+        datalist.replaceChildren(...values.map((value) => {
+            const option = document.createElement('option');
+            option.value = value;
+            return option;
+        }));
+    }
+}
+
+/**
+ * Fills the device suggestions once: devices other gEAR datasets use, then EFO's spatial instruments
+ * and the OBI devices gEAR data come from. The browser filters them as the user types. Each
+ * suggestion reads "name (term ID)".
+ */
+const loadDeviceOptions = async () => {
+    let devices = [];
+    try {
+        const {data} = await axios.post('./cgi/get_device_suggestions.cgi', convertToFormData({
+            session_id: getCurrentUser()?.session_id
+        }));
+        devices = data.devices || [];
+    } catch (error) {
+        // Suggestions are a convenience; a typed name is still passed to the curators
+        console.error('Could not load device suggestions', error);
+        return;
+    }
+
+    for (const {id, label} of devices) {
+        deviceIdsByLabel.set(label.toLowerCase(), id);
+        deviceLabelsById.set(id, label);
+    }
+    const datalist = document.getElementById('metadata-device-options');
+    datalist.replaceChildren(...devices.map(({id, label}) => {
+        const option = document.createElement('option');
+        option.value = describeDevice(id);
+        return option;
+    }));
+
+    // A term ID filled in from a spreadsheet before the suggestions arrived can now get its name
+    const searchBox = document.getElementById('metadata-device-search');
+    if (DEVICE_TERM_ID.test(searchBox.value.trim())) {
+        searchBox.value = describeDevice(normalizeDeviceId(searchBox.value));
+    }
+}
+
+/**
+ * "OBI:0002630" -> "Illumina NovaSeq 6000 (OBI:0002630)" if it is one of the suggestions; otherwise
+ * the ID as it is.
+ *
+ * @param {string} termId - A device term ID.
+ * @returns {string} The text to show for the device.
+ */
+const describeDevice = (termId) => {
+    const label = deviceLabelsById.get(termId);
+    return label && label !== termId ? `${label} (${termId})` : termId;
+}
+
+/**
+ * "obi_0002630 " -> "OBI:0002630"
+ *
+ * @param {string} text - A device term ID as typed or given in a spreadsheet.
+ * @returns {string} The term ID in its standard form.
+ */
+const normalizeDeviceId = (text) => text.trim().toUpperCase().replace('_', ':');
+
+/**
+ * Sets the submitted device fields from the device search box:
+ *  - a chosen suggestion ("Illumina NovaSeq 6000 (OBI:0002630)"), a bare term ID, or the exact name
+ *    of a suggestion gives that term
+ *  - any other text (a device with no term, or several devices) gives the root term, with the text
+ *    in device_description for the curators
+ */
+const resolveDevice = () => {
+    const text = document.getElementById('metadata-device-search').value.trim();
+    let device = '';
+    let description = '';
+
+    if (text) {
+        const termIdText = text.match(/\b(?:OBI|EFO|COB)[:_]\d{7}(?=\)?$)/i)?.[0];
+        const termId = termIdText ? normalizeDeviceId(termIdText) : null;
+        device = termId || deviceIdsByLabel.get(text.toLowerCase()) || deviceRoot;
+        if (!termId && device === deviceRoot) {
+            description = text;
+        }
+    }
+    setMetadataValue('device', device);
+    setMetadataValue('device_description', description);
+}
+
+/**
+ * Shows the submitted device fields in the device search box, e.g. after filling in the form from
+ * a spreadsheet. A term ID is shown with its name when it is one of the suggestions.
+ */
+const showDeviceInSearchBox = () => {
+    const description = getMetadataValue('device_description');
+    const device = getMetadataValue('device').trim();
+    let shown = description;
+    if (!shown && device) {
+        const termId = DEVICE_TERM_ID.test(device) ? normalizeDeviceId(device) : device;
+        shown = termId === deviceRoot ? '' : describeDevice(termId);
+    }
+    document.getElementById('metadata-device-search').value = shown;
+}
 
 /**
  * Checks the current processing status of the dataset by making an asynchronous request
@@ -62,7 +342,62 @@ const checkDatasetProcessingStatus = async () => {
         document.getElementById('dataset-processing-submit').disabled = false;
     } else if (processingStatus === 'error') {
         document.getElementById('step-process-dataset-status-message').textContent = `Error during processing: ${message}`;
+        failStep(document.querySelector('#step-process-dataset .steps-marker'));
     }
+    // A failed upload can be replaced with a corrected file, keeping the metadata (#1400)
+    document.getElementById('dataset-processing-retry-c').classList.toggle('is-hidden', processingStatus !== 'error');
+}
+
+/**
+ * Clears a failed upload on the server (keeping its metadata) and returns to the "Upload dataset"
+ * step, so the user can upload a corrected file, or the data in another format (#1400).
+ *
+ * @async
+ * @function retryUpload
+ * @returns {Promise<void>} Resolves when the upload has been cleared, or the problem shown.
+ */
+const retryUpload = async () => {
+    const button = document.getElementById('dataset-processing-retry');
+    button.disabled = true;
+    button.classList.add('is-loading');
+    try {
+        await axios.post(`./api/import/dataset/${shareUid}/reset`);
+    } catch (error) {
+        const problem = error.response?.data?.problem ?? 'Unknown error occurred';
+        createToast(`Could not clear the failed upload: ${problem}`);
+        return;
+    } finally {
+        button.disabled = false;
+        button.classList.remove('is-loading');
+    }
+
+    resetUploadSteps();
+    stepTo('upload-dataset');
+}
+
+/**
+ * Returns the "Upload dataset" and "Dataset processing" steps to how they look before an upload.
+ * The chosen format stays selected, and can be changed.
+ */
+const resetUploadSteps = () => {
+    processingStatus = null;
+
+    document.getElementById('dataset-file-input').value = '';
+    document.getElementById('dataset-file-name').textContent = 'No file chosen';
+    document.getElementById('dataset-upload-submit').disabled = true;
+    document.getElementById('dataset-upload-back').disabled = false;
+    document.getElementById('dataset-upload-progress').value = 0;
+    document.getElementById('dataset-upload-status-message').textContent = '';
+    document.getElementById('dataset-upload-status').classList.add('is-hidden');
+    if (datasetFormat) {
+        selectDatasetFormat(datasetFormat);
+    }
+
+    document.getElementById('step-process-dataset-status').textContent = 'Checking ...';
+    document.getElementById('step-process-dataset-status-message').textContent = '';
+    document.getElementById('dataset-processing-progress').value = 0;
+    document.getElementById('dataset-processing-submit').disabled = true;
+    document.getElementById('dataset-processing-retry-c').classList.add('is-hidden');
 }
 
 /**
@@ -108,7 +443,7 @@ const checkTrackhubStatus = async() => {
     } else if (status === 'error') {
         createToast("Track hub processing failed", 'is-danger');
         document.getElementById('step-process-dataset-status-message').textContent = statusMessage;
-
+        failStep(document.querySelector('#step-process-dataset .steps-marker'));
     }
 
     return status;
@@ -211,6 +546,64 @@ const finalizeUpload = async () => {
 }
 
 /**
+ * Shows the result of filling in the metadata form from a spreadsheet, with a green check or a red alert icon.
+ *
+ * @param {string} message - The message to show.
+ * @param {boolean} succeeded - Whether the form was filled in.
+ */
+const showMetadataUploadStatus = (message, succeeded) => {
+    const icon = document.getElementById('metadata-upload-status-icon');
+    icon.className = `mdi ${succeeded ? 'mdi-check-circle' : 'mdi-alert-circle'}`;
+    icon.parentElement.className = `icon ${succeeded ? 'has-text-success-dark' : 'has-text-danger-dark'}`;
+    document.getElementById('metadata-upload-status-message').textContent = message;
+    document.getElementById('metadata-upload-status').classList.remove('is-hidden');
+}
+
+/**
+ * Fills the metadata form, then updates what depends on the values: the device search box, and
+ * the fields shown for the dataset type.
+ *
+ * @param {Object} values - Template field name -> value.
+ * @param {Object} [options]
+ * @param {boolean} [options.skipBlanks=false] - Leave a field as it is when its value is missing or blank.
+ *   Otherwise a missing value clears the field.
+ */
+const fillMetadataForm = (values, {skipBlanks = false} = {}) => {
+    for (const field of metadataFields) {
+        const value = values[field.name];
+        const isBlank = value === undefined || value === null || value === '';
+        if (isBlank && skipBlanks) continue;
+        setMetadataValue(field.name, isBlank ? '' : value);
+    }
+    showDeviceInSearchBox();
+
+    // Fire the change listener so spatial gets auto-checked/enabled same as a manual selection
+    metadataElement('dataset_type').dispatchEvent(new Event('change'));
+}
+
+/**
+ * Goes back to the metadata step from the upload step ("Back to metadata", #1400), with the form
+ * filled in from the metadata saved for this upload. The saved copy is used even when the form is
+ * still filled in, because after "View / resume" in the submissions list the form starts empty.
+ * Submitting the form again saves the changes and returns to the upload step.
+ */
+const backToMetadata = async () => {
+    const button = document.getElementById('dataset-upload-back');
+    button.classList.add('is-loading');
+    try {
+        const {data} = await axios.get(`./api/import/dataset/${shareUid}/metadata`);
+        fillMetadataForm(data.metadata);
+        document.getElementById('metadata-no-pii').checked = data.user_pii_affirmed;
+        stepTo('enter-metadata');
+    } catch (error) {
+        const problem = error.response?.data?.problem || error.message;
+        createToast(`Could not load the saved metadata: ${problem}`, 'is-warning');
+    } finally {
+        button.classList.remove('is-loading');
+    }
+}
+
+/**
  * Asynchronously populates the metadata form fields with values parsed from an uploaded metadata file.
  * Utilizes the `apiCallsMixin.parseMetadataFile` method to extract metadata from the uploaded file,
  * and fills the corresponding form fields if parsing is successful. Handles both success and error states,
@@ -227,46 +620,22 @@ const populateMetadataFormFromFile = async () => {
 
     // Fill out the form with the data
     if (data.success) {
-        document.getElementsByName('metadata-title')[0].value = data.metadata.title.value;
-        document.getElementsByName('metadata-summary')[0].value = data.metadata.summary.value;
-        document.getElementsByName('metadata-annotation-source')[0].value = data.metadata.annotation_source.value;
-        document.getElementsByName('metadata-annotation-version')[0].value = data.metadata.annotation_release_number.value;
-        document.getElementsByName('metadata-geo-id')[0].value = data.metadata.geo_accession.value;
+        const values = Object.fromEntries(
+            Object.entries(data.metadata).map(([name, cell]) => [name, cell?.value])
+        );
+        // Leave fields the spreadsheet doesn't have (or has blank) as they are
+        fillMetadataForm(values, {skipBlanks: true});
 
-        document.getElementsByName('metadata-contact-name')[0].value = data.metadata.contact_name.value;
-        document.getElementsByName('metadata-contact-email')[0].value = data.metadata.contact_email.value;
-        document.getElementsByName('metadata-contact-institute')[0].value = data.metadata.contact_institute.value;
-        document.getElementsByName('metadata-taxon-id')[0].value = data.metadata.sample_taxid.value;
-        document.getElementsByName('metadata-organism')[0].value = data.metadata.sample_organism.value;
-        document.getElementsByName('metadata-platform-id')[0].value = data.metadata.platform_id.value;
-        document.getElementsByName('metadata-instrument')[0].value = data.metadata.instrument_model.value;
-        document.getElementsByName('metadata-library-selection')[0].value = data.metadata.library_selection.value;
-        document.getElementsByName('metadata-library-source')[0].value = data.metadata.library_source.value;
-        document.getElementsByName('metadata-library-strategy')[0].value = data.metadata.library_strategy.value;
-        document.getElementsByName('metadata-pubmed-id')[0].value = data.metadata.pubmed_id.value;
-
-        // Handle the metadata-dataset-type select box
-        const datasetTypeSelect = document.getElementsByName('metadata-dataset-type')[0];
-        for (let i = 0; i < datasetTypeSelect.options.length; i++) {
-            if (datasetTypeSelect.options[i].value === data.metadata.dataset_type.value) {
-                datasetTypeSelect.selectedIndex = i;
-                break;
-            }
-        }
-        // Fire the change listener so spatial gets auto-checked/enabled same as a manual selection
-        datasetTypeSelect.dispatchEvent(new Event('change'));
-
-        document.getElementById('metadata-upload-status-message').textContent = "Form populated with uploaded metadata";
+        showMetadataUploadStatus("Form populated with uploaded metadata", true);
         button.disabled = false;
 
     } else {
         // Display error message, and clear out the file selected
-        document.getElementById('metadata-upload-status-message').textContent = data.message;
+        showMetadataUploadStatus(data.message, false);
         document.getElementById('metadata-file-name').textContent = 'No file selected';
     }
 
     // change spinner back to submit button
-    document.getElementById('metadata-upload-status').classList.remove('is-hidden');
     button.classList.remove('is-loading');
 }
 
@@ -414,24 +783,26 @@ const populateTracks = async (hubContainer, trackContainer, isFileSource, hubUrl
  * @returns {Promise<void>} Resolves when the GEO data has been fetched and the form updated.
  */
 const getGeoData = async () => {
-    const geoId = document.getElementsByName('metadata-geo-id')[0].value;
+    // Accept 'GEO:GSEnnnn' or a bare 'GSEnnnn'
+    const geoId = metadataElement('repository_accession').value.trim().replace(/^GEO:\s*/i, '');
     const geoData = await apiCallsMixin.fetchGeoData(geoId);
 
     if (Object.keys(geoData).length === 0) {
         document.getElementById('metadata-geo-lookup-status').classList.remove('is-hidden');
     } else {
         document.getElementById('metadata-geo-lookup-status').classList.add('is-hidden');
-        document.getElementsByName('metadata-contact-name')[0].value = geoData.contact_name;
-        document.getElementsByName('metadata-contact-email')[0].value = geoData.contact_email;
-        document.getElementsByName('metadata-contact-institute')[0].value = geoData.contact_institute;
-        document.getElementsByName('metadata-taxon-id')[0].value = geoData.taxid_ch1;
-        document.getElementsByName('metadata-organism')[0].value = geoData.organism_ch1;
-        document.getElementsByName('metadata-platform-id')[0].value = geoData.platform_id;
-        document.getElementsByName('metadata-instrument')[0].value = geoData.instrument_model;
-        document.getElementsByName('metadata-library-selection')[0].value = geoData.library_selection;
-        document.getElementsByName('metadata-library-source')[0].value = geoData.library_source;
-        document.getElementsByName('metadata-library-strategy')[0].value = geoData.library_strategy;
-        document.getElementsByName('metadata-pubmed-id')[0].value = geoData.pubmed_id;
+        metadataElement('repository_accession').value = `GEO:${geoId}`;
+
+        const geoValues = {
+            contact_name: geoData.contact_name,
+            contact_email: geoData.contact_email,
+            contact_institute: geoData.contact_institute,
+            sample_taxid: geoData.taxid_ch1 ? `NCBI:txid${geoData.taxid_ch1}` : null,
+            pubmed_id: geoData.pubmed_id ? `PMID:${geoData.pubmed_id}` : null
+        };
+        for (const [fieldName, value] of Object.entries(geoValues)) {
+            if (value) metadataElement(fieldName).value = value;
+        }
     }
 
     const button = document.getElementById('metadata-geo-lookup');
@@ -501,56 +872,26 @@ const includeHtml = async (url) => {
 
 /**
  * Navigates to a specific step in the dataset upload process, updating the UI to reflect the current step.
- * Handles step marker icons and classes for visual feedback, manages step content visibility,
+ * Updates the stepper (with the shared stepper-fxns.js helpers), manages step content visibility,
  * and triggers dataset processing status checks when appropriate.
  *
  * @param {string} step - The label of the step to navigate to. Must be one of:
  *   'enter-metadata', 'upload-dataset', 'process-dataset', 'post-process-dataset', 'finalize-dataset', 'curate-dataset'.
  */
 const stepTo = (step) => {
-    // TODO: switch to using the stepper-fxns.js functions (and unify the two stepper implementations)
-
-    const stepLabels = ['enter-metadata', 'upload-dataset', 'build-trackhub', 'process-dataset',
-        'post-process-dataset', 'finalize-dataset', 'curate-dataset'
-    ];
-    let stepReached = false;
-
-    // Walk forward in the steps and handle each
-    for (const label of stepLabels) {
-        const stepLi = document.getElementById(`step-${label}`);
-        const stepMarker = stepLi.firstElementChild;
-        const stepIcon = stepMarker.firstElementChild;
-
-        // If the step is the one we want, add the check icon
-        if (label === step) {
-            stepMarker.classList.add('is-light');
-            stepLi.classList.add('is-active');
-            stepIcon.firstElementChild.classList.remove('mdi-check-bold');
-            stepIcon.firstElementChild.classList.add('mdi-wrench');
-            stepReached = true;
-
-        // If not the current step, handle if it's before or after the current
-        } else if (stepReached) {
-            // These are the steps markers after the current one
-            stepLi.classList.remove('is-active');
-            stepMarker.classList.remove('is-light');
-            stepIcon.firstElementChild.classList.remove('mdi-wrench');
-            stepIcon.firstElementChild.classList.remove('mdi-check-bold');
-        } else {
-            // These are the step markers before the current one
-            stepLi.classList.remove('is-active');
-            stepMarker.classList.remove('is-light');
-            stepIcon.firstElementChild.classList.remove('mdi-wrench');
-            stepIcon.firstElementChild.classList.add('mdi-check-bold');
-        }
-    }
+    // Steps before this one show as done, this one as active, and later ones as not reached yet
+    const stepMarkers = Array.from(document.querySelectorAll('#step-graphic-c .steps-marker'));
+    goToStep(stepMarkers, document.querySelector(`#step-${step} .steps-marker`));
 
     // Render the post-processing options if we're on that step, as if the person had clicked "submit".
     if (step === "post-process-dataset") {
         renderPostProcessingOptions();
     }
 
-    // Some steps require polling for status, so set that up if we're on one of those steps
+    // Some steps require polling for status, so set that up if we're on one of those steps.
+    //  Stop any earlier poller first, e.g. from a processing run that was retried (#1400).
+    clearInterval(processingStatusTimer);
+    processingStatusTimer = null;
     let pollingFn = null;
     if (step === 'process-dataset') {
         pollingFn = datasetFormat === 'gosling' ? checkTrackhubStatus : checkDatasetProcessingStatus;
@@ -567,7 +908,7 @@ const stepTo = (step) => {
         // Check the status immediately (to establish the initial UI state), then set an interval to keep doing it.
         pollingFn();
 
-        setInterval(() => {
+        processingStatusTimer = setInterval(() => {
             if (processingStatus !== 'complete' && processingStatus !== 'error') {
                 pollingFn();
             }
@@ -697,6 +1038,28 @@ const prettifyMetadataFieldName = (field) => {
 }
 
 /**
+ * Lists metadata form errors next to the submit button.
+ *
+ * @param {Object} erroredFields - Form element names mapped to error messages.
+ */
+const showMetadataFormErrors = (erroredFields) => {
+    const erroredFieldsUl = document.getElementById('errored-field-list');
+    erroredFieldsUl.innerHTML = '';
+
+    // iterate over the errored fields and display them
+    for (const field in erroredFields) {
+        const fieldLabel = prettifyMetadataFieldName(field);
+        const fieldMsg = erroredFields[field];
+
+        const li = document.createElement('li');
+        li.textContent = `${fieldLabel}: ${fieldMsg}`;
+        erroredFieldsUl.appendChild(li);
+    };
+
+    document.getElementById('errored-field-list-c').classList.remove('is-hidden');
+}
+
+/**
  * Asynchronously collects metadata from form fields, sends it to the server for storage,
  * and updates the UI based on the server response.
  *
@@ -709,40 +1072,40 @@ const prettifyMetadataFieldName = (field) => {
  * @returns {Promise<void>} Resolves when the operation is complete.
  */
 const storeMetadata = async () => {
-    const {data} = await axios.post('./cgi/store_expression_metadata.cgi', convertToFormData({
+    resolveDevice();
+    const payload = {
         dataset_uid: datasetUid,
         share_uid: shareUid,
         session_id: getCurrentUser()?.session_id,
-        title: document.getElementsByName('metadata-title')[0].value,
-        summary: document.getElementsByName('metadata-summary')[0].value,
-        dataset_type: document.getElementsByName('metadata-dataset-type')[0].value,
-        annotation_source: document.getElementsByName('metadata-annotation-source')[0].value,
-        annotation_version: document.getElementsByName('metadata-annotation-version')[0].value,
-        geo_id: document.getElementsByName('metadata-geo-id')[0].value,
-        contact_name: document.getElementsByName('metadata-contact-name')[0].value,
-        contact_email: document.getElementsByName('metadata-contact-email')[0].value,
-        contact_institute: document.getElementsByName('metadata-contact-institute')[0].value,
-        taxon_id: document.getElementsByName('metadata-taxon-id')[0].value,
-        organism: document.getElementsByName('metadata-organism')[0].value,
-        platform_id: document.getElementsByName('metadata-platform-id')[0].value,
-        instrument: document.getElementsByName('metadata-instrument')[0].value,
-        library_selection: document.getElementsByName('metadata-library-selection')[0].value,
-        library_source: document.getElementsByName('metadata-library-source')[0].value,
-        library_strategy: document.getElementsByName('metadata-library-strategy')[0].value,
-        pubmed_id: document.getElementsByName('metadata-pubmed-id')[0].value,
         user_pii_affirmed: document.getElementsByName('metadata-no-pii')[0].checked ? 1 : 0
-    }));
+    };
+    for (const field of metadataFields) {
+        payload[field.name] = getMetadataValue(field.name);
+    }
+
+    const {data} = await axios.post('./cgi/store_expression_metadata.cgi', convertToFormData(payload));
 
     if (data.success) {
+        // Things the gEAR team will follow up on, like a reference annotation that isn't loaded yet
+        for (const message of Object.values(data.warnings || {})) {
+            createToast(message, 'is-warning', true);
+        }
 
         stepTo('upload-dataset');
 
         // Scroll to the top of the page
         window.scrollTo(0, 0);
 
+    } else if (data.errors && Object.keys(data.errors).length) {
+        const erroredFields = {};
+        for (const [fieldName, message] of Object.entries(data.errors)) {
+            visibleMetadataElement(fieldName)?.classList.add('is-danger');
+            erroredFields[`metadata-${fieldName.replaceAll('_', '-')}`] = message;
+        }
+        showMetadataFormErrors(erroredFields);
     } else {
         // Show error with a toast
-        createToast('Error saving metadata', data.message, 'is-warning');
+        createToast(`Error saving metadata: ${data.error || data.message || 'unknown error'}`, 'is-warning');
     }
 }
 
@@ -795,6 +1158,34 @@ const buildTrackhub = async () => {
 }
 
 /**
+ * Shows a message below the "Upload dataset" button. The progress bar is shown while the file is
+ * uploading and once it has finished, but not with error messages. The icon reflects the state
+ * (rather than reusing the "i" icon used for tooltips).
+ *
+ * @param {string} message - The message to show.
+ * @param {'uploading'|'success'|'error'} state - What the message is about.
+ */
+const showDatasetUploadStatus = (message, state) => {
+    const icons = {uploading: 'mdi-progress-upload', success: 'mdi-check-circle', error: 'mdi-alert-circle'};
+    const colors = {uploading: '', success: 'has-text-success-dark', error: 'has-text-danger-dark'};
+
+    const icon = document.getElementById('dataset-upload-status-icon');
+    icon.className = `mdi ${icons[state]}`;
+    icon.parentElement.className = `icon ${colors[state]}`.trim();
+
+    document.getElementById('dataset-upload-status-message').textContent = message;
+    document.getElementById('dataset-upload-progress-c').classList.toggle('is-hidden', state === 'error');
+    document.getElementById('dataset-upload-status').classList.remove('is-hidden');
+}
+
+/**
+ * Hides the message and progress bar below the "Upload dataset" button.
+ */
+const hideDatasetUploadStatus = () => {
+    document.getElementById('dataset-upload-status').classList.add('is-hidden');
+}
+
+/**
  * Handles uploading a dataset file to the server using XMLHttpRequest.
  * Collects form data including dataset identifiers, user session, format, and file input,
  * then sends it to the backend endpoint. Updates the UI to reflect upload progress,
@@ -842,13 +1233,10 @@ const uploadDataset = () => {
     xhr.onload = () => {
         const response = JSON.parse(xhr.responseText);
 
-        document.getElementById('dataset-upload-status-message').textContent = '';
         document.getElementById('dataset-upload-submit').classList.remove('is-loading');
-        document.getElementById('dataset-upload-status').classList.remove('is-hidden');
 
         if (response.success) {
-            document.getElementById('dataset-upload-status-message').textContent = 'Dataset uploaded successfully. Processing beginning momentarily ...';
-            document.getElementById('dataset-upload-status').classList.remove('is-hidden');
+            showDatasetUploadStatus('Dataset uploaded successfully. Processing beginning momentarily ...', 'success');
 
             processDataset();
 
@@ -860,10 +1248,22 @@ const uploadDataset = () => {
             return;
 
         }
-        document.getElementById('dataset-upload-status-message').textContent = response.message;
+        showDatasetUploadStatus(response.message, 'error');
         document.getElementById('dataset-upload-submit').disabled = false;
+        document.getElementById('dataset-upload-back').disabled = false;
     };
 
+    xhr.onerror = () => {
+        document.getElementById('dataset-upload-submit').classList.remove('is-loading');
+        document.getElementById('dataset-upload-submit').disabled = false;
+        document.getElementById('dataset-upload-back').disabled = false;
+        showDatasetUploadStatus('The upload was interrupted. Please check your connection and try again.', 'error');
+    };
+
+    document.getElementById('dataset-upload-progress').value = 0;
+    // The metadata can't be changed while its file is on the way
+    document.getElementById('dataset-upload-back').disabled = true;
+    showDatasetUploadStatus(`Uploading ${datasetFile.name} ...`, 'uploading');
     xhr.send(formData);
 }
 
@@ -907,10 +1307,14 @@ const processDataset = async () => {
 // Catch-all for any post-processing steps that need to be done before finalizing the dataset.
 const renderPostProcessingOptions = async() => {
 
-    const doSomethingObs = await renderAmbiguousObsColumns();
+    // One request returns the results for every review substep
+    const data = await fetchPostProcessingReview();
 
-    // doSomething should be true if any "doSomething" substeps are true
-    const doSomething = [doSomethingObs].some(Boolean);
+    // doSomething should be true if any "doSomething" substeps are true.
+    // The primary variable picker goes after the ambiguous columns, since it reads their selects.
+    const doSomething = data
+        ? [renderAmbiguousObsColumns(data), renderSampleMetadataReview(data), renderPrimaryVariablePicker(data)].some(Boolean)
+        : false;
 
     if (!doSomething) {
         stepTo("finalize-dataset");
@@ -918,8 +1322,13 @@ const renderPostProcessingOptions = async() => {
     }
 }
 
-const renderAmbiguousObsColumns = async () => {
-    let doSomething;
+/**
+ * Fetches what the processor wrote to metadata.json for the post-processing review: ambiguous
+ * obs columns, sample metadata warnings and ontology terms. Returns null on failure.
+ *
+ * @returns {Promise<Object|null>} The get_ambiguous_obs_columns.cgi response.
+ */
+const fetchPostProcessingReview = async () => {
     const formData = new FormData();
     formData.append('share_uid', shareUid);
     formData.append('session_id', getCurrentUser()?.session_id);
@@ -930,102 +1339,260 @@ const renderAmbiguousObsColumns = async () => {
             body: formData,
         });
         const data = await response.json();
-
         if (!data?.success) {
             throw new Error(data?.message || 'Unknown error');
         }
-
-        // If the dataset has already been reviewed or has nothing questionable, we can skip this step
-        doSomething = !data?.reviewed;
-
-        if (!doSomething) {
-            document.getElementById("ambiguous-cols-dtypes-c").classList.add("is-hidden");
-            return doSomething;
-        }
-
-        // Render the ambiguous columns for user review
-        const ambiguousColumns = data?.questionable_columns;
-        if (!ambiguousColumns) {
-            throw new Error('No ambiguous columns found');
-        }
-
-        /* Example key
-                Keyed by column name, e.g.:
-            {
-              "replicate": {
-                  "current_dtype": "int64",
-                  "n_unique": 3,
-                  "sample_values": [1, 2, 3],
-                  "suggested_type": "categorical",
-              }
-            }
-        */
-
-        document.getElementById("ambiguous-cols-dtypes-c").classList.remove("is-hidden");
-
-        const reviewContainer = document.getElementById('ambiguous-cols-review-c');
-        reviewContainer.innerHTML = '';
-
-        for (const [colName, colInfo] of Object.entries(ambiguousColumns)) {
-            const colDiv = document.createElement('div');
-            colDiv.className = 'box mb-4 column is-4';
-            colDiv.innerHTML = `
-                <h5 class="subtitle is-5">Column: ${colName}</h5>
-                <p>Current data type: ${colInfo.current_dtype}</p>
-                <p>Number of unique values: ${colInfo.n_unique}</p>
-                <p>Sample values: ${colInfo.sample_values.join(', ')}</p>
-                <br>
-                <p class=mb-2><strong>Suggested data type:</strong> ${colInfo.suggested_type}</p>
-                <div class="field">
-                    <div class="control">
-                        <div class="select">
-                            <select name="ambiguous-col-${colName}">
-                                <option value="categorical" ${colInfo.suggested_type === 'categorical' ? 'selected' : ''}>Categorical</option>
-                                <option value="continuous" ${colInfo.suggested_type === 'continuous' ? 'selected' : ''}>Continuous</option>
-                            </select>
-                        </div>
-                    </div>
-                </div>
-            `;
-            reviewContainer.appendChild(colDiv);
-        }
-
-        return doSomething;
-
+        return data;
     } catch (error) {
-        // axios throws on non-2xx status codes
-        const message = error.response?.data?.message ?? 'Unknown error occurred';
-        console.error(`Error ${error.response?.status}: ${message}`);
+        console.error(error);
         createToast('Error processing dataset');
+        return null;
     }
 }
 
-const applyPostProcessingOptions = async () => {
+/**
+ * Shows the ontology terms found in the sample metadata and any warnings about it (missing
+ * recommended columns, unknown terms). Returns true if there is something to show.
+ *
+ * @param {Object} data - The get_ambiguous_obs_columns.cgi response.
+ * @returns {boolean}
+ */
+const renderSampleMetadataReview = (data) => {
+    const warnings = data.sample_metadata_warnings || [];
+    const terms = data.ontology_terms || {};
 
-    // For all post-processing steps, run in parallel, then step to "finalize-dataset"
-    const stepsToApply = []
-    if (!document.getElementById('ambiguous-cols-review-c').classList.contains('is-hidden')) {
-        stepsToApply.push(applyAmbiguousObsColumns());
+    const summaryParts = [];
+    if (terms.tissue_type?.length) summaryParts.push(`${terms.tissue_type.length} tissue term(s)`);
+    if (terms.cell_type?.length) summaryParts.push(`${terms.cell_type.length} cell type term(s)`);
+    document.getElementById('sample-metadata-terms-summary').textContent = summaryParts.length
+        ? `Found ${summaryParts.join(' and ')}. Their names were added to your observations, and the dataset will be searchable by them.`
+        : 'No tissue or cell type ontology terms were found in your observations.';
+
+    const warningsList = document.getElementById('sample-metadata-warnings');
+    warningsList.innerHTML = '';
+    for (const warning of warnings) {
+        const li = document.createElement('li');
+        // Column names are wrapped in backticks (see gear.ontology); show them in bold.
+        // Built with text nodes, so nothing in the message is treated as HTML.
+        warning.split('`').forEach((part, i) => {
+            if (!part) return;
+            if (i % 2) {
+                const strong = document.createElement('strong');
+                strong.textContent = part;
+                li.appendChild(strong);
+            } else {
+                li.appendChild(document.createTextNode(part));
+            }
+        });
+        warningsList.appendChild(li);
     }
-    await Promise.all(stepsToApply);
-    stepTo('finalize-dataset');
+    document.getElementById('sample-metadata-warnings-c').classList.toggle('is-hidden', !warnings.length);
+
+    const doSomething = warnings.length > 0;
+    document.getElementById('sample-metadata-review-c').classList.toggle('is-hidden', !doSomething);
+    return doSomething;
 }
 
-const applyAmbiguousObsColumns = async () => {
+/**
+ * Shows the obs columns that may have the wrong data type, with a choice for each.
+ * Returns true if there is something for the user to review.
+ *
+ * @param {Object} data - The get_ambiguous_obs_columns.cgi response.
+ * @returns {boolean}
+ */
+const renderAmbiguousObsColumns = (data) => {
+    // If the dataset has already been reviewed or has nothing questionable, we can skip this step
+    const doSomething = !data.reviewed;
 
-    // Get the user-selected choices for each ambiguous column
-    const choices = {};
+    if (!doSomething) {
+        document.getElementById("ambiguous-cols-dtypes-c").classList.add("is-hidden");
+        return doSomething;
+    }
+
+    // Render the ambiguous columns for user review
+    const ambiguousColumns = data.questionable_columns;
+    if (!ambiguousColumns) {
+        console.error('No ambiguous columns found');
+        createToast('Error processing dataset');
+        return false;
+    }
+
+    /* Example key
+            Keyed by column name, e.g.:
+        {
+          "replicate": {
+              "current_dtype": "int64",
+              "n_unique": 3,
+              "sample_values": [1, 2, 3],
+              "suggested_type": "categorical",
+          }
+        }
+    */
+
+    document.getElementById("ambiguous-cols-dtypes-c").classList.remove("is-hidden");
+
     const reviewContainer = document.getElementById('ambiguous-cols-review-c');
-    for (const select of reviewContainer.querySelectorAll('select')) {
-        const colName = select.name.replace('ambiguous-col-', '');
-        choices[colName] = select.value;
+    reviewContainer.innerHTML = '';
+
+    // Column names and values come from the user's file, so the boxes are built without innerHTML
+    const textElement = (tag, text, className = '') => {
+        const el = document.createElement(tag);
+        el.textContent = text;
+        if (className) el.className = className;
+        return el;
+    };
+
+    for (const [colName, colInfo] of Object.entries(ambiguousColumns)) {
+        const colDiv = document.createElement('div');
+        colDiv.className = 'box mb-4 column is-4';
+
+        const suggested = document.createElement('p');
+        suggested.className = 'mb-2';
+        suggested.append(textElement('strong', 'Suggested data type:'), ` ${colInfo.suggested_type}`);
+
+        // The column name is read back from data-column (see ambiguousColumnName)
+        const select = document.createElement('select');
+        select.dataset.column = colName;
+        select.dataset.nUnique = colInfo.n_unique;
+        for (const [value, label] of [['categorical', 'Categorical'], ['continuous', 'Continuous']]) {
+            const option = textElement('option', label);
+            option.value = value;
+            option.selected = colInfo.suggested_type === value;
+            select.appendChild(option);
+        }
+        const selectWrapper = document.createElement('div');
+        selectWrapper.className = 'select';
+        selectWrapper.appendChild(select);
+        const control = document.createElement('div');
+        control.className = 'control';
+        control.appendChild(selectWrapper);
+        const field = document.createElement('div');
+        field.className = 'field';
+        field.appendChild(control);
+
+        colDiv.append(
+            textElement('h5', `Column: ${colName}`, 'subtitle is-5'),
+            textElement('p', `Current data type: ${colInfo.current_dtype}`),
+            textElement('p', `Number of unique values: ${colInfo.n_unique}`),
+            textElement('p', `Sample values: ${colInfo.sample_values.join(', ')}`),
+            document.createElement('br'),
+            suggested,
+            field,
+        );
+        reviewContainer.appendChild(colDiv);
+    }
+
+    return doSomething;
+}
+
+/**
+ * Returns the obs column name an ambiguous-column type select is for.
+ *
+ * @param {HTMLSelectElement} select - A select in #ambiguous-cols-review-c.
+ * @returns {string}
+ */
+const ambiguousColumnName = (select) => select.dataset.column;
+
+// Primary variable candidates from the last review response (#435), keyed by column name
+let primaryVariableCandidates = {};
+let primaryVariableReviewed = false;
+// The most values a primary variable can have (gear.utils.obs.MAX_CATEGORIES)
+let primaryVariableMaxValues = Infinity;
+
+/**
+ * Shows a choice of the column the dataset is mainly about (its primary variable), used to build
+ * default displays. Offers the categorical columns the processor found, plus any ambiguous columns
+ * the user marks categorical. Returns true if there is something to choose from.
+ *
+ * @param {Object} data - The get_ambiguous_obs_columns.cgi response.
+ * @returns {boolean}
+ */
+const renderPrimaryVariablePicker = (data) => {
+    // Nothing to offer once the choice has been saved (e.g. the user came back to this upload)
+    primaryVariableReviewed = Boolean(data.primary_variable_reviewed);
+    primaryVariableCandidates = data.primary_variable_candidates || {};
+    primaryVariableMaxValues = data.primary_variable_max_values ?? Infinity;
+    document.getElementById('primary-variable-select').value = '';
+    return refreshPrimaryVariableOptions();
+}
+
+/**
+ * Rebuilds the primary variable options from the candidates and the ambiguous columns currently
+ * marked categorical, keeping the current choice if it is still offered. Hides the picker when
+ * there is nothing to offer. Returns true if the picker is shown.
+ *
+ * @returns {boolean}
+ */
+const refreshPrimaryVariableOptions = () => {
+    const container = document.getElementById('primary-variable-c');
+    const select = document.getElementById('primary-variable-select');
+    const current = select.value;
+
+    const columns = primaryVariableReviewed ? []
+        : Object.entries(primaryVariableCandidates).map(([name, info]) => [name, info.n_unique]);
+    // Ambiguous numeric columns can be chosen once the user marks them categorical, if they have
+    // few enough values (columns named like "cluster" are flagged even with more)
+    if (!primaryVariableReviewed && !document.getElementById('ambiguous-cols-dtypes-c').classList.contains('is-hidden')) {
+        for (const ambiguousSelect of document.getElementById('ambiguous-cols-review-c').querySelectorAll('select')) {
+            const colName = ambiguousColumnName(ambiguousSelect);
+            const nUnique = Number(ambiguousSelect.dataset.nUnique);
+            if (ambiguousSelect.value === 'categorical' && !(colName in primaryVariableCandidates)
+                && !(nUnique > primaryVariableMaxValues)) {
+                columns.push([colName, nUnique]);
+            }
+        }
+    }
+
+    // Column names come from the user's file, so options are built without innerHTML
+    const noneOption = document.createElement('option');
+    noneOption.value = '';
+    noneOption.textContent = 'None';
+    const options = [noneOption];
+    for (const [name, nUnique] of columns) {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = Number.isFinite(nUnique) ? `${name} (${nUnique} values)` : name;
+        options.push(option);
+    }
+    select.replaceChildren(...options);
+    select.value = columns.some(([name]) => name === current) ? current : '';
+
+    const show = columns.length > 0;
+    container.classList.toggle('is-hidden', !show);
+    return show;
+}
+
+/**
+ * Saves the post-processing choices (column types and primary variable) in one request, so only
+ * one process writes the staged dataset file, then moves on to finalizing. Stays on the step if
+ * the choices can't be saved.
+ */
+const applyPostProcessingOptions = async () => {
+    // The step may be shown only for sample metadata warnings, with nothing to save
+    const showsColumnTypes = !document.getElementById('ambiguous-cols-dtypes-c').classList.contains('is-hidden');
+    const showsPrimaryVariable = !document.getElementById('primary-variable-c').classList.contains('is-hidden');
+    if (!showsColumnTypes && !showsPrimaryVariable) {
+        stepTo('finalize-dataset');
+        return;
     }
 
     const formData = new FormData();
     formData.append('share_uid', shareUid);
-    const choicesJson = JSON.stringify(choices);
-    formData.append('choices', choicesJson);
     formData.append('session_id', getCurrentUser()?.session_id);
+
+    if (showsColumnTypes) {
+        // Get the user-selected choices for each ambiguous column
+        const choices = {};
+        const reviewContainer = document.getElementById('ambiguous-cols-review-c');
+        for (const select of reviewContainer.querySelectorAll('select')) {
+            const colName = ambiguousColumnName(select);
+            choices[colName] = select.value;
+        }
+        formData.append('choices', JSON.stringify(choices));
+    }
+    if (showsPrimaryVariable) {
+        formData.append('primary_variable', document.getElementById('primary-variable-select').value);
+    }
 
     try {
         const response = await fetch('./cgi/apply_obs_dtype_choices.cgi', {
@@ -1035,15 +1602,16 @@ const applyAmbiguousObsColumns = async () => {
         const data = await response.json();
 
         if (!data?.success) {
-            throw new Error(data?.message || 'Unknown error');
+            createToast(data?.message || 'Error saving the post-processing choices');
+            return;
         }
-
     } catch (error) {
-        // axios throws on non-2xx status codes
-        const message = error.response?.data?.message ?? 'Unknown error occurred';
-        console.error(`Error ${error.response?.status}: ${message}`);
-        createToast('Error processing dataset');
+        console.error(error);
+        createToast('Error saving the post-processing choices');
+        return;
     }
+
+    stepTo('finalize-dataset');
 }
 
 const stageTrackHub = async (hubContainer, trackContainer) => {
@@ -1208,17 +1776,56 @@ const updateAllTrackStatusesInProcessStep = (trackContainer, trackStatuses) => {
  */
 const validateMetadataForm = () => {
     const erroredFields = {};
+    resolveDevice();
 
-    // Each element with a name in required_metadata_fields must have a value
-    for (const field of requiredMetadataFields) {
-        const element = document.getElementsByName(field)[0];
+    for (const field of metadataFields) {
+        // Errors are reported under the field's own name, but marked on the control the user sees
+        const element = visibleMetadataElement(field.name);
+        const name = metadataElement(field.name).name;
+        const value = getMetadataValue(field.name).trim();
+        element.classList.remove('is-danger');
 
-        if (element.value) {
-            element.classList.remove('is-danger');
-        } else {
-            element.classList.add('is-danger');
-            erroredFields[field] = 'Requires a value';
+        if (!value) {
+            if (isMetadataFieldRequired(field)) {
+                element.classList.add('is-danger');
+                erroredFields[name] = 'Requires a value';
+            }
+            continue;
         }
+
+        // Column length limits in the database (create_schema.sql). Prefix/format checks are done by the server.
+        if (field.max_length && value.length > field.max_length) {
+            element.classList.add('is-danger');
+            erroredFields[name] = `Exceeds ${field.max_length} character limit`;
+        }
+    }
+
+    // Each keyword is saved as a tag
+    const keywords = metadataElement('keywords').value.split(',').map((k) => k.trim()).filter((k) => k);
+    if (maxKeywords && keywords.length > maxKeywords) {
+        metadataElement('keywords').classList.add('is-danger');
+        erroredFields['metadata-keywords'] = `Provide at most ${maxKeywords} keywords`;
+    } else if (maxKeywordLength && keywords.some((k) => k.length > maxKeywordLength)) {
+        metadataElement('keywords').classList.add('is-danger');
+        erroredFields['metadata-keywords'] = `Each keyword must be ${maxKeywordLength} characters or fewer`;
+    }
+
+    // Parts of these values are saved in their own, narrower database columns (GitHub #1323)
+    const partAfterPrefix = (value) => value.slice(value.indexOf(':') + 1).trim();
+
+    const referenceAnnotation = getMetadataValue('reference_annot_id').trim();
+    if (annotationReleaseMaxLength && !erroredFields['metadata-reference-annot-id'] && referenceAnnotation.includes(':')
+        && partAfterPrefix(referenceAnnotation).length > annotationReleaseMaxLength) {
+        metadataElement('reference_annot_id').classList.add('is-danger');
+        erroredFields['metadata-reference-annot-id'] = `The version after the source must be ${annotationReleaseMaxLength} characters or fewer`;
+    }
+
+    // GEO accessions may be given without the "GEO:" prefix
+    const repositoryAccession = getMetadataValue('repository_accession').trim();
+    if (geoIdMaxLength && !erroredFields['metadata-repository-accession'] && /^(GEO:|GSE)/i.test(repositoryAccession)
+        && partAfterPrefix(repositoryAccession).length > geoIdMaxLength) {
+        metadataElement('repository_accession').classList.add('is-danger');
+        erroredFields['metadata-repository-accession'] = `GEO accessions must be ${geoIdMaxLength} characters or fewer`;
     }
 
     // Check that the personal data affirmation checkbox is checked
@@ -1228,34 +1835,6 @@ const validateMetadataForm = () => {
         erroredFields['metadata-no-pii'] = 'You must affirm that the dataset contains no personally identifiable information';
     } else {
         document.getElementsByName('metadata-no-pii')[0].classList.remove('is-danger');
-    }
-
-    // Check SQL length limitations
-    const fieldCharacterLimits = {
-        'metadata-title': 255,
-        'metadata-summary': 65535,
-        'metadata-annotation-source': 20,
-        //'metadata-annotation-version': int,
-        'metadata-contact-name': 100,
-        'metadata-contact-email': 100,
-        'metadata-contact-institute': 255,
-        'metadata-platform-id': 255,
-        'metadata-instrument': 255,
-        'metadata-library-selection': 255,
-        'metadata-library-source': 255,
-        'metadata-geo-id': 50,
-        'metadata-library-strategy': 65535,
-        'metadata-pubmed-id': 20
-    };
-
-    for (const field in fieldCharacterLimits) {
-        const element = document.getElementsByName(field)[0];
-        if (element.value.length > fieldCharacterLimits[field]) {
-            element.classList.add('is-danger');
-            erroredFields[field] = `Exceeds ${fieldCharacterLimits[field]} character limit`;
-        } else {
-            element.classList.remove('is-danger');
-        }
     }
 
     return erroredFields;
@@ -1270,7 +1849,7 @@ const adjustUIForGosling = () => {
     // Gosling has special uploader
     if (datasetFormat === "gosling") {
         document.getElementById("dataset-upload-c").classList.add("is-hidden");
-        document.getElementById("dataset-upload-status").classList.add("is-hidden");
+        hideDatasetUploadStatus();
         document.getElementById("dataset-curate-div").classList.add("is-hidden");
 
         document.getElementById("step-build-trackhub").classList.remove("is-hidden");
@@ -1282,7 +1861,7 @@ const adjustUIForGosling = () => {
         return;
     }
     document.getElementById("dataset-upload-c").classList.remove("is-hidden");
-    document.getElementById("dataset-upload-status").classList.remove("is-hidden");
+    hideDatasetUploadStatus();
     document.getElementById("dataset-curate-div").classList.remove("is-hidden");
 
     document.getElementById("step-build-trackhub").classList.add("is-hidden");
@@ -1364,6 +1943,12 @@ const initPage = () => {
 
 await initCommonUI();
 await initPage();
+await loadMetadataFields();
+toggleMicroarrayFields();
+toggleSpatialLogHelp();
+loadPiNameOptions();   // not awaited; the form doesn't need the suggestions to load
+loadMethodOptions();
+loadDeviceOptions();
 
 /* --- Event listeners --- */
 
@@ -1385,6 +1970,19 @@ document.getElementById('new-submission-toggle').addEventListener('click', (even
 document.getElementById('dataset-processing-submit').addEventListener('click', (event) => {
     event.preventDefault();
     stepTo('post-process-dataset');
+});
+
+// Marking an ambiguous column categorical or continuous changes which columns can be the primary variable
+document.getElementById('ambiguous-cols-review-c').addEventListener('change', refreshPrimaryVariableOptions);
+
+document.getElementById('dataset-processing-retry').addEventListener('click', (event) => {
+    event.preventDefault();
+    retryUpload();
+});
+
+document.getElementById('dataset-upload-back').addEventListener('click', (event) => {
+    event.preventDefault();
+    backToMetadata();
 });
 
 document.getElementById('dataset-post-processing-submit').addEventListener('click', (event) => {
@@ -1416,20 +2014,7 @@ document.getElementById('metadata-form-submit').addEventListener('click', (event
         return;
 
     }
-    const erroredFieldsUl = document.getElementById('errored-field-list');
-    erroredFieldsUl.innerHTML = '';
-
-    // iterate over the errored fields and display them
-    for (const field in erroredFields) {
-        const fieldLabel = prettifyMetadataFieldName(field);
-        const fieldMsg = erroredFields[field];
-
-        const li = document.createElement('li');
-        li.textContent = `${fieldLabel}: ${fieldMsg}`;
-        erroredFieldsUl.appendChild(li);
-    };
-
-    document.getElementById('errored-field-list-c').classList.remove('is-hidden');
+    showMetadataFormErrors(erroredFields);
 });
 
 document.getElementById('dataset-file-input').addEventListener('change', (event) => {
@@ -1517,16 +2102,14 @@ document.getElementById('dataset-upload-submit').addEventListener('click', (even
     event.preventDefault();
     // make sure they chose a format (sanity check)
     if (!datasetFormat) {
-        document.getElementById('dataset-upload-status-message').textContent = 'Please choose a format above first.';
-        document.getElementById('dataset-upload-status').classList.remove('is-hidden');
+        showDatasetUploadStatus('Please choose a format above first.', 'error');
         return;
     }
 
     if (datasetFormat === "spatial") {
         const spatialFormatSelect = document.getElementById('select-spatial-platform');
         if (spatialFormatSelect.value === '') {
-            document.getElementById('dataset-upload-status-message').textContent = 'Please choose a spatial platform above first.';
-            document.getElementById('dataset-upload-status').classList.remove('is-hidden');
+            showDatasetUploadStatus('Please choose a spatial platform above first.', 'error');
             return;
         }
         spatialFormat = spatialFormatSelect.value;
@@ -1538,7 +2121,7 @@ document.getElementById('dataset-upload-submit').addEventListener('click', (even
     const button = event.currentTarget;
     button.disabled = true;
     button.classList.add('is-loading');
-    document.getElementById('dataset-upload-status').classList.add('is-hidden');
+    hideDatasetUploadStatus();
 
     if (datasetFormat === "gosling") {
         throw new Error("Gosling should be handled separately and should not reach this point. Please contact a gEAR developer.");
@@ -1550,8 +2133,7 @@ document.getElementById('configure-trackhub-submit').addEventListener('click', (
     event.preventDefault();
     // make sure they chose a format (sanity check)
     if (datasetFormat !== "gosling") {
-        document.getElementById('dataset-upload-status-message').textContent = 'Please choose the Gosling format above first.';
-        document.getElementById('dataset-upload-status').classList.remove('is-hidden');
+        showDatasetUploadStatus('Please choose the Gosling format above first.', 'error');
         return;
     }
 
@@ -1561,7 +2143,7 @@ document.getElementById('configure-trackhub-submit').addEventListener('click', (
     const button = event.currentTarget;
     button.disabled = true;
     button.classList.add('is-loading');
-    document.getElementById('dataset-upload-status').classList.add('is-hidden');
+    hideDatasetUploadStatus();
 
     buildTrackhub();
 });
@@ -1570,8 +2152,7 @@ document.getElementById("build-trackhub-submit").addEventListener("click", async
     event.preventDefault();
 
     if (!hubContainer || !trackContainer) {
-        document.getElementById('dataset-upload-status-message').textContent = 'Error: Hub and track information not found. Please try again.';
-        document.getElementById('dataset-upload-status').classList.remove('is-hidden');
+        showDatasetUploadStatus('Error: Hub and track information not found. Please try again.', 'error');
         return;
     }
 
@@ -1607,7 +2188,17 @@ document.getElementById('metadata-geo-lookup').addEventListener('click', (event)
     const getData = getGeoData();
 });
 
-document.getElementsByName('metadata-dataset-type')[0].addEventListener('change', (e) => {
+document.getElementById('metadata-device-search').addEventListener('change', resolveDevice);
+
+document.getElementById('metadata-pi-name-use-contact').addEventListener('click', (e) => {
+    e.preventDefault();
+    setMetadataValue('pi_name', getMetadataValue('contact_name').trim());
+});
+
+metadataElement('dataset_type').addEventListener('change', (e) => {
+    toggleMicroarrayFields();
+    toggleSpatialLogHelp();
+    updateConditionalRequiredMarkers();
     document.getElementById("btn-spatial-format-selector").disabled = true;
     if (e.target.value === 'spatial') {
         document.getElementById("btn-spatial-format-selector").disabled = false;

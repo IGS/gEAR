@@ -28,6 +28,7 @@ from flask import abort, request
 from flask_restful import Resource, inputs, reqparse
 from gear.analysis import SpatialAnalysis, get_analysis
 from gear.orthology import get_ortholog_file, map_dataframe_genes
+from gear.utils.gene_mapping import var_is_indexed_on_gene_symbols
 from gear.utils.job_coordination import release_lock_file, try_acquire_lock_file
 from gear.utils.resource_limits import catch_memory_error
 import google.auth.transport.requests
@@ -53,7 +54,27 @@ JOB_STATUS_DIR = Path(PROJECTIONS_BASE_DIR).joinpath("job_status")
 CHUNK_OUTPUTS_DIR = Path(PROJECTIONS_BASE_DIR).joinpath("chunk_outputs")
 PROJECTIONS_JSON_BASENAME = "projections.json"
 
+# Job status error for a RabbitMQ failure; the exception (which can name the queue host) goes to the server log
+QUEUE_ERROR = "Could not queue the projection job."
+
 ANNOTATION_TYPE = "ensembl"  # NOTE: This will change in the future to be varied.
+
+# Gene list rows can hold several candidate IDs for one gene (from different annotation releases,
+# or orthologs). This column names the gene each row came from, so only one row per gene is kept
+# once the rows are matched to the dataset (#1416). It is dropped before the data goes to projectR.
+SOURCE_GENE_COLUMN = "source_gene"
+
+UNWEIGHTED_GENES_QUERY = """
+    SELECT ensembl_id, gene_symbol, ensembl_release
+      FROM gene
+     WHERE organism_id = %s AND ensembl_id IS NOT NULL AND gene_symbol IN ({placeholders})
+"""
+
+GENE_LIST_ID_SYMBOLS_QUERY = """
+    SELECT DISTINCT ensembl_id, gene_symbol
+      FROM gene
+     WHERE organism_id = %s AND gene_symbol IS NOT NULL AND ensembl_id IN ({placeholders})
+"""
 
 # limit of asynchronous tasks that can happen at a time
 # I am setting this slightly under the "MaxKeepAliveRequests" in apache.conf
@@ -284,26 +305,89 @@ def create_new_uuid(*args) -> uuid.UUID:
     return uuid.UUID(md5.hexdigest())
 
 
+def index_symbols_on_gene_list_ids(var: pd.DataFrame, gene_list_ids, organism_id: int) -> pd.DataFrame:
+    """
+    For a dataset indexed on gene symbols: return a copy of its var where each symbol that
+    belongs to one of the gene list's IDs is replaced by that ID, so the two can match.
+
+    The gene list's IDs come from whichever annotation release (or orthology map) it was built
+    from, and the dataset's own release is unknown, so the symbols are matched to the list's
+    IDs rather than to a whole release. Symbols are compared case-insensitively. When several
+    of the list's IDs share a symbol, the first in gene_list_ids wins, as the list is already
+    in order of preference. Other rows keep their symbol. The dataset file is not changed.
+    """
+    gene_list_ids = list(dict.fromkeys(str(gene_id) for gene_id in gene_list_ids))
+    if not gene_list_ids:
+        return var
+
+    placeholders = ", ".join(["%s"] * len(gene_list_ids))
+    cnx = geardb.Connection()
+    cursor = cnx.get_cursor()
+    try:
+        cursor.execute(GENE_LIST_ID_SYMBOLS_QUERY.format(placeholders=placeholders), (organism_id, *gene_list_ids))
+        symbols_by_id = dict()
+        for gene_id, gene_symbol in cursor:
+            symbols_by_id.setdefault(gene_id, []).append(gene_symbol)
+    finally:
+        cursor.close()
+        cnx.close()
+
+    id_by_symbol = dict()
+    for gene_id in gene_list_ids:
+        for gene_symbol in symbols_by_id.get(gene_id, []):
+            id_by_symbol.setdefault(gene_symbol.upper(), gene_id)
+
+    # Each ID replaces one symbol only, so the index stays unique
+    new_index = []
+    for gene_symbol in var.index.astype(str):
+        gene_id = id_by_symbol.pop(gene_symbol.upper(), None)
+        new_index.append(gene_id if gene_id is not None else gene_symbol)
+
+    var = var.copy()
+    var.index = pd.Index(new_index, name=var.index.name)
+    return var
+
+
 def create_unweighted_loading_df(genecart: geardb.GeneCart) -> pd.DataFrame:
     """
     Build a loading dataframe from an unweighted gene cart, giving each gene a weight of 1.
+
+    A gene symbol can have a different ID in each annotation release loaded in gEAR (Ensembl
+    releases, or GenBank loads holding NCBI Gene IDs), and a dataset uses the IDs of the release
+    it was built on. So every candidate ID of each symbol is returned, newest release first (then
+    highest ID), with the symbol in SOURCE_GENE_COLUMN. projectr_callback keeps the first candidate the dataset
+    has (#1416).
+
+    All symbols are looked up in one query.
     """
-    # Now convert into a GeneCollection to get the Ensembl IDs (which will be the unique identifiers)
-    gene_collection = geardb.GeneCollection()
     genecart.get_genes()
-    gene_collection.get_by_gene_symbol(
-        gene_symbol=" ".join(genecart.genes),
-        exact=True,
-        organism_id=genecart.organism_id,
-    )
+    symbols = list(dict.fromkeys(genecart.genes))
+    columns = ["dataRowNames", "gene_sym", "unweighted", SOURCE_GENE_COLUMN]
+    if not symbols:
+        return pd.DataFrame(columns=columns)
 
-    # TODO: Need to filter by organism
+    conn = geardb.Connection()
+    cursor = conn.get_cursor()
+    try:
+        qry = UNWEIGHTED_GENES_QUERY.format(placeholders=", ".join(["%s"] * len(symbols)))
+        cursor.execute(qry, (genecart.organism_id, *symbols))
+        rows = cursor.fetchall()
+    finally:
+        cursor.close()
+        conn.close()
 
-    loading_data = (
-        {"dataRowNames": gene.ensembl_id, "gene_sym": gene.gene_symbol, "unweighted": 1}
-        for gene in gene_collection.genes
-    )
-    return pd.DataFrame(loading_data)
+    genes_df = pd.DataFrame(rows, columns=["dataRowNames", "gene_sym", "ensembl_release"])
+    # Symbols match case-insensitively in MySQL, so group a symbol's candidates the same way
+    genes_df[SOURCE_GENE_COLUMN] = genes_df["gene_sym"].str.lower()
+    genes_df["unweighted"] = 1
+
+    # Newest release first within each symbol; an ID found in several releases is listed once.
+    # A symbol can have several IDs in one release (alt-haplotype or patch copies), so break ties
+    # by highest ID, as the orthology maps do, rather than by database row order.
+    genes_df = genes_df.sort_values(["ensembl_release", "dataRowNames"], ascending=False, kind="stable")
+    genes_df = genes_df.drop_duplicates(subset=[SOURCE_GENE_COLUMN, "dataRowNames"])
+
+    return genes_df[columns].reset_index(drop=True)
 
 
 def create_weighted_loading_df(genecart_id: str) -> pd.DataFrame:
@@ -335,6 +419,10 @@ def chunk_dataframe(df: pd.DataFrame, chunk_size: int):
 
     for idx, index_slice in enumerate(index_slices):
         yield idx, df.iloc[:, list(index_slice)]
+
+class ProjectionError(Exception):
+    """A projection setup problem whose message is written for the user and goes into the job status."""
+
 
 def init_job_status(projection_id: str) -> dict:
     """
@@ -658,11 +746,12 @@ def projectr_callback(
             if scope == "unweighted-list"
             else create_weighted_loading_df(genecart_id)
         )
-    except Exception as e:
+    except Exception:
+        # The exception text can name the gene list file's path, so it goes to the server log only
         traceback.print_exc(file=sys.stderr)
         release_lock_file(lock_fh, lockfile)
         status["status"] = "failed"
-        status["error"] = str(e)
+        status["error"] = "Could not read the gene list for this projection."
         write_projection_status(JOB_STATUS_FILE, status)
         return status
 
@@ -681,25 +770,29 @@ def projectr_callback(
 
     loading_df = loading_df.set_index("dataRowNames")
 
+    # Weighted lists have one row per gene, already identified by the row's ID
+    if SOURCE_GENE_COLUMN not in loading_df.columns:
+        loading_df[SOURCE_GENE_COLUMN] = loading_df.index
+
     # If cross-species, remap the genecart genes to the orthologous genes for the dataset's organism
     try:
         # Get the organism ID associated with the dataset.
         ds = geardb.get_dataset_by_id(dataset_id)
         if not ds:
-            raise Exception(
+            raise ProjectionError(
                 "Dataset not found in database. Please contact a gEAR admin."
             )
 
         # Both the genecart and dataset need to have organism IDs, which should have happened at upload time
         if not genecart.organism_id:
-            raise Exception(
+            raise ProjectionError(
                 "Gene cart {} does not have an organism ID. Please contact a gEAR admin.".format(
                     genecart_id
                 )
             )
 
         if not ds.organism_id:
-            raise Exception(
+            raise ProjectionError(
                 "Dataset {} does not have an organism ID. Please contact a gEAR admin.".format(
                     dataset_id
                 )
@@ -710,7 +803,7 @@ def projectr_callback(
                 str(genecart.organism_id), str(ds.organism_id), ANNOTATION_TYPE
             )
             if ortholog_file is None:
-                raise Exception(
+                raise ProjectionError(
                     "Could not find an orthologous mapping file between the gene list organism and the dataset organism."
                 )
             loading_df = map_dataframe_genes(loading_df, ortholog_file)
@@ -719,7 +812,8 @@ def projectr_callback(
         release_lock_file(lock_fh, lockfile)
         status["status"] = "failed"
         status["success"] = -1
-        status["error"] = str(e)
+        # Only ProjectionError messages are meant for the user; anything else can name server paths
+        status["error"] = str(e) if isinstance(e, ProjectionError) else "Could not map the gene list to the dataset's organism."
         write_projection_status(JOB_STATUS_FILE, status)
         return status
 
@@ -727,8 +821,11 @@ def projectr_callback(
     status["status"] = "running"
     write_projection_status(JOB_STATUS_FILE, status)
 
-    # Drop duplicate unique identifiers. This may happen if two unweighted gene cart genes point to the same Ensembl ID in the db
+    # Drop duplicate unique identifiers. This may happen if two genelist genes point to the same ID
     loading_df = loading_df[~loading_df.index.duplicated(keep="first")]
+
+    # Rows are candidate IDs; count the gene list's genes, not the candidates
+    num_loading_genes = loading_df[SOURCE_GENE_COLUMN].nunique()
 
     is_spatial = ds.dtype == "spatial"
 
@@ -773,9 +870,30 @@ def projectr_callback(
         )
 
     num_target_genes = adata.shape[1]
-    num_loading_genes = loading_df.shape[0]
 
-    # Perform overlap to see if there are overlaps between genes from both dataframes
+    # Some older datasets are indexed on gene symbols. Swap in the gene list's IDs for their
+    # symbols, in memory only (the dataset file is not changed), so the two can match.
+    if var_is_indexed_on_gene_symbols(adata.var):
+        try:
+            adata.var = index_symbols_on_gene_list_ids(adata.var, loading_df.index, ds.organism_id)
+        except Exception:
+            # The lookup failed: match on the symbols, which finds no common genes
+            traceback.print_exc(file=sys.stderr)
+
+    # Keep the gene list rows whose ID the dataset has, then one row per gene list gene: the
+    # rows are already in order of preference (newest release, or most orthology algorithms)
+    loading_df = loading_df[loading_df.index.isin(adata.var.index)]
+    duplicate_candidates = loading_df[SOURCE_GENE_COLUMN].duplicated(keep="first")
+    if duplicate_candidates.any():
+        print(
+            "INFO: {} gene list genes matched more than one dataset gene; kept the first match of each".format(
+                loading_df.loc[duplicate_candidates, SOURCE_GENE_COLUMN].nunique()
+            ),
+            file=sys.stderr,
+        )
+    loading_df = loading_df[~duplicate_candidates].drop(columns=SOURCE_GENE_COLUMN)
+
+    # This "intersection" does no more filtering but puts adata.var in the same sort order as the loading_df.
     index_intersection = adata.var.index.intersection(loading_df.index)
     intersection_size = index_intersection.size
 
@@ -1418,9 +1536,9 @@ class ProjectR(Resource):
                 connection = gearqueue.Connection(
                     host=host, publisher_or_consumer="publisher"
                 )
-            except Exception as e:
+            except Exception:
                 status["status"] = "failed"
-                status["error"] = str(e)
+                status["error"] = QUEUE_ERROR
                 traceback.print_exc(file=sys.stderr)
                 return status
 
@@ -1455,9 +1573,9 @@ class ProjectR(Resource):
 
                     status["result"] = {"projection_id": projection_id}
                     return status
-                except Exception as e:
+                except Exception:
                     status["status"] = "failed"
-                    status["error"] = str(e)
+                    status["error"] = QUEUE_ERROR
                     traceback.print_exc(file=sys.stderr)
                     write_projection_status(JOB_STATUS_FILE, status)
                     return status

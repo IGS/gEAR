@@ -55,7 +55,7 @@ tags:
 - name: Uploads
   description: 'CGI: dataset uploader'
 - name: Search
-  description: 'CGI: search'
+  description: 'REST and CGI: search'
 - name: Misc
   description: 'CGI: everything else'
 paths:
@@ -82,8 +82,8 @@ paths:
         '200':
           description: '{"success": 1} on success. Validation errors return success 0 ("PCs must be a comma-separated
             list of integers" when pcs is missing or has a non-integer entry, "Number of PCs must between 2 and 5",
-            "Missing dataset_id", "Invalid dataset_id"); load or plot errors return success -1 with the exception
-            text.'
+            "Missing dataset_id", "Invalid dataset_id"); load or plot errors return success -1 with "Could not load
+            this dataset." or "Could not plot the PCA loadings." (the traceback goes to the server log).'
           content:
             application/json:
               schema:
@@ -185,7 +185,7 @@ paths:
       responses:
         '200':
           description: Observation metadata summary. Errors return HTTP 200 with success -1 ("No dataset found with
-            that ID", "No dataset file found.", or the exception text).
+            that ID", "No dataset file found.", or "Encountered an issue with loading the AnnData object").
           content:
             application/json:
               schema:
@@ -203,7 +203,8 @@ paths:
                       items:
                         type: string
                       description: obs columns, plus X_tsne_1/2, X_umap_1/2, X_pca_1/2 when present in obsm; excludes
-                        replicate, BioRep, TechRep and time_point_order.
+                        replicate, BioRep, TechRep, time_point_order and columns holding only missing value words
+                        like "not applicable" or "N/A".
                     obs_levels:
                       type: object
                       additionalProperties:
@@ -231,7 +232,8 @@ paths:
       tags:
       - H5AD
       summary: Count observations per category for each categorical obs column, optionally filtered.
-      description: Returns per-category counts for every categorical obs column (excluding replicate and *_colors).
+      description: Returns per-category counts for every categorical obs column (excluding replicate, *_colors and
+        columns holding only missing value words like "not applicable" or "N/A").
         Categories with zero observations are kept and "nan" is renamed "Data not available". Filters on non-categorical
         columns are ignored. Called by apiCallsMixin.fetchAggregations in www/js/common.v2.js.
       security:
@@ -258,7 +260,7 @@ paths:
       responses:
         '200':
           description: 'Aggregations. Errors return HTTP 200 with success -1 ("No dataset found with that ID", "No
-            dataset file found.", or the exception text; the latter two include aggregations: []).'
+            dataset file found.", or "Could not load this dataset."; the latter two include aggregations: []).'
           content:
             application/json:
               schema:
@@ -368,7 +370,7 @@ paths:
       responses:
         '200':
           description: 'Flat availability map (no success key). Errors return HTTP 200 with success -1: dataset
-            not found, file not found, exception text, or no obs columns (unless the dataset is svg-expression with
+            not found, file not found, "Could not load this dataset.", or no obs columns (unless the dataset is svg-expression with
             an uploaded SVG, in which case the map is returned).'
           content:
             application/json:
@@ -421,16 +423,34 @@ paths:
         description: Dataset ID.
         schema:
           type: string
-      - name: analysis
+      - name: analysis_id
         in: query
         required: false
         description: Analysis ID; omit for the primary dataset.
         schema:
           type: string
+      - name: analysis
+        in: query
+        required: false
+        description: Older name for analysis_id, still accepted.
+        schema:
+          type: string
+      - name: format
+        in: query
+        required: false
+        description: '"json" (default) or "text". Text returns unique symbols, one per line, sorted
+          case-insensitively, without missing symbols; its errors are plain text with HTTP 404 (dataset or file not
+          found) or 400 (any other load error).'
+        schema:
+          type: string
+          enum:
+          - json
+          - text
       responses:
         '200':
           description: Gene symbols. Errors return HTTP 200 with success -1 ("No dataset found with that ID", "No
-            file found for this dataset", or the exception text).
+            file found for this dataset", or "Could not load the genes for this dataset." for any other load error,
+            whose details go to the server log only).
           content:
             application/json:
               schema:
@@ -446,6 +466,10 @@ paths:
                         type: string
                       description: All gene symbols in var.
                 - $ref: '#/components/schemas/ApiErrorResponse'
+            text/plain:
+              schema:
+                type: string
+                description: With format=text, unique gene symbols, one per line.
         '500':
           description: Unhandled exception (e.g. var has no gene_symbol column).
           content:
@@ -478,7 +502,7 @@ paths:
       responses:
         '200':
           description: 'Flat availability map (no success key). Errors return HTTP 200 with success -1: dataset
-            not found, file not found, exception text, or no categorical columns.'
+            not found, file not found, "Could not load this dataset.", or no categorical columns.'
           content:
             application/json:
               schema:
@@ -581,8 +605,8 @@ paths:
                     description: Input symbol to list of dataset gene symbols.
         '400':
           description: '{"error": ...} for invalid/empty JSON body, no gene symbols, dataset not found, or dataset
-            without an organism; {"success": -1, "message": ...} when the dataset file cannot be loaded or lacks
-            a gene_symbol column.'
+            without an organism; {"success": -1, "message": ...} when the dataset file cannot be loaded ("No dataset
+            file found." or "Could not load this dataset.") or lacks a gene_symbol column.'
           content:
             application/json:
               schema:
@@ -770,6 +794,115 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiUploadStatusError'
+  /api/import/dataset/{share_uid}/reset:
+    post:
+      operationId: resetDatasetUpload
+      tags:
+      - Import
+      summary: Clear a failed upload so a corrected file can be uploaded to the same submission (#1400).
+      description: Removes everything in the user's staging folder (www/uploads/files/<session_id>/<share_uid>/) except
+        metadata.json, which loses the keys processing writes (questionable_obs_columns, obs_dtype_reviewed,
+        primary_variable_candidates, ontology_terms, sample_metadata_warnings). Only for an upload whose status.json
+        is "error" or "uploaded" (or missing), whose metadata.json owner_id is the user, and that no worker is
+        processing (the job's .job.lock is free). Called by www/js/upload_dataset.js ("Upload a corrected file").
+      security:
+      - gearSessionCookie: []
+      parameters:
+      - name: share_uid
+        in: path
+        required: true
+        description: Upload share UID. Must contain only letters, digits, "_" and "-".
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The previous upload was cleared.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+        '400':
+          description: Invalid share ID.
+          content: &resetProblem
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  problem:
+                    type: string
+        '401':
+          description: Session cookie missing, malformed or unknown.
+          content: *resetProblem
+        '403':
+          description: The upload's metadata.json names another owner.
+          content: *resetProblem
+        '404':
+          description: No upload (metadata.json) with this share UID in the user's session.
+          content: *resetProblem
+        '409':
+          description: The upload is queued, processing or complete, or a worker holds its job lock.
+          content: *resetProblem
+        '500':
+          description: The metadata could not be read, or the files could not be removed.
+          content: *resetProblem
+  /api/import/dataset/{share_uid}/metadata:
+    get:
+      operationId: getDatasetUploadMetadata
+      tags:
+      - Import
+      summary: Return the metadata saved for an upload in progress, to fill in the metadata form again (#1400).
+      description: Reads metadata.json in the user's staging folder (www/uploads/files/<session_id>/<share_uid>/) and
+        returns the metadata template's fields (lib/gear/metadata_fields.py) as saved by store_expression_metadata.cgi,
+        plus whether the PII statement was affirmed. The owner and the uploader's bookkeeping (dataset_uid,
+        dataset_format, perform_primary_analysis, keys written by processing, ...) are left out. Only for the upload's
+        owner (owner_id in metadata.json). Called by www/js/upload_dataset.js ("Back to metadata").
+      security:
+      - gearSessionCookie: []
+      parameters:
+      - name: share_uid
+        in: path
+        required: true
+        description: Upload share UID. Must contain only letters, digits, "_" and "-".
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The saved metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  metadata:
+                    type: object
+                    description: Template field name -> saved value. Fields missing from metadata.json are left out.
+                    additionalProperties: true
+                  user_pii_affirmed:
+                    type: boolean
+        '400':
+          description: Invalid share ID.
+          content: *resetProblem
+        '401':
+          description: Session cookie missing, malformed or unknown.
+          content: *resetProblem
+        '403':
+          description: The upload's metadata.json names another owner.
+          content: *resetProblem
+        '404':
+          description: No upload (metadata.json) with this share UID in the user's session.
+          content: *resetProblem
+        '500':
+          description: The metadata could not be read.
+          content: *resetProblem
   /api/import/trackhub/{share_uid}/copy:
     post:
       operationId: copyTrackHub
@@ -856,7 +989,8 @@ paths:
                 $ref: '#/components/schemas/ApiTrackHubCopyResult'
         '500':
           description: 'Domain URL not configured, synchronous processing failed, queue connection/publish error
-            ("Error processing track hub: ..."), or an unhandled exception.'
+            ("Could not queue the track hub for processing."; the error goes to the server log), or an unhandled
+            exception.'
           content:
             application/json:
               schema:
@@ -892,8 +1026,8 @@ paths:
           description: 'Plotly figure and echoed settings. With return_image=true the body is instead {success,
             message, image, image_format: "pdf"}. Errors are also returned with HTTP 200 and success -1: no JSON
             body, missing gene symbol, dataset or h5ad not found, an axis/color/facet/label column missing from
-            obs, gene not found, missing gene_symbol column, PlotError, or any other exception while plotting ("Encountered
-            error: ..."). Some early errors return only {success, message}; later ones return the full echoed-settings
+            obs, gene not found, missing gene_symbol column, PlotError, any other load error ("Could not load this
+            dataset."), or any other exception while plotting ("Could not build this plot."). Some early errors return only {success, message}; later ones return the full echoed-settings
             object with plot_json null.'
           content:
             application/json:
@@ -1062,7 +1196,11 @@ paths:
       - Plots
       summary: Build a multi-gene Plotly figure (dotplot, heatmap, mg_violin, volcano, quadrant).
       description: Builds a multi-gene Plotly figure using gear.mg_plotting. Wrapped in @catch_memory_error, so
-        a MemoryError returns HTTP 500. Called by apiCallsMixin.fetchMgPlotlyData in www/js/common.v2.js.
+        a MemoryError returns HTTP 500. Called by apiCallsMixin.fetchMgPlotlyData in www/js/common.v2.js. Expression
+        is plotted on the dataset's stored log scale (dataset.log_transformation; the old hardcoded log10 list
+        only when that is NULL) and unlogged values are log2(x+1)-transformed; titles name the scale. Volcano and
+        quadrant tests convert logged values to natural log for diffxpy, so their log2 fold changes are correct
+        (#1385).
       security:
       - gearSessionCookie: []
       parameters:
@@ -1080,8 +1218,10 @@ paths:
               $ref: '#/components/schemas/ApiMgPlotlyDataRequest'
       responses:
         '200':
-          description: '{success, message, plot_json}, or {success, message, image, image_format: "pdf"} when return_image
-            is set. success is 1, or 2 when a warning is in message (duplicate Ensembl IDs, quadrant genes filtered
+          description: '{success, message, plot_json, expression_scale}, or {success, message, image, image_format: "pdf",
+            expression_scale} when return_image is set. expression_scale (ApiExpressionScale) names the scale of a
+            dotplot, heatmap or mg_violin and is null for volcano, quadrant and projections; unlogged values are
+            log2(x+1)-transformed by those plots, so their scale is an applied log2 (#1406). success is 1, or 2 when a warning is in message (duplicate Ensembl IDs, quadrant genes filtered
             out). Quirk: when some requested genes are not found, gear.mg_plotting.create_dataframe_gene_mask sets
             `success = 2,` (a tuple), so success serializes as [2]. Errors return HTTP 200 with success -1: no JSON
             body, dataset/file not found, no categorical obs columns, no genes for dotplot/heatmap/mg_violin, fewer
@@ -1099,7 +1239,7 @@ paths:
             application/json:
               schema:
                 oneOf:
-                - $ref: '#/components/schemas/ApiPlotJsonResponse'
+                - $ref: '#/components/schemas/ApiMgPlotlyDataResponse'
                 - $ref: '#/components/schemas/ApiImageResponse'
                 - $ref: '#/components/schemas/ApiErrorResponse'
         '500':
@@ -1136,14 +1276,14 @@ paths:
               $ref: '#/components/schemas/ApiMgTsneDataRequest'
       responses:
         '200':
-          description: '{success, message, image, image_format} as for /tsne. Errors (including an unknown plot_type,
+          description: '{success, message, image, image_format, expression_scale} as for /tsne. Errors (including an unknown plot_type,
             and a stale order or obs_filters key, whose message ends in "Please update curation.") return HTTP 200 with
             success -1.'
           content:
             application/json:
               schema:
                 oneOf:
-                - $ref: '#/components/schemas/ApiImageResponse'
+                - $ref: '#/components/schemas/ApiTsneImageResponse'
                 - $ref: '#/components/schemas/ApiErrorResponse'
         '400':
           description: reqparse type validation failure (bundle_errors).
@@ -1193,80 +1333,6 @@ paths:
                 - $ref: '#/components/schemas/ApiErrorResponse'
         '500':
           description: Unhandled exception.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiMessageError'
-  /api/plot/{dataset_id}/spatial_scanpy:
-    post:
-      operationId: getSpatialScanpyData
-      tags:
-      - Plots
-      summary: Render a spatial comparison figure (spatial, UMAP and violin plots) as a base64 image.
-      description: Loads a spatial analysis, runs filter_cells(min_genes=200), normalize_total, log1p, PCA, neighbors
-        and UMAP, and renders a comparison figure for the requested genes. Called by apiCallsMixin.fetchSpatialScanpyImage
-        in www/js/common.v2.js.
-      security:
-      - gearSessionCookie: []
-      parameters:
-      - name: dataset_id
-        in: path
-        required: true
-        description: Dataset ID.
-        schema:
-          type: string
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-              - gene_symbols
-              properties:
-                gene_symbols:
-                  type: array
-                  items:
-                    type: string
-                  description: Genes to plot (matched case-insensitively; unknown genes are dropped).
-                analysis:
-                  $ref: '#/components/schemas/ApiAnalysisRef'
-                projection_id:
-                  type: string
-                  nullable: true
-                  description: projectR projection ID.
-                colorblind_mode:
-                  type: boolean
-                  default: false
-                  description: Use colorblind-friendly palettes.
-                high_dpi:
-                  type: boolean
-                  default: false
-                  description: Save as PNG at higher dpi instead of WebP.
-      responses:
-        '200':
-          description: '{success, message, image}. The image is base64 WebP, or PNG when high_dpi is true; no image_format
-            key is returned. Errors return HTTP 200 with success -1 (no gene symbols, "Could not create dataset
-            object using analysis.", projection PlotError).'
-          content:
-            application/json:
-              schema:
-                oneOf:
-                - type: object
-                  properties:
-                    success:
-                      type: integer
-                      description: 1 on success.
-                    message:
-                      type: string
-                      description: Always empty on success.
-                    image:
-                      type: string
-                      format: byte
-                      description: Base64-encoded WebP or PNG.
-                - $ref: '#/components/schemas/ApiErrorResponse'
-        '500':
-          description: Unhandled exception (e.g. no JSON body, since req.get is called on None).
           content:
             application/json:
               schema:
@@ -1342,11 +1408,13 @@ paths:
                   description: Initial view range.
       responses:
         '200':
-          description: '{script, success, message}. On failure success is 0, script is null and message holds the
+          description: '{script, success, message}, plus expression_scale on success. On failure success is 0,
+            script is null and message holds the
             error ("No JSON body provided in the request.", "Invalid dataset ID." / "Invalid projection ID." when
             the ID is not a plain file name (changed by secure_filename), "Request needs a gene symbol.", "Invalid
-            gene symbol." when the cache file name would contain a path separator, "Error preparing data image:
-            ...", "Error preparing data markers: ...", or "... Error generating viewer script: ..."). The ID checks
+            gene symbol." when the cache file name would contain a path separator, "Could not prepare the
+            spatial image for this dataset.", "Could not prepare the spatial data for this gene.", or "... Could not
+            start the spatial viewer."; the errors go to the server log). The ID checks
             run before the cache directory is created.'
           content:
             application/json:
@@ -1366,6 +1434,12 @@ paths:
                   message:
                     type: string
                     description: Informational notes (cache use) or error text.
+                  expression_scale:
+                    allOf:
+                    - $ref: '#/components/schemas/ApiExpressionScale'
+                    description: On success, the scale of the dataset's expression values (#1406); null for a
+                      projection or an unknown scale. Its label is passed to the Panel app as scale_label, which
+                      titles the spatial and UMAP expression colorbars and the violin plot's expression axis.
   /api/plot/{dataset_id}/svg:
     get:
       operationId: getSvgData
@@ -1454,7 +1528,7 @@ paths:
               $ref: '#/components/schemas/ApiTsneDataRequest'
       responses:
         '200':
-          description: '{success, message, image, image_format}. image_format is "webp", "png" when the figure exceeds
+          description: '{success, message, image, image_format, expression_scale}. image_format is "webp", "png" when the figure exceeds
             the 16383 px WebP limit, or "pdf" when high_dpi is true. success is 2 when duplicate genes were deduplicated.
             Errors return HTTP 200 with success -1 (no gene symbol, dataset not found, analysis unavailable, cannot
             load AnnData, projection PlotError, missing gene_symbol column, gene/axis validation failure, unknown
@@ -1465,7 +1539,7 @@ paths:
             application/json:
               schema:
                 oneOf:
-                - $ref: '#/components/schemas/ApiImageResponse'
+                - $ref: '#/components/schemas/ApiTsneImageResponse'
                 - $ref: '#/components/schemas/ApiErrorResponse'
         '400':
           description: reqparse type validation failure (bundle_errors).
@@ -1517,8 +1591,10 @@ paths:
           description: Job status. Failures are reported as status "failed" with the reason in error (still HTTP
             200), e.g. unweighted lists with NMF algorithms, gene list not found/empty, a weighted genecart_id that
             is not a plain file name ("Invalid gene list identifier"), a target dataset with no samples ("The target
-            dataset has no samples to project onto."), analysis unavailable, RabbitMQ connection/publish errors,
-            projectR timeout.
+            dataset has no samples to project onto."), the gene list could not be read ("Could not read the gene list
+            for this projection."), a missing organism or ortholog file, an unexpected ortholog mapping error ("Could
+            not map the gene list to the dataset's organism."), analysis unavailable, RabbitMQ connection/publish
+            errors ("Could not queue the projection job."), projectR timeout. Unexpected errors go to the server log.
           content:
             application/json:
               schema:
@@ -1633,6 +1709,132 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiMessageError'
+  /api/search:
+    get:
+      operationId: unifiedSearch
+      tags:
+      - Search
+      summary: Search datasets, collections, gene lists, study pages, projections and cell-cell analyses.
+      description: The "Search gEAR" page (www/search.html, issue 1383). The searching is in lib/gear/search. Reads
+        the gear_session_id cookie; anonymous callers see public items only. Datasets, gene lists and collections
+        follow gear.search.access, the same rules as search_datasets.cgi and search_gene_carts.cgi. A logged-in
+        user's new keyword search (page 1, keywords different from their latest history entry) is added to their
+        history as unified_search. Called by apiCallsMixin.fetchUnifiedSearch in www/js/common.v2.js.
+      parameters:
+      - name: q
+        in: query
+        description: Keywords. Any term matches; words of 3 or more characters also match as prefixes; quoted text
+          matches only as a phrase (gear.search.fulltext). Empty lists everything the other filters allow.
+        schema:
+          type: string
+      - name: types
+        in: query
+        description: Comma-separated result types (dataset, collection, genelist, study, projection, ccc). Empty, or
+          all six, means every type.
+        schema:
+          type: string
+          example: dataset,genelist
+      - name: organism_ids
+        in: query
+        description: Comma-separated organism IDs. Results with no known organism are left out when set.
+        schema:
+          type: string
+      - name: ownership
+        in: query
+        description: Comma-separated ownership filters (yours, shared, group, public). Ignored for anonymous callers.
+          Unrecognized values match nothing. Study pages and unlinked cell-cell analyses count as public.
+        schema:
+          type: string
+      - name: date_added
+        in: query
+        description: Only results added in this period. Collections and cell-cell analyses have no date and are
+          left out when set.
+        schema:
+          type: string
+          enum:
+          - week
+          - month
+          - year
+      - name: sort
+        in: query
+        description: relevance scales each score by the best score of its own type, and ties take turns between
+          types, newest first. Without keywords, relevance is newest first.
+        schema:
+          type: string
+          enum:
+          - relevance
+          - title
+          - date
+          default: relevance
+      - name: page
+        in: query
+        description: Page number, from 1.
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: limit
+        in: query
+        description: Results per page. Values over 100 are lowered to 100.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      responses:
+        '200':
+          description: Search results.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: integer
+                    enum:
+                    - 1
+                  problem:
+                    type: string
+                    description: Always empty on success.
+                  counts:
+                    type: object
+                    description: Matches per type, plus all. The keywords and the other filters apply, but not
+                      types, so every type button can show a count.
+                    properties:
+                      all:
+                        type: integer
+                      dataset:
+                        type: integer
+                      collection:
+                        type: integer
+                      genelist:
+                        type: integer
+                      study:
+                        type: integer
+                      projection:
+                        type: integer
+                      ccc:
+                        type: integer
+                  results:
+                    type: array
+                    description: The requested page of results.
+                    items:
+                      $ref: '#/components/schemas/ApiSearchResult'
+                  pagination:
+                    $ref: '#/components/schemas/Cgi3Pagination'
+        '400':
+          description: 'A bad argument, rejected before any database work (for example "Unknown result type:
+            nonsense" or "Page must be a whole number greater than 0").'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiSearchProblem'
+        '500':
+          description: A searcher failed. The body has a general message; the details go to the server log.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiSearchProblem'
   /cgi/add_display_to_layout.cgi:
     post:
       operationId: cgiAddDisplayToLayout
@@ -1848,11 +2050,13 @@ paths:
       operationId: cgiApplyObsDtypeChoices
       tags:
       - Uploads
-      summary: Apply user-chosen dtypes to flagged obs columns of a staged upload
-      description: Used by the uploader's "Review column types" step. Requires a valid session. Rewrites only the
-        obs of the staged H5AD (or the 'table' group of a spatial Zarr store) under uploads/files/<session_id>/<share_uid>/,
-        then sets obs_dtype_reviewed=true and clears questionable_obs_columns in metadata.json. Errors are returned
-        with HTTP 200 and success 0.
+      summary: Apply user-chosen dtypes to flagged obs columns of a staged upload, and set its primary variable
+      description: Used by the uploader's post-processing review step. Requires a valid session. Rewrites only the
+        obs and uns gear_obs_columns of the staged H5AD (or the 'table' group of a spatial Zarr store) under
+        uploads/files/<session_id>/<share_uid>/. If choices was sent, sets obs_dtype_reviewed=true and clears
+        questionable_obs_columns in metadata.json; if primary_variable was sent, saves it there as primary_variable
+        with primary_variable_reviewed=true. At least one of choices and primary_variable is required. Errors
+        are returned with HTTP 200 and success 0, and nothing is written.
       requestBody:
         required: true
         content:
@@ -1862,7 +2066,6 @@ paths:
               required:
               - session_id
               - share_uid
-              - choices
               properties:
                 session_id:
                   type: string
@@ -1874,6 +2077,10 @@ paths:
                   type: string
                   description: 'JSON object mapping obs column name to ''categorical'' or ''continuous'', e.g. {"replicate":
                     "categorical"}'
+                primary_variable:
+                  type: string
+                  description: The obs column the dataset is mainly about, saved as uns["gear_obs_columns"]["primary_variable"].
+                    Must be categorical once the choices are applied, with at most 30 values. An empty value removes it.
       responses:
         '200':
           description: Result of applying the dtype choices.
@@ -2727,6 +2934,29 @@ paths:
                   reviewed:
                     type: boolean
                     description: metadata.json obs_dtype_reviewed
+                  sample_metadata_warnings:
+                    type: array
+                    items:
+                      type: string
+                    description: metadata.json sample_metadata_warnings
+                  ontology_terms:
+                    type: object
+                    additionalProperties: true
+                    description: metadata.json ontology_terms
+                  primary_variable_candidates:
+                    type: object
+                    additionalProperties: true
+                    description: metadata.json primary_variable_candidates, keyed by obs column (n_unique, sample_values)
+                  primary_variable:
+                    type: string
+                    nullable: true
+                    description: metadata.json primary_variable
+                  primary_variable_reviewed:
+                    type: boolean
+                    description: metadata.json primary_variable_reviewed
+                  primary_variable_max_values:
+                    type: integer
+                    description: The most values a primary variable can have (gear.utils.obs.MAX_CATEGORIES, 30)
   /cgi/get_analysis_image.cgi:
     post:
       operationId: cgiGetAnalysisImage
@@ -2735,7 +2965,9 @@ paths:
       summary: Stream a PNG generated by an analysis step
       description: 'Returns <analysis dir>/figures/<analysis_name>.png (primary analyses are looked up as user_unsaved).
         If the dataset or analysis is missing it returns JSON {success: 0}; if the image is missing it sends Status
-        404 with a plain-text body.'
+        404 with a plain-text body. The PNG comes with Content-Disposition inline; filename="<image name>_<analysis
+        id>.png", so a saved image is named for its plot and analysis (the image name ends in _colorblind for a
+        colorblind copy).'
       requestBody:
         required: true
         content:
@@ -2920,7 +3152,9 @@ paths:
         then applies std-dev/fold-change cutoffs and optional log transform. Errors return HTTP 200 with success
         0 and the text in both `error` and `message` (for example an unknown dataset, invalid JSON, an unknown column,
         or conditions that match no observations). Genes dropped by the log transform are removed from every per-gene
-        list, so all lists stay aligned.
+        list, so all lists stay aligned. If the dataset's stored `log_transformation` says its values are already
+        logged, `log_transformation` in the request is ignored, the means are returned as stored, and each fold change
+        is base ** |mean_x - mean_y| (#1385). Fold changes are always on the linear scale, larger over smaller.
       requestBody:
         required: true
         content:
@@ -2956,7 +3190,8 @@ paths:
                   enum:
                   - '2'
                   - '10'
-                  description: Log base; anything else means none
+                  description: Log base; anything else means none. Ignored for datasets whose values are already logged.
+                    The page sends "raw" for none, and "stored" for an already-logged dataset, whose option it locks.
                 statistical_test:
                   type: string
                   enum:
@@ -3027,6 +3262,18 @@ paths:
                     type: array
                     items:
                       type: string
+                  data_log_base:
+                    type: string
+                    nullable: true
+                    enum:
+                    - e
+                    - '2'
+                    - '10'
+                    - null
+                    description: Log base the dataset's values were stored in (from dataset.log_transformation); null
+                      when they aren't logged or it is unknown
+                  expression_scale:
+                    $ref: '#/components/schemas/ApiExpressionScale'
   /cgi/get_dataset_display.cgi:
     post:
       operationId: cgiGetDatasetDisplay
@@ -3195,7 +3442,7 @@ paths:
                   description: Search scope
                 search_terms:
                   type: string
-                  description: Full-text terms, converted by gear.utils.fulltext.to_boolean_mode_query (a term joined by
+                  description: Full-text terms, converted by gear.search.fulltext.to_boolean_mode_query (a term joined by
                     punctuation or in double quotes matches as a phrase; text with no words lists as if no terms were given). Tags are
                     matched by the whitespace-separated terms as typed.
                 only_types:
@@ -3259,6 +3506,53 @@ paths:
                   default_display_id:
                     type: integer
                     nullable: true
+  /cgi/get_device_suggestions.cgi:
+    post:
+      operationId: cgiGetDeviceSuggestions
+      tags:
+      - Datasets
+      summary: Suggest devices (instruments) for the uploader's metadata form
+      description: Every device suggestion, loaded once by the form and filtered in the browser. Devices already
+        given for public datasets and the user's own come first, most used first, followed by EFO's instruments for Xenium and CosMx (which OBI lacks) and the other OBI devices
+        in the branches gEAR data come from (DNA sequencer, assay array, array scanner, bead array reader,
+        microscope; see DEVICE_BRANCHES in lib/gear/device_search.py), by name. The OBI devices come from EBI OLS4 and are cached in
+        www/cache/ontology/obi_devices.json, refreshed when more than 30 days old; if OLS can't be reached, an older
+        cache is used, or only gEAR's devices are returned. The device root term and obsolete terms are left out.
+        Without a valid session_id only public datasets are used. See lib/gear/device_search.py.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                session_id:
+                  type: string
+      responses:
+        '200':
+          description: Device suggestions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: integer
+                  devices:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          description: Term ID, like OBI:0002630.
+                        label:
+                          type: string
+                        source:
+                          type: string
+                          enum:
+                          - gear
+                          - efo
+                          - obi
   /cgi/get_embedded_tsne_display.cgi:
     post:
       operationId: cgiGetEmbeddedTsneDisplay
@@ -3572,6 +3866,48 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+  /cgi/get_method_suggestions.cgi:
+    post:
+      operationId: cgiGetMethodSuggestions
+      tags:
+      - Datasets
+      summary: List experimental methods already given for datasets (uploader suggestions)
+      description: For each free-text experimental method field, the distinct values from public datasets and
+        the user's own, ignoring case, most used first. Values over 200 characters are left out, and at most 100
+        are returned per field. Without a valid session_id only public datasets are used.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                session_id:
+                  type: string
+      responses:
+        '200':
+          description: Method suggestions by field.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: integer
+                  methods:
+                    type: object
+                    properties:
+                      library_cons_method:
+                        type: array
+                        items:
+                          type: string
+                      rna_extraction_method:
+                        type: array
+                        items:
+                          type: string
+                      microarray_hybridization_protocol:
+                        type: array
+                        items:
+                          type: string
   /cgi/get_organism_list.cgi:
     post:
       operationId: cgiGetOrganismList
@@ -3705,6 +4041,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Cgi1PatternWeightedGenesError'
+  /cgi/get_pi_name_suggestions.cgi:
+    post:
+      operationId: cgiGetPiNameSuggestions
+      tags:
+      - Datasets
+      summary: List PI names already given for datasets (uploader suggestions)
+      description: Distinct pi_name values from public datasets and the user's own, ignoring case, each with the contact institute most often given with it. Without a valid session_id only public datasets are used.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                session_id:
+                  type: string
+      responses:
+        '200':
+          description: PI names.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: integer
+                  pi_names:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        institute:
+                          type: string
   /cgi/get_session_info.v2.cgi:
     post:
       operationId: cgiGetSessionInfoV2
@@ -4148,7 +4518,9 @@ paths:
       - Collections (layouts)
       summary: Return layouts (collections) visible to the user, grouped by category
       description: Public (and, unless no_domain=1, domain) layouts are always returned; user and group layouts
-        only for a logged-in session; shared_layouts for layout_share_id (deduplicated). 'selected' is the passed
+        only for a logged-in session; shared_layouts for layout_share_id (deduplicated). For a logged-in session,
+        recent_layouts lists up to 10 collections the user viewed most recently (gene_search, multigene_search and
+        projection_run entries in user_history), newest first; it is empty if the history can't be read. 'selected' is the passed
         share ID, else the user's current layout, else the current domain layout. Each layout gets is_owner, and
         its id and user_id are removed. 'folders' is always empty.
       requestBody:
@@ -4203,6 +4575,12 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Cgi1Layout'
+                  recent_layouts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Cgi1Layout'
+                    description: Logged-in users only. Up to 10 collections the user viewed most recently, newest
+                      first ("Recently viewed" in the dataset collection selector).
                   folders:
                     type: array
                     items: {}
@@ -4440,6 +4818,8 @@ paths:
                   error:
                     type: string
                     description: Present only for the logreg/all-reference-clusters error.
+                  expression_scale:
+                    $ref: '#/components/schemas/ApiWorkbenchExpressionScale'
   /cgi/h5ad_find_marker_genes.cgi:
     post:
       operationId: cgiH5adFindMarkerGenes
@@ -4600,7 +4980,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Cgi2SuccessInt'
+                allOf:
+                - $ref: '#/components/schemas/Cgi2SuccessInt'
+                - type: object
+                  properties:
+                    expression_scale:
+                      $ref: '#/components/schemas/ApiWorkbenchExpressionScale'
   /cgi/h5ad_generate_pca.cgi:
     post:
       operationId: cgiH5adGeneratePca
@@ -4634,7 +5019,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Cgi2MissingGeneResult'
+                allOf:
+                - $ref: '#/components/schemas/Cgi2MissingGeneResult'
+                - type: object
+                  properties:
+                    expression_scale:
+                      $ref: '#/components/schemas/ApiWorkbenchExpressionScale'
+                      description: Null when no genes were colored.
   /cgi/h5ad_generate_tsne.cgi:
     post:
       operationId: cgiH5adGenerateTsne
@@ -4681,12 +5072,6 @@ paths:
                     - 'false'
                     description: '`true` with genes_to_color also saves <tsne|umap>_colorblind.png (reversed cividis); otherwise
                       an old colorblind copy of each replotted embedding is removed.'
-                  use_scaled:
-                    type: string
-                    enum:
-                    - 'true'
-                    - 'false'
-                    description: '`true` plots from adata.X instead of adata.raw.'
                   compute_neighbors:
                     type: integer
                     enum:
@@ -4718,16 +5103,24 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Cgi2MissingGeneResult'
+                allOf:
+                - $ref: '#/components/schemas/Cgi2MissingGeneResult'
+                - type: object
+                  properties:
+                    expression_scale:
+                      $ref: '#/components/schemas/ApiWorkbenchExpressionScale'
+                      description: Null when no genes were colored.
   /cgi/h5ad_identify_variable_genes.cgi:
     post:
       operationId: cgiH5adIdentifyVariableGenes
       tags:
       - Analysis/workbench
       summary: Normalize, log-transform and flag highly variable genes
-      description: Normalizes totals, applies log1p, runs highly_variable_genes (by n_top_genes if given, otherwise
-        by mean/dispersion cutoffs) and plots it. With save_dataset=1 it optionally regresses out n_counts/percent_mito,
-        scales, and saves. Primary/public analyses are redirected to a `user_unsaved` copy.
+      description: Normalizes totals and applies log1p, unless the data are already logged (the dataset's
+        log_transformation, or scanpy's uns["log1p"] marker from a spatial upload or an earlier run). Then runs
+        highly_variable_genes (by n_top_genes if given, otherwise by mean/dispersion cutoffs) and plots it. For data
+        stored as log2 or log10, the Seurat flavor un-logs in the stored base to measure dispersion. With save_dataset=1 it saves
+        the logged values. Primary/public analyses are redirected to a `user_unsaved` copy.
       requestBody:
         required: true
         content:
@@ -4746,7 +5139,7 @@ paths:
                 properties:
                   norm_counts_per_cell:
                     type: number
-                    description: target_sum for sc.pp.normalize_total.
+                    description: target_sum for sc.pp.normalize_total. Not used when the data are already logged.
                   flavor:
                     type: string
                     description: highly_variable_genes flavor (frontend offers seurat, cell_ranger).
@@ -4759,18 +5152,6 @@ paths:
                     type: number
                   min_dispersion:
                     type: number
-                  regress_out:
-                    type: string
-                    enum:
-                    - 'true'
-                    - 'false'
-                    description: Regress out n_counts and percent_mito (only when save_dataset=1).
-                  scale_unit_variance:
-                    type: string
-                    enum:
-                    - 'true'
-                    - 'false'
-                    description: Scale to unit variance, max 10 (only when save_dataset=1).
                   save_dataset:
                     type: integer
                     enum:
@@ -4797,7 +5178,16 @@ paths:
                     description: Number of highly variable genes.
                   top_genes:
                     type: string
-                    description: Comma-separated top 5 genes by normalized dispersion.
+                    description: Comma-separated suggested genes, the top 5 highly variable genes by normalized
+                      dispersion among those detected in at least 1% of cells (may be fewer than 5).
+                  normalized_and_logged:
+                    type: integer
+                    enum:
+                    - 0
+                    - 1
+                    description: 1 if this run normalized and logged the data; 0 if they were already logged.
+                  expression_scale:
+                    $ref: '#/components/schemas/ApiExpressionScale'
   /cgi/h5ad_preview_primary_filter.cgi:
     post:
       operationId: cgiH5adPreviewPrimaryFilter
@@ -5982,7 +6372,7 @@ paths:
                 search_terms:
                   type: string
                   description: Space-separated terms (MySQL boolean full-text on title, ldesc, geo_id, pubmed_id), matching
-                    any term. Punctuation is not treated as full-text operators (gear.utils.fulltext.to_boolean_mode_query); a term joined
+                    any term. Punctuation is not treated as full-text operators (gear.search.fulltext.to_boolean_mode_query); a term joined
                     by punctuation matches as a phrase (Garcia-Añoveros matches "Garcia Añoveros"), and terms with no words
                     are ignored. Words of 3 or more characters match as prefixes (Tono matches Tonotopic) and anywhere in the
                     title, including inside underscore names (potential matches Groves_potential_targets). Text in double
@@ -6080,7 +6470,7 @@ paths:
                 search_terms:
                   type: string
                   description: Space-separated terms (MySQL boolean full-text on label, ldesc), matching any term.
-                    Punctuation is not treated as full-text operators (gear.utils.fulltext.to_boolean_mode_query); a term joined
+                    Punctuation is not treated as full-text operators (gear.search.fulltext.to_boolean_mode_query); a term joined
                     by punctuation matches as a phrase (Garcia-Añoveros matches "Garcia Añoveros"), and terms with no words
                     are ignored. Words of 3 or more characters match as prefixes (Tono matches Tonotopic) and anywhere in the
                     label, including inside underscore names (potential matches Groves_potential_targets). Text in double
@@ -6502,12 +6892,15 @@ paths:
       operationId: cgiStoreExpressionMetadata
       tags:
       - Uploads
-      summary: Save the uploader's metadata form to metadata.json
+      summary: Validate the uploader's metadata form and save it to metadata.json
       description: 'Requires a logged-in user. session_id and share_uid must be plain file names (unchanged by
         secure_filename), otherwise "Invalid session_id" / "Invalid share_uid" (they are refused, not rewritten).
-        After the user check, creates `uploads/files/<session_id>/<share_uid>/` and writes the form fields to metadata.json
-        using legacy key names (e.g. geo_id to geo_accession, taxon_id to sample_taxid). Errors use HTTP 200 and
-        `success: 0`.'
+        The fields of the metadata template (lib/gear/metadata_fields.py) are normalized (e.g. 10090 to NCBI:txid10090)
+        and validated. Invalid fields, or a taxon that is not a gEAR organism, give `success: 0` and `errors`, and
+        nothing is written. Otherwise creates `uploads/files/<session_id>/<share_uid>/`, writes the fields to
+        metadata.json under their template names, and returns `warnings` for things the gEAR team follows up on
+        (reference annotation not loaded, device or assay root term, a device named without a term), and reminders for the user only, such as
+        `experimental_methods` when the optional device or method fields are blank. Errors use HTTP 200 and `success: 0`.'
       requestBody:
         required: true
         content:
@@ -6525,47 +6918,81 @@ paths:
                   type: string
                 dataset_uid:
                   type: string
-                title:
+                user_pii_affirmed:
                   type: string
-                summary:
-                  type: string
-                dataset_type:
-                  type: string
-                annotation_source:
-                  type: string
-                annotation_version:
-                  type: string
-                  description: Saved as annotation_release_number.
-                geo_id:
-                  type: string
-                  description: Saved as geo_accession.
                 contact_name:
                   type: string
                 contact_email:
                   type: string
                 contact_institute:
                   type: string
-                taxon_id:
+                pi_name:
                   type: string
-                  description: Saved as sample_taxid.
-                organism:
+                  description: Principal investigator (optional). Saved with the spelling another dataset already uses for the name, ignoring case.
+                title:
                   type: string
-                  description: Saved as sample_organism.
-                platform_id:
+                summary:
                   type: string
-                instrument:
+                dataset_type:
                   type: string
-                  description: Saved as instrument_model.
-                library_selection:
+                  enum:
+                  - single-cell-rnaseq
+                  - bulk-rnaseq
+                  - microarray
+                  - spatial
+                  - gosling
+                reference_annot_id:
                   type: string
-                library_source:
+                  description: Like Ensembl:93, GenBank:GCA_000001635.9 or RefSeq:GCF_000001635.27.
+                repository_accession:
                   type: string
-                library_strategy:
+                  description: Like GEO:GSE168901 or ArrayExpress:E-MTAB-11634. Optional.
+                sample_taxid:
                   type: string
+                  description: Like NCBI:txid10090 (a bare number is accepted).
                 pubmed_id:
                   type: string
-                user_pii_affirmed:
+                  description: Like PMID:25855195. Optional.
+                keywords:
                   type: string
+                  description: Up to 6, comma-separated. Optional.
+                device:
+                  type: string
+                  description: OBI term ID, like OBI:0002630, an EFO instrument term for imaging-based spatial
+                    platforms (EFO:0022615 10x Xenium, EFO:0920059 CosMx SMI), or the device root term COB:0001300.
+                    Optional; Xenium and CosMx datasets saved without one get the EFO term. An ID that isn't one
+                    of the device suggestions is passed to the curators as the device_not_recognized flag.
+                device_description:
+                  type: string
+                  description: Optional. Names of a device with no term, or of several devices, given with device
+                    COB:0001300. Passed to the curators as the device_not_listed curation flag.
+                assay:
+                  type: string
+                  description: OBI or EFO term ID, like EFO:0009922. Optional; when blank, gEAR fills it in
+                    from dataset_type (or the spatial platform) when the dataset is saved.
+                library_cons_method:
+                  type: string
+                  description: Optional.
+                rna_extraction_method:
+                  type: string
+                  description: Optional.
+                microarray_hybridization_protocol:
+                  type: string
+                  description: Optional; only used for microarray datasets.
+                normalization_method:
+                  type: string
+                log_transformation:
+                  type: string
+                  enum:
+                  - No Transformation
+                  - natural log transformation
+                  - log2 transformation
+                  - log10 transformation
+                primary_analysis_completed:
+                  type: string
+                  enum:
+                  - 'Yes'
+                  - 'No'
       responses:
         '200':
           description: Result (errors also use HTTP 200).
@@ -6582,6 +7009,16 @@ paths:
                   error:
                     type: string
                     nullable: true
+                  errors:
+                    type: object
+                    description: Invalid fields, as field name -> message.
+                    additionalProperties:
+                      type: string
+                  warnings:
+                    type: object
+                    description: Issues the gEAR team will follow up on, as flag -> message (e.g. annotation_not_loaded).
+                    additionalProperties:
+                      type: string
   /cgi/test.cgi:
     get:
       operationId: cgiTestGet
@@ -6888,6 +7325,102 @@ components:
         error:
           type: string
           description: MemoryError text.
+    ApiSearchProblem:
+      type: object
+      description: Error body of /api/search (with HTTP 400 or 500).
+      properties:
+        success:
+          type: integer
+          enum:
+          - 0
+        problem:
+          type: string
+          description: What was wrong with the request (400), or a general message (500).
+    ApiSearchLink:
+      type: object
+      properties:
+        label:
+          type: string
+        url:
+          type: string
+          description: A page-relative URL ("./p?s=...") or an external link.
+    ApiSearchResult:
+      type: object
+      description: One /api/search result. Built by the type's searcher in lib/gear/search.
+      properties:
+        type:
+          type: string
+          enum:
+          - dataset
+          - collection
+          - genelist
+          - study
+          - projection
+          - ccc
+        id:
+          type: string
+          description: The result's key within its type (a share ID, a study page slug, a cell-cell file name, or a
+            dataset and pattern pair for projections).
+        share_id:
+          type: string
+          nullable: true
+          description: Null for study pages and cell-cell analyses.
+        title:
+          type: string
+        desc:
+          type: string
+          nullable: true
+        access:
+          type: string
+          enum:
+          - Yours
+          - Public
+          - Shared with you
+          - Group-affiliated
+        organism:
+          type: string
+          nullable: true
+          description: Organism label; comma-separated when a collection or study page covers several.
+        date:
+          type: string
+          nullable: true
+          description: ISO date (YYYY-MM-DD), or null for types with no date.
+        subline:
+          type: string
+          description: One-line summary shown under the title.
+        meta:
+          type: array
+          description: Preview details as [label, value] pairs.
+          items:
+            type: array
+            items:
+              type: string
+        chips:
+          type: array
+          items:
+            type: string
+        links:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiSearchLink'
+        actions:
+          type: object
+          properties:
+            primary:
+              $ref: '#/components/schemas/ApiSearchLink'
+            secondary:
+              allOf:
+              - $ref: '#/components/schemas/ApiSearchLink'
+              nullable: true
+              description: Absent for projections.
+            share_url:
+              type: string
+        extra:
+          type: object
+          additionalProperties: true
+          description: 'Depends on the type: preview_image_url (dataset); datasets and dataset_count (collection);
+            genes and gene_count (genelist); thumbnail_url and collections (study); runs (projection); dataset
+            (ccc).'
     ApiAnalysisRef:
       description: 'Analysis selector normalized by gear.analysis.normalize_analysis_input: an object with id/type,
         a bare analysis ID string, or null for the primary dataset.'
@@ -6953,6 +7486,71 @@ components:
         type: array
         items:
           type: string
+    ApiExpressionScale:
+      type: object
+      nullable: true
+      description: Log scale of the plotted expression values, from dataset.log_transformation (#1406). Null when
+        the data are unlogged, the dataset has no stored value yet, or the plot is a projection.
+      properties:
+        log_base:
+          type: string
+          enum:
+          - e
+          - '2'
+          - '10'
+        label:
+          type: string
+          enum:
+          - natural log
+          - log2
+          - log10
+        source:
+          type: string
+          enum:
+          - stored
+          - applied
+          description: '"stored": logged before upload. "applied": logged by the plotting tool.'
+    ApiWorkbenchExpressionScale:
+      type: object
+      nullable: true
+      description: Scale of the expression values a workbench plot shows, named in the plot (#1407). Like
+        ApiExpressionScale, plus logged values adjusted afterwards (analyses from before July 2024, which the
+        "Identify variable genes" step regressed out and scaled). "applied" means the workbench (or a spatial upload) logged them.
+        Null when the values are unlogged or their scale is unknown.
+      properties:
+        log_base:
+          type: string
+          nullable: true
+          enum:
+          - e
+          - '2'
+          - '10'
+          - null
+          description: Null for adjusted values.
+        label:
+          type: string
+          enum:
+          - natural log
+          - log2
+          - log10
+          - adjusted
+          description: '"adjusted": logged values that went below zero, so they were adjusted after logging (the
+            workbench regressed out and scaled by default before July 2024).'
+        source:
+          type: string
+          enum:
+          - stored
+          - applied
+          - adjusted
+    ApiTsneImageResponse:
+      description: ApiImageResponse plus the expression scale. When set, each expression colorbar is labeled with
+        its label, as a title above the bar.
+      allOf:
+      - $ref: '#/components/schemas/ApiImageResponse'
+      - type: object
+        properties:
+          expression_scale:
+            $ref: '#/components/schemas/ApiExpressionScale'
     ApiImageResponse:
       type: object
       description: Base64-encoded image response.
@@ -6974,6 +7572,14 @@ components:
           - webp
           - png
           description: Image format.
+    ApiMgPlotlyDataResponse:
+      description: ApiPlotJsonResponse plus the expression scale named in the plot labels (#1406).
+      allOf:
+      - $ref: '#/components/schemas/ApiPlotJsonResponse'
+      - type: object
+        properties:
+          expression_scale:
+            $ref: '#/components/schemas/ApiExpressionScale'
     ApiPlotJsonResponse:
       type: object
       properties:
@@ -7176,7 +7782,7 @@ components:
         y_title:
           type: string
           nullable: true
-          description: Null when the auto-generated "expression of <gene>" title was used.
+          description: Null when the auto-generated "expression of <gene>" title (with any scale suffix) was used.
         vlines:
           type: array
           items:
@@ -7231,6 +7837,12 @@ components:
             items:
               type: string
           description: Category order for x_axis, color, facet columns.
+        expression_scale:
+          allOf:
+          - $ref: '#/components/schemas/ApiExpressionScale'
+          nullable: true
+          description: When set, the default y/z titles end in "(<label>)", and a colorbar for raw_value is titled
+            "<gene> (<label>)".
     ApiMgPlotlyDataRequest:
       type: object
       properties:
@@ -7332,12 +7944,12 @@ components:
         lower_logfc_threshold:
           type: number
           nullable: true
-          default: -2
+          default: -1
           description: Volcano lower log fold-change threshold ("" or null uses the default).
         upper_logfc_threshold:
           type: number
           nullable: true
-          default: 2
+          default: 1
           description: Volcano upper log fold-change threshold ("" or null uses the default).
         adj_pvals:
           type: boolean
@@ -7415,7 +8027,7 @@ components:
           - mg_tsne_static
           - mg_umap_static
           - mg_pca_static
-          description: Keys of PLOT_TYPE_TO_BASIS ("tsne" is legacy).
+          description: Plot types with a "basis" in www/plot_types.json ("tsne" is a legacy alias of tsne_static).
         analysis:
           type: object
           nullable: true
@@ -7572,6 +8184,12 @@ components:
               type: object
               description: '{min, max} from vmin/vmax; present only when either is given non-empty.'
               additionalProperties: true
+        expression_scale:
+          allOf:
+          - $ref: '#/components/schemas/ApiExpressionScale'
+          nullable: true
+          description: Scale of the expression values, appended to the color legend title, e.g. "Gene-level
+            expression (log2)". Null for projections and unknown or raw scales (#1406).
         data:
           type: object
           additionalProperties:

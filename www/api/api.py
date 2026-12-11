@@ -52,7 +52,11 @@ from resources.available_display_types import (  # noqa: E402
     MGAvailableDisplayTypes,
 )
 from resources.dataset_display import DatasetDisplay  # noqa: E402
-from resources.dataset_processing import DatasetProcessingStatus # noqa: E402
+from resources.dataset_processing import (  # noqa: E402
+    DatasetProcessingStatus,
+    DatasetUploadMetadata,
+    DatasetUploadReset,
+)
 from resources.gene_symbols import GeneSymbols  # noqa: E402
 from resources.gosling_spec import GoslingSpec  # noqa: E402
 from resources.higlass import HiGlassGene
@@ -67,7 +71,6 @@ from resources.projectr import (  # noqa: E402
     ProjectROutputFile,
     ProjectRStatus,
 )
-from resources.spatial_scanpy_data import SpatialScanpyData  # noqa: E402
 from resources.spatialpanel import SpatialPanel  # noqa: E402
 from resources.svg_data import SvgData  # noqa: E402
 from resources.top_pca_genes import TopPCAGenes  # noqa: E402
@@ -83,7 +86,6 @@ api.add_resource(TSNEData, '/plot/<dataset_id>/tsne')
 api.add_resource(MGTSNEData, '/plot/<dataset_id>/mg_tsne')
 api.add_resource(GoslingSpec, '/plot/<dataset_id>/gosling')
 api.add_resource(SpatialPanel, '/plot/<dataset_id>/spatialpanel')
-api.add_resource(SpatialScanpyData, '/plot/<dataset_id>/spatial_scanpy')
 
 # HiGlass routes
 api.add_resource(HiGlassGene, '/higlass/genes/<gene_symbol>')
@@ -106,6 +108,8 @@ api.add_resource(GeneSymbols, '/h5ad/<dataset_id>/genes')
 # import routes (TODO: migrate dataset import to API calls)
 api.add_resource(TrackHubCopy, '/import/trackhub/<share_uid>/copy')
 api.add_resource(DatasetProcessingStatus, '/import/dataset/<share_uid>/status')
+api.add_resource(DatasetUploadReset, '/import/dataset/<share_uid>/reset')
+api.add_resource(DatasetUploadMetadata, '/import/dataset/<share_uid>/metadata')
 
 # other routes
 api.add_resource(TopPCAGenes, '/analysis/plotTopGenesPCA')
