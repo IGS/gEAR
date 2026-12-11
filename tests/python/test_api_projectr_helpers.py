@@ -451,6 +451,10 @@ class FakeGeneDb:
                 fake_db.queries.append(qry)
                 self.cursor.execute(qry.replace("%s", "?"), tuple(params or ()))
 
+            @property
+            def column_names(self):
+                return tuple(col[0] for col in self.cursor.description)
+
             def _row(self, row):
                 if row is None or not self.use_dict:
                     return row
@@ -482,10 +486,13 @@ class FakeGeneDb:
 
 
 def run_projection(mod, monkeypatch, tmp_path, *, gene_rows, dataset_ids, dataset_organism,
-                   symbols=None, cart_organism=None, weighted_cart=None, orthomap_rows=None):
+                   symbols=None, cart_organism=None, weighted_cart=None, orthomap_rows=None,
+                   dataset_symbols=None):
     """
     Run projectr_callback against a dataset with no samples, so it stops right after matching
     the gene list to the dataset and reports the counts. Returns (status, fake gene table).
+
+    dataset_symbols, if given, becomes the dataset's var gene_symbol column.
     """
     anndata = pytest.importorskip("anndata")
     import numpy as np
@@ -516,7 +523,10 @@ def run_projection(mod, monkeypatch, tmp_path, *, gene_rows, dataset_ids, datase
         monkeypatch.setattr(orthology, "create_orthology_df", lambda path: orthomap_df.copy())
 
     dataset = types.SimpleNamespace(organism_id=dataset_organism, dtype="single-cell-rnaseq")
-    no_samples = anndata.AnnData(X=np.zeros((0, len(dataset_ids))), var=pd.DataFrame(index=dataset_ids))
+    var = pd.DataFrame(index=dataset_ids)
+    if dataset_symbols is not None:
+        var["gene_symbol"] = dataset_symbols
+    no_samples = anndata.AnnData(X=np.zeros((0, len(dataset_ids))), var=var)
     analysis = types.SimpleNamespace(dataset_path=tmp_path / "DS1.h5ad", get_adata=lambda **kwargs: no_samples)
     monkeypatch.setattr(mod.geardb, "get_gene_cart_by_share_id", lambda share_id: genecart)
     monkeypatch.setattr(mod.geardb, "get_dataset_by_id", lambda dataset_id: dataset)
@@ -619,3 +629,61 @@ def test_unweighted_same_release_ids_are_ordered_by_id(mod, monkeypatch, gene_ro
     loading_df = mod.create_unweighted_loading_df(genecart)
 
     assert loading_df["dataRowNames"].tolist() == ["ENSRNOG00000000202", "ENSRNOG00000000201"]
+
+
+# Datasets indexed on gene symbols. Some older uploads (e.g. 2023 chicken datasets) kept their
+# symbols as the var index, beside a gene_symbol column. The dataset files are left as they
+# are; projections map the symbols to Ensembl IDs in memory.
+
+CHICKEN_116_GENES = [
+    ("ENSGALG00010000011", 116, CHICKEN, "ATOH1"),
+    ("ENSGALG00010000012", 116, CHICKEN, "POU4F3"),
+    ("ENSGALG00010000013", 116, CHICKEN, "OTOF"),
+]
+CHICKEN_SYMBOL_INDEX = ["ATOH1", "POU4F3", "OTOF", "NOVEL1"]
+
+MOUSE_TO_CHICKEN = [
+    ("ENSMUSG00000000001", "Atoh1", "ENSGALG00010000011", "ATOH1", 4),
+    ("ENSMUSG00000000002", "Pou4f3", "ENSGALG00010000012", "POU4F3", 4),
+]
+
+
+def test_cross_species_list_matches_dataset_indexed_on_symbols(mod, monkeypatch, tmp_path):
+    """A mouse unweighted list projected onto a chicken dataset indexed on gene symbols matches through the symbols' Ensembl IDs."""
+    status, _ = run_projection(mod, monkeypatch, tmp_path, gene_rows=MOUSE_GENES + CHICKEN_116_GENES,
+                               symbols=["Atoh1", "Pou4f3"], cart_organism=MOUSE,
+                               dataset_ids=CHICKEN_SYMBOL_INDEX, dataset_symbols=CHICKEN_SYMBOL_INDEX,
+                               dataset_organism=CHICKEN, orthomap_rows=MOUSE_TO_CHICKEN)
+
+    assert status["result"]["num_common_genes"] == 2
+    assert status["result"]["num_genecart_genes"] == 2
+    assert status["result"]["num_dataset_genes"] == 4
+
+
+def test_same_species_list_matches_dataset_indexed_on_symbols(mod, monkeypatch, tmp_path):
+    """A chicken unweighted list projected onto a chicken dataset indexed on gene symbols matches through the symbols' Ensembl IDs."""
+    status, _ = run_projection(mod, monkeypatch, tmp_path, gene_rows=CHICKEN_116_GENES,
+                               symbols=["POU4F3", "OTOF"], dataset_ids=CHICKEN_SYMBOL_INDEX,
+                               dataset_symbols=CHICKEN_SYMBOL_INDEX, dataset_organism=CHICKEN)
+
+    assert status["result"]["num_common_genes"] == 2
+    assert status["result"]["num_genecart_genes"] == 2
+
+
+def test_dataset_indexed_on_ids_is_not_remapped(mod, monkeypatch, tmp_path):
+    """A dataset indexed on Ensembl IDs, with a gene_symbol column, is matched on its own IDs: the only gene table query is the gene list's."""
+    status, gene_db = run_projection(mod, monkeypatch, tmp_path, gene_rows=RAT_GENES, symbols=RAT_SYMBOLS,
+                                     dataset_ids=RAT_94_IDS, dataset_symbols=RAT_SYMBOLS, dataset_organism=RAT)
+
+    assert status["result"]["num_common_genes"] == 3
+    assert len(gene_db.gene_table_queries()) == 1
+
+
+def test_symbol_index_with_no_matching_release_still_reports_counts(mod, monkeypatch, tmp_path):
+    """If none of a symbol-indexed dataset's symbols are in the gene table, the projection reports no common genes rather than failing."""
+    status, _ = run_projection(mod, monkeypatch, tmp_path, gene_rows=CHICKEN_116_GENES,
+                               symbols=["POU4F3"], dataset_ids=["NOVEL1", "NOVEL2"],
+                               dataset_symbols=["NOVEL1", "NOVEL2"], dataset_organism=CHICKEN)
+
+    assert status["result"]["num_common_genes"] == 0
+    assert status["result"]["num_genecart_genes"] == 1

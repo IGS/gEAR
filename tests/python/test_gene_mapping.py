@@ -174,3 +174,26 @@ class TestNewestReleaseWinsTies:
         mapped = map_symbols(["Kpna5", "Atoh1"], RAT)
 
         assert mapped == {"Kpna5": "ENSRNOG00000940001", "Atoh1": "ENSRNOG00000940002"}
+
+
+class TestVarIsIndexedOnGeneSymbols:
+    """Older datasets can keep their symbols as the var index, beside a gene_symbol column."""
+
+    @pytest.mark.parametrize("index, symbols, expected", [
+        pytest.param(["POU4F3", "ATOH1"], ["POU4F3", "ATOH1"], True, id="symbol index"),
+        pytest.param(["Pou4f3", "ATOH1"], ["POU4F3", "Atoh1"], True, id="symbol index, other case"),
+        pytest.param(["ENSG01", "ENSG02"], ["POU4F3", "ATOH1"], False, id="ID index"),
+        pytest.param(["395707", "396255"], ["ATP2A3", "CALB2"], False, id="NCBI Gene ID index"),
+        pytest.param(["POU4F3", "ENSG02", "ENSG03"], ["POU4F3", "ATOH1", "OTOF"], False, id="mostly IDs"),
+    ])
+    def test_index_compared_with_gene_symbol_column(self, index, symbols, expected):
+        var = pd.DataFrame({"gene_symbol": symbols}, index=index)
+        assert gene_mapping.var_is_indexed_on_gene_symbols(var) is expected
+
+    def test_var_without_gene_symbol_column(self):
+        var = pd.DataFrame(index=["POU4F3", "ATOH1"])
+        assert gene_mapping.var_is_indexed_on_gene_symbols(var) is False
+
+    def test_empty_var(self):
+        var = pd.DataFrame({"gene_symbol": []}, index=pd.Index([], dtype=str))
+        assert gene_mapping.var_is_indexed_on_gene_symbols(var) is False

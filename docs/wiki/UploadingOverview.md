@@ -71,7 +71,7 @@ For an RDS / Seurat upload, the most common problem is a message saying the obje
 
 ### Direct H5AD Uploads
 
-gEAR supports uploads of H5AD datasets (those created using the Anndata structure).  If you plan to upload one of these, it is strongly recommended that the `Anndata.var` has unique identifiers as the DataFrame index, and gene symbol names in a "gene_symbol" column.  If gene symbols are in the index, we can infer Ensembl IDs based on what annotations are stored in our database. However, there is a chance Ensembl IDs may not be found for some gene symbols and they will be flagged with a generic identifier.
+gEAR supports uploads of H5AD datasets (those created using the Anndata structure).  If you plan to upload one of these, it is strongly recommended that the `Anndata.var` has unique identifiers as the DataFrame index, and gene symbol names in a "gene_symbol" column.  If gene symbols are in the index, we can infer Ensembl IDs based on what annotations are stored in our database, even if a "gene_symbol" column repeats them (as long as no symbol appears twice in the index). However, there is a chance Ensembl IDs may not be found for some gene symbols and they will be flagged with a generic identifier.
 
 **Write the file with pandas 2.x.** pandas 3 stores text columns with a new string type, and H5AD files written with pandas 3 (for example with anndata 0.13) save those columns as "nullable strings". gEAR can't process these yet, and the upload fails with a message mentioning `anndata.settings.allow_write_nullable_strings`. To avoid this, write the H5AD in an environment with pandas older than 3.0 (for example pandas 2.3 with anndata 0.10, 0.11 or 0.12): read your existing file there and save it again with `adata.write_h5ad()`.
 

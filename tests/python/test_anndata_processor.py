@@ -431,3 +431,65 @@ def test_seurat_without_data_layer_is_explained(staging, seurat_uploader, monkey
     assert status["message"] == message
     # The raw counts are never used as expression values in place of the missing "data" layer
     assert not (staging / f"{SHARE_UID}.h5ad").exists()
+
+
+# ---------------------------------------------------------------------------
+# H5AD uploads: mapping gene symbols to Ensembl IDs
+# ---------------------------------------------------------------------------
+
+def write_h5ad_upload(staging: Path, var: pd.DataFrame) -> None:
+    adata = anndata.AnnData(X=np.ones((3, len(var)), dtype=np.float32), var=var)
+    adata.write_h5ad(staging / f"{SHARE_UID}.h5ad")
+
+
+@pytest.fixture
+def symbol_mapping(monkeypatch) -> list:
+    """Stand in for the gene table lookup: prefix each symbol with ENSFAKE. Returns the var frames it was given."""
+    calls = []
+
+    def fake_update(self, var_df):
+        calls.append(var_df.copy())
+        var_df = var_df.rename(columns={"gene_symbol": "gene_symbol_original"})
+        var_df["gene_symbol"] = var_df.index
+        var_df.index = "ENSFAKE" + var_df.index
+        return var_df
+
+    monkeypatch.setattr(ap.AnndataProcessor, "_update_var_with_ensembl_ids", fake_update)
+    return calls
+
+
+def test_h5ad_indexed_on_symbols_with_gene_symbol_column_is_mapped(staging, symbol_mapping):
+    """An h5ad indexed on gene symbols is mapped to Ensembl IDs even when it also has a gene_symbol column."""
+    symbols = ["POU4F3", "ATOH1", "OTOF"]
+    write_h5ad_upload(staging, pd.DataFrame({"gene_symbol": symbols}, index=symbols))
+
+    result = make_processor(staging).process("h5ad")
+
+    assert result["success"] == 1, result
+    adata = read_h5ad(staging)
+    assert adata.var.index.tolist() == ["ENSFAKEPOU4F3", "ENSFAKEATOH1", "ENSFAKEOTOF"]
+    assert adata.var["gene_symbol"].tolist() == symbols
+
+
+def test_h5ad_indexed_on_ids_with_gene_symbol_column_is_kept(staging, symbol_mapping):
+    """An h5ad already indexed on gene IDs, with a gene_symbol column, keeps its IDs and is not looked up."""
+    ids = ["ENSGALG00010000011", "ENSGALG00010000012"]
+    write_h5ad_upload(staging, pd.DataFrame({"gene_symbol": ["ATOH1", "POU4F3"]}, index=ids))
+
+    result = make_processor(staging).process("h5ad")
+
+    assert result["success"] == 1, result
+    assert read_h5ad(staging).var.index.tolist() == ids
+    assert symbol_mapping == []
+
+
+def test_h5ad_with_repeated_symbols_in_index_is_kept(staging, symbol_mapping):
+    """An h5ad indexed on symbols that repeat, with a gene_symbol column, is left as it was: the mapping can't drop the repeats in backed mode."""
+    symbols = ["POU4F3", "POU4F3", "OTOF"]
+    write_h5ad_upload(staging, pd.DataFrame({"gene_symbol": symbols}, index=symbols))
+
+    result = make_processor(staging).process("h5ad")
+
+    assert result["success"] == 1, result
+    assert read_h5ad(staging).var.index.tolist() == symbols
+    assert symbol_mapping == []

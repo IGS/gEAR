@@ -28,6 +28,7 @@ from flask import abort, request
 from flask_restful import Resource, inputs, reqparse
 from gear.analysis import SpatialAnalysis, get_analysis
 from gear.orthology import get_ortholog_file, map_dataframe_genes
+from gear.utils.gene_mapping import update_var_with_ensembl_ids, var_is_indexed_on_gene_symbols
 from gear.utils.job_coordination import release_lock_file, try_acquire_lock_file
 from gear.utils.resource_limits import catch_memory_error
 import google.auth.transport.requests
@@ -820,6 +821,16 @@ def projectr_callback(
         )
 
     num_target_genes = adata.shape[1]
+
+    # Some older datasets are indexed on gene symbols. Map them to Ensembl IDs here, in memory
+    # only (the dataset file is not changed), so the gene list's IDs can match. Symbols the
+    # gene table doesn't know get an UNMAPPED_ ID and can't match.
+    if var_is_indexed_on_gene_symbols(adata.var):
+        try:
+            adata.var = update_var_with_ensembl_ids(adata.var, ds.organism_id, "UNMAPPED_")
+        except Exception:
+            # No release matched, or the lookup failed: match on the symbols, which finds no common genes
+            traceback.print_exc(file=sys.stderr)
 
     # Keep the gene list rows whose ID the dataset has, then one row per gene list gene: the
     # rows are already in order of preference (newest release, or most orthology algorithms)

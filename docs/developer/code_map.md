@@ -104,7 +104,7 @@ These are cross-cutting helpers. Import the specific submodule, for example `fro
 
 | Module | Purpose | Main users |
 |--------|---------|------------|
-| `gene_mapping.py` | Gene symbol to Ensembl ID mapping for AnnData and var DataFrames (`update_adata_with_ensembl_ids`, `update_var_with_ensembl_ids`, `map_gene_symbols_via_mygene`) | `anndata_processor.py`, `seuratuploader.py`, `bin/add_ensembl_id_to_h5ad_missing_release.py` |
+| `gene_mapping.py` | Gene symbol to Ensembl ID mapping for AnnData and var DataFrames (`update_adata_with_ensembl_ids`, `update_var_with_ensembl_ids`, `map_gene_symbols_via_mygene`), and `var_is_indexed_on_gene_symbols` to spot a var indexed on symbols | `anndata_processor.py`, `seuratuploader.py`, API resource `projectr.py` (maps older symbol-indexed datasets in memory), `bin/add_ensembl_id_to_h5ad_missing_release.py` |
 | `job_coordination.py` | Consumer job coordination: `log_line` (timestamped log lines), `check_and_record_attempt` / `clear_attempt_count` (retry limits), and `try_acquire_lock_file` / `release_lock_file` | `listeners/*_consumer.py` |
 | `obs.py` | Cleanup and categorisation of obs columns (`standardize_and_sanitize_obs`, `flag_ambiguous_obs_columns`, `apply_obs_dtype_choices`) | `anndata_processor.py`, `spatial_processor.py`, `apply_obs_dtype_choices.cgi` |
 | `resource_limits.py` | `set_memory_limit_from_cgroup()` sets a memory limit from the cgroup limit so that running out of memory raises `MemoryError` instead of an OOM kill. `catch_memory_error()` is a decorator | `anndata_upload_consumer.py`, `spatial_upload_consumer.py`, `process_uploaded_expression_dataset.cgi`, API resources `orthologs.py`, `projectr.py` and `mg_plotly_data.py` |

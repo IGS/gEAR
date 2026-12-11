@@ -26,6 +26,7 @@ from gear.primary_analysis import (
 from gear.utils.gene_mapping import (
     map_gene_symbols_via_mygene,
     update_var_with_ensembl_ids,
+    var_is_indexed_on_gene_symbols,
 )
 from gear.utils.job_coordination import UploadCancelledError, raise_if_upload_deleted
 from gear.utils.archives import ARCHIVE_READ_ERRORS, archive_error_message
@@ -258,7 +259,13 @@ class AnndataProcessor:
         # obs/var are metadata only (small); safe to mutate in place on the backed object
         self._sanitize_and_flag_obs_columns(adata)
 
-        if "gene_symbol" not in adata.var.columns:
+        # Map a symbol index to Ensembl IDs, including files that also carry a gene_symbol
+        # column. Repeated symbols can't be mapped here (the matching X columns would have to
+        # be dropped), so those files keep their index as before.
+        symbol_index = "gene_symbol" not in adata.var.columns or (
+            var_is_indexed_on_gene_symbols(adata.var) and not adata.var.index.duplicated().any()
+        )
+        if symbol_index:
             self._update_progress(25, "Mapping gene symbols via Ensembl...")
             adata.var = self._update_var_with_ensembl_ids(adata.var)
 

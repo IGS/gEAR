@@ -88,6 +88,23 @@ def find_best_ensembl_release(
     return best_release, best_count, best_df
 
 
+def var_is_indexed_on_gene_symbols(var_df: pd.DataFrame) -> bool:
+    """
+    Return True when a var dataframe is indexed on gene symbols instead of gene IDs.
+
+    Some older datasets kept their gene symbols as the var index, beside a gene_symbol
+    column that repeats them. That is taken to be the case when most rows' index matches
+    their gene_symbol value (case-insensitively). A var with no gene_symbol column can't be
+    told apart this way and returns False.
+    """
+    if "gene_symbol" not in var_df.columns or var_df.empty:
+        return False
+
+    index_values = var_df.index.astype(str).str.upper()
+    symbol_values = var_df["gene_symbol"].astype(str).str.upper()
+    return bool((index_values == symbol_values).mean() > 0.5)
+
+
 def update_adata_with_ensembl_ids(
     adata: "AnnData", organism: int, id_prefix: str, verbose: bool = False
 ) -> "AnnData":
