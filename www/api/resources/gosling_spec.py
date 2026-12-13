@@ -94,6 +94,29 @@ def _resolve_track_url(track: dict, use_gosling: bool = True) -> str | None:
     # Fall back to bigDataUrl
     return track.get("bigDataUrl")
 
+def _fix_local_gos_urls(tracks: list[dict], hub_url: str) -> list[dict]:
+    """
+    Replace a gos_url that is a local file path with the hub folder URL plus the file name.
+
+    Hubs uploaded before the upload pipeline wrote gos_url as a URL hold the converted BED
+    file's path in the upload staging folder. That folder became the hub folder when the upload
+    was finalized, so the file is served next to hub.txt. A gos_url that is already http(s),
+    such as a HiGlass tileset URL, is left alone.
+
+    Args:
+        tracks (list[dict]): Track dictionaries from the hub. Changed in place.
+        hub_url (str): URL of the hub.txt file.
+
+    Returns:
+        list[dict]: The same tracks.
+    """
+    hub_folder_url = hub_url.rsplit("/", 1)[0]
+    for track in tracks:
+        gos_url = track.get("gos_url")
+        if gos_url and not gos_url.startswith(("http://", "https://")):
+            track["gos_url"] = f"{hub_folder_url}/{Path(gos_url).name}"
+    return tracks
+
 def _validate_hub_url(hub_url: str) -> None:
     """
     Validate hub URL to prevent SSRF attacks.
@@ -1513,6 +1536,7 @@ class GoslingSpec(Resource):
         try:
             # Fetch and parse hub files
             tracks = _fetch_tracks_from_hub(hub_url, assembly)
+            tracks = _fix_local_gos_urls(tracks, hub_url)
 
         except (ValueError, requests.RequestException) as e:
             response["message"] = str(e)

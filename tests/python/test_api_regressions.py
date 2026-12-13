@@ -1400,69 +1400,147 @@ class TestIssue1406SvgExpressionScale:
         assert self.get(tmp_path, monkeypatch, self.LOG2, projection=True)["expression_scale"] is None
 
 
+
+def _gosling_spec(monkeypatch, tracks, **params):
+    """
+    Calls GET /plot/<dataset_id>/gosling with the given hub tracks (dicts, as the hub parser returns them)
+    and returns the parsed spec. The hub fetch, gene lookup and chromosome sizes are stubbed out.
+    """
+    import json
+
+    pytest.importorskip("gosling")
+    from resources import gosling_spec
+
+    monkeypatch.setattr(gosling_spec.geardb, "get_dataset_by_id", lambda **kwargs: object())
+    monkeypatch.setattr(gosling_spec, "_fetch_tracks_from_hub", lambda hub_url, assembly: tracks)
+    monkeypatch.setattr(gosling_spec, "get_gene_info", lambda gene, assembly: ("mm10.chr7:100000-200000", "Pou4f3"))
+    monkeypatch.setattr(gosling_spec, "build_assembly_array", lambda assembly: [["chr1", 1000000], ["chr7", 145441459]])
+
+    client = make_client(gosling_spec.GoslingSpec, "/plot/<dataset_id>/gosling")
+    query = {"gene": "Pou4f3", "assembly": "mm10", "hub_url": "https://gear.example.org/hub.txt", **params}
+    resp = client.get("/plot/DS1/gosling", query_string=query)
+    assert resp.status_code == 200, resp.get_json()
+    return json.loads(resp.get_json()["spec"])
+
+
+def _find_spec_node(node, node_id):
+    """Returns the spec node (track or view) with the given id, searching depth-first, or None."""
+    if isinstance(node, dict):
+        if node.get("id") == node_id:
+            return node
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            found = _find_spec_node(child, node_id)
+            if found is not None:
+                return found
+    return None
+
+
 class TestGoslingVcfTrackFields:
     """VCF tracks in the Gosling spec must use the fields gosling.js reads from VCF data."""
 
     # Fields gosling.js produces for VCF data. There is no "position" or "value" field.
     VCF_FIELDS = {"POS", "POSEND", "REF", "ALT", "QUAL", "MUTTYPE", "DISTPREV", "DISTPREVLOGE"}
 
-    def _render(self):
-        pytest.importorskip("gosling")
-        from resources import gosling_spec
+    VCF_TRACK = {
+        "track": "variants",
+        "type": "vcfTabix",
+        "bigDataUrl": "https://gear.example.org/tracks/variants.vcf.gz",
+        "shortLabel": "Variants",
+        "color": "rgb(18,52,86)",
+        "visibility": "dense",
+    }
 
-        spec = gosling_spec.VcfSpec(
-            data_url="https://gear.example.org/tracks/variants.vcf.gz",
-            color="#123456",
-            title="Variants",
-            ident="variants",
-        )
-        return spec.render(prefix="left-").to_dict()
+    def _vcf_track(self, monkeypatch):
+        spec = _gosling_spec(monkeypatch, [self.VCF_TRACK])
+        track = _find_spec_node(spec, "left-track-variants")
+        assert track is not None, "the VCF track is missing from the spec"
+        return track
 
-    def test_vcf_track_encodes_fields_from_vcf_data(self):
+    def test_vcf_track_encodes_fields_from_vcf_data(self, monkeypatch):
         """The VCF track plots POS on x with no y channel, one row of points."""
-        track = self._render()
+        track = self._vcf_track(monkeypatch)
         assert track["mark"] == "point"
         assert track["x"] == {"field": "POS", "type": "genomic", "axis": "none"}
         assert "y" not in track
 
-    def test_vcf_track_keeps_hub_colour_and_shows_variant_tooltip(self):
+    def test_vcf_track_keeps_hub_colour_and_shows_variant_tooltip(self, monkeypatch):
         """The VCF track keeps the hub colour and its tooltip shows POS, REF, ALT and MUTTYPE."""
-        track = self._render()
-        assert track["color"] == {"value": "#123456"}
+        track = self._vcf_track(monkeypatch)
+        assert track["color"] == {"value": "rgb(18,52,86)"}
         assert [tip["field"] for tip in track.get("tooltip", [])] == ["POS", "REF", "ALT", "MUTTYPE"]
         for tip in track["tooltip"]:
             assert tip["field"] in self.VCF_FIELDS
 
 
 class TestGoslingMultiWigSkippedMembers:
-    """A multiWig member whose URL fails validation is left out of the overlay instead of breaking it."""
+    """A multiWig member whose URL fails validation is left out of the overlay instead of breaking the spec."""
 
     GOOD_URL = "https://gear.example.org/tracks/{}.bw"
     BAD_URL = "https://gear.example.org/tracks/{}.txt"  # fails the BigWig extension check
 
-    def _multiwig(self, *urls):
-        pytest.importorskip("gosling")
-        from resources import gosling_spec
-
-        view = gosling_spec.MultiWigSpec(title="Replicates", ident="replicates")
+    def _hub_tracks(self, *urls):
+        """A multiWig container named "replicates" whose members rep0, rep1, ... use the given URLs."""
+        tracks = [{"track": "replicates", "container": "multiWig", "shortLabel": "Replicates", "visibility": "dense"}]
         for i, url in enumerate(urls):
-            view.add_member(gosling_spec.BigWigSpec(data_url=url.format(f"rep{i}"), ident=f"rep{i}"))
-        return view.render(prefix="left-")
+            tracks.append({
+                "track": f"rep{i}",
+                "parent": "replicates",
+                "type": "bigWig",
+                "bigDataUrl": url.format(f"rep{i}"),
+                "shortLabel": f"Replicate {i}",
+            })
+        return tracks
 
-    def test_overlay_keeps_valid_members_when_one_is_skipped(self):
+    def test_overlay_keeps_valid_members_when_one_is_skipped(self, monkeypatch):
         """A multiWig with one bad member URL renders the other members."""
-        view = self._multiwig(self.GOOD_URL, self.BAD_URL, self.GOOD_URL)
-        tracks = view.to_dict()["tracks"]
+        spec = _gosling_spec(monkeypatch, self._hub_tracks(self.GOOD_URL, self.BAD_URL, self.GOOD_URL))
+        tracks = _find_spec_node(spec, "left-view-replicates")["tracks"]
         assert [t["id"] for t in tracks] == ["left-track-rep0", "left-track-rep2"]
 
-    def test_first_remaining_member_keeps_its_y_axis(self):
+    def test_first_remaining_member_keeps_its_y_axis(self, monkeypatch):
         """When the first member is skipped, the first rendered member still shows the y axis."""
-        view = self._multiwig(self.BAD_URL, self.GOOD_URL, self.GOOD_URL)
-        tracks = view.to_dict()["tracks"]
+        spec = _gosling_spec(monkeypatch, self._hub_tracks(self.BAD_URL, self.GOOD_URL, self.GOOD_URL))
+        tracks = _find_spec_node(spec, "left-view-replicates")["tracks"]
         assert [t["id"] for t in tracks] == ["left-track-rep1", "left-track-rep2"]
         assert tracks[0]["y"]["axis"] == "right"
         assert tracks[1]["y"]["axis"] == "none"
 
-    def test_multiwig_with_no_valid_members_is_dropped(self):
-        """A multiWig whose members all fail validation renders nothing."""
-        assert self._multiwig(self.BAD_URL, self.BAD_URL) is None
+    def test_multiwig_with_no_valid_members_is_dropped(self, monkeypatch):
+        """A multiWig whose members all fail validation is left out, and the rest of the spec still renders."""
+        spec = _gosling_spec(monkeypatch, self._hub_tracks(self.BAD_URL, self.BAD_URL))
+        assert _find_spec_node(spec, "left-view-replicates") is None
+        assert _find_spec_node(spec, "left-annotation") is not None
+
+
+class TestGoslingLegacyLocalGosUrl:
+    """Hubs uploaded before the gos_url fix hold a local file path in gos_url; the spec still finds the file."""
+
+    HUB_URL = "https://gear.example.org/tracks/DS1/hub.txt"
+
+    BED_TRACK = {
+        "track": "peaks",
+        "type": "bigBed",
+        "bigDataUrl": "https://gear.example.org/tracks/DS1/peaks.bb",
+        # What the old upload pipeline wrote: the BED file's path in the upload staging folder
+        "gos_url": "/var/www/uploads/files/session123/share456/peaks.bed.gz",
+        "shortLabel": "Peaks",
+        "color": "rgb(18,52,86)",
+        "visibility": "dense",
+    }
+
+    def test_local_gos_url_is_rebuilt_from_the_hub_folder(self, monkeypatch):
+        """A non-http gos_url is replaced by the hub folder URL plus the file name, so the BED track is drawn."""
+        spec = _gosling_spec(monkeypatch, [self.BED_TRACK], hub_url=self.HUB_URL)
+        track = _find_spec_node(spec, "left-track-peaks")
+        assert track is not None, "the BED track was skipped"
+        assert track["data"]["url"] == "https://gear.example.org/tracks/DS1/peaks.bed.gz"
+        assert track["data"]["indexUrl"] == "https://gear.example.org/tracks/DS1/peaks.bed.gz.tbi"
+
+    def test_http_gos_url_is_left_alone(self, monkeypatch):
+        """A gos_url that is already a URL (e.g. a HiGlass tileset or a fixed upload) is used as written."""
+        track_dict = {**self.BED_TRACK, "gos_url": "https://cdn.example.org/beds/peaks.bed.gz"}
+        spec = _gosling_spec(monkeypatch, [track_dict], hub_url=self.HUB_URL)
+        track = _find_spec_node(spec, "left-track-peaks")
+        assert track["data"]["url"] == "https://cdn.example.org/beds/peaks.bed.gz"
