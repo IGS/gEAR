@@ -94,6 +94,29 @@ def _resolve_track_url(track: dict, use_gosling: bool = True) -> str | None:
     # Fall back to bigDataUrl
     return track.get("bigDataUrl")
 
+def _fix_local_gos_urls(tracks: list[dict], hub_url: str) -> list[dict]:
+    """
+    Replace a gos_url that is a local file path with the hub folder URL plus the file name.
+
+    Hubs uploaded before the upload pipeline wrote gos_url as a URL hold the converted BED
+    file's path in the upload staging folder. That folder became the hub folder when the upload
+    was finalized, so the file is served next to hub.txt. A gos_url that is already http(s),
+    such as a HiGlass tileset URL, is left alone.
+
+    Args:
+        tracks (list[dict]): Track dictionaries from the hub. Changed in place.
+        hub_url (str): URL of the hub.txt file.
+
+    Returns:
+        list[dict]: The same tracks.
+    """
+    hub_folder_url = hub_url.rsplit("/", 1)[0]
+    for track in tracks:
+        gos_url = track.get("gos_url")
+        if gos_url and not gos_url.startswith(("http://", "https://")):
+            track["gos_url"] = f"{hub_folder_url}/{Path(gos_url).name}"
+    return tracks
+
 def _validate_hub_url(hub_url: str) -> None:
     """
     Validate hub URL to prevent SSRF attacks.
@@ -1177,11 +1200,12 @@ class BigInteractSpec(TrackSpec):
 
 class VcfSpec(TrackSpec):
     """
-    Tabix-indexed VCF (.vcf.gz) variant track drawn as points.
+    Tabix-indexed VCF (.vcf.gz) variant track drawn as one row of points.
     """
     def get_encoding(self, width, height, prefix="", is_child=False):
         """
-        Return a point track of the VCF variants, or None if the URL is invalid.
+        Return a point track of the VCF variants (x = POS, hub colour, POS/REF/ALT/MUTTYPE tooltip),
+        or None if the URL is invalid.
         """
         url = self.data_url
         color = self.color
@@ -1195,16 +1219,23 @@ class VcfSpec(TrackSpec):
 
         vcf_data = gos.VcfData(type="vcf", url=url, indexUrl=f"{url}.tbi")  # type: ignore
 
+        # gosling.js VCF data has POS, POSEND, REF, ALT, QUAL, MUTTYPE, DISTPREV and DISTPREVLOGE fields.
+        # Variants are drawn as one row of points, with no y channel: QUAL is often missing ("."),
+        # and a rainfall plot (DISTPREVLOGE on y) is a mutation-density view, not a sensible default.
         track = (
             gos.Track(
                 data=vcf_data,  # pyright: ignore[reportArgumentType]
-
             )
             .mark_point()
             .encode(
-                x=gos.X(field="position", type="genomic", axis="none"),  # pyright: ignore[reportArgumentType]
-                y=gos.Y(field="value", type="quantitative", axis="right"),  # pyright: ignore[reportArgumentType]
+                x=gos.X(field="POS", type="genomic", axis="none"),  # pyright: ignore[reportArgumentType]
                 color=gos.Color(value=color),
+                tooltip=[
+                    gos.Tooltip(field="POS", type="genomic", alt="Position"),  # type: ignore
+                    gos.Tooltip(field="REF", type="nominal", alt="Reference"),  # type: ignore
+                    gos.Tooltip(field="ALT", type="nominal", alt="Alternate"),  # type: ignore
+                    gos.Tooltip(field="MUTTYPE", type="nominal", alt="Mutation type"),  # type: ignore
+                ],
             ).properties(
                 width=width,
                 id=f"{prefix}track-{self.ident}",  # Use the file name without extension as the ID
@@ -1405,23 +1436,29 @@ class MultiWigSpec(ViewSpec):
 
     def render(self, prefix=""):
         """
-        Render the member BigWig tracks as one overlay view, or None if the view is hidden.
+        Render the member BigWig tracks as one overlay view.
+
+        Members that fail validation (get_encoding returns None) are left out. Returns None if the
+        view is hidden or no member could be rendered.
         """
         if self.visibility == "hide":
             return None
 
         # Each child 'encodes' itself, but the MultiWig controls the container properties
-        rendered_members = [
-            m.get_encoding(width=self.width, height=self.height, prefix=prefix, is_child=True)
-            for m in self.members
-        ]
+        rendered_members = []
+        for member in self.members:
+            track = member.get_encoding(width=self.width, height=self.height, prefix=prefix, is_child=True)
+            if track is not None:
+                rendered_members.append(track)
 
-        # for the second track onwards, hide the y-axis
+        if not rendered_members:
+            return None
+
+        # Only the first rendered track shows the y-axis
         for i in range(1, len(rendered_members)):
-            if rendered_members[i] is not None:  # Check if the track was successfully rendered
-                rendered_members[i] = rendered_members[i].properties(
-                    y=gos.Y(field="value", type="quantitative", axis="none", aggregate="count")  # pyright: ignore[reportArgumentType]
-                )
+            rendered_members[i] = rendered_members[i].properties(
+                y=gos.Y(field="value", type="quantitative", axis="none", aggregate="count")  # pyright: ignore[reportArgumentType]
+            )
 
         # We wrap them in the overlay
         return gos.overlay(*rendered_members).properties(
@@ -1499,6 +1536,7 @@ class GoslingSpec(Resource):
         try:
             # Fetch and parse hub files
             tracks = _fetch_tracks_from_hub(hub_url, assembly)
+            tracks = _fix_local_gos_urls(tracks, hub_url)
 
         except (ValueError, requests.RequestException) as e:
             response["message"] = str(e)

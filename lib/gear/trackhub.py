@@ -846,7 +846,10 @@ class TrackHubProcessor:
                     if not dry_run:
                         try:
                             bed_path = bigbed_to_bed(dest_path, self.staging_area)
-                            track["gos_url"] = bed_path
+                            # Serve the BED file from the hub folder, like bigDataUrl. The staging
+                            # folder (with the .bed.gz and its .tbi) becomes the hub folder when the
+                            # upload is finalized.
+                            track["gos_url"] = f"{self.hub_url}/{Path(bed_path).name}"
                         except TrackHubProcessingError:
                             raise
                         except Exception as e:

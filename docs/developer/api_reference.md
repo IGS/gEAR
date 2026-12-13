@@ -170,13 +170,17 @@ Response: `success` (`2` if the symbol maps to several Ensembl IDs), `message`, 
 
 ### GoslingSpec: `GET /plot/<dataset_id>/gosling`
 
-Fetches a UCSC-style track hub and builds a Gosling visualization spec (BAM, BED, bigWig, bigInteract, VCF and HiC tracks).
+Fetches a UCSC-style track hub and builds a Gosling visualization spec (bigBed, bigWig, bigInteract, VCF and HiC tracks). BAM tracks are skipped because they are too resource-intensive. VCF variants are drawn as one row of points at `POS`, with a tooltip of `POS`, `REF`, `ALT` and `MUTTYPE`.
 
-Query args: `gene`, `assembly` and `hub_url` (all required), `zoom` (`"true"` or `"false"`), and `colorblind_mode` (`"true"` or `"false"`). Colorblind mode uses `cividis` for the Hi-C colorscale and colorcet glasbey_cool colors for gene strands and, in place of the hub's colors, for every data track (assigned in hub order).
+Query args: `gene`, `assembly` and `hub_url` (all required), `zoom` (`"true"` or `"false"`), `colorblind_mode` (`"true"` or `"false"`), and the optional saved panel ranges `panel_a` and `panel_b`.
+
+`panel_a` and `panel_b` open Panel A (the left panel) and Panel B (the right panel) at a saved range instead of around the gene. Each is `chromosome:start-end`, with no assembly prefix. `panel_b` is used only when `zoom` is `"true"`. The chromosome must be in the assembly, the end is clamped to the chromosome's size, and the start is raised to at least 1. A range that is malformed, names an unknown chromosome, or has a start that is not below its end is ignored, and that panel centers on the gene instead. A valid range is set as that panel's exact `xDomain`, with no padding, and overrides the gene-centered domain.
+
+Colorblind mode uses `cividis` for the Hi-C colorscale and colorcet glasbey_cool colors for gene strands and, in place of the hub's colors, for every data track (assigned in hub order).
 
 `hub_url` must be http or https, and its host must be the configured domain's hostname or a subdomain of it (in development, also `umgear.org`, `web`, `localhost` and `127.0.0.1`). An IP address is allowed only if it is listed exactly; other private, loopback or link-local addresses, and other public IPs, are rejected.
 
-Response: `{success, spec, position, message, hic_found}`. `position` is `chr:start-end`, or `NA` if the gene was not located. Errors: 400 for a missing parameter, a rejected `hub_url`, or a hub fetch/parse failure; 404 if the dataset is not found. `post`, `put` and `delete` exist on the class but are empty stubs.
+Response: `{success, spec, position, message, hic_found, regions}`. `position` is `assembly.chr:start-end` (the gene's coordinates), or `NA` if the gene was not located. `regions` is `{left, right}`: the saved ranges that were applied to Panel A and Panel B, as `chromosome:start-end` after clamping, or `null` for a panel that centers on the gene. Errors: 400 for a missing parameter, a rejected `hub_url`, or a hub fetch/parse failure; 404 if the dataset is not found. `post`, `put` and `delete` exist on the class but are empty stubs.
 
 ### SpatialPanel: `POST /plot/<dataset_id>/spatialpanel`
 

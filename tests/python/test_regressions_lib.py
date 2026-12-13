@@ -263,3 +263,48 @@ def test_dataset_collection_maps_each_column_without_math_default(monkeypatch, t
         ("2026-01-02T00:00:00", "completed", ["Hair cells", "Utricle"])
     assert (dataset.annotation_source, dataset.annotation_release, dataset.organism_id) == ("Ensembl", "104", 3)
     assert not hasattr(dataset, "math_default") and not hasattr(dataset, "math_format")
+
+
+class TestTrackHubBigBedGosUrl:
+    """The upload pipeline writes a bigBed track's converted BED file to the hub as a URL, not a local path."""
+
+    HUB_URL = "https://gear.example.org/tracks/DS1"
+
+    @pytest.fixture
+    def trackhub(self, monkeypatch):
+        """The real gear.trackhub, even if another test left the stub from fakes/api_trackhub.py in sys.modules."""
+        import importlib
+        import sys
+
+        pytest.importorskip("pyBigWig")
+        pytest.importorskip("Bio")
+        real_path = Path(__file__).resolve().parents[2] / "lib" / "gear" / "trackhub.py"
+        module = sys.modules.get("gear.trackhub")
+        if module is None or Path(getattr(module, "__file__", "")).resolve() != real_path:
+            monkeypatch.delitem(sys.modules, "gear.trackhub", raising=False)
+            module = importlib.import_module("gear.trackhub")
+        return module
+
+    def test_bigbed_gos_url_is_served_from_the_hub_folder(self, trackhub, tmp_path, monkeypatch):
+        """An uploaded bigBed track's gos_url is the hub folder URL plus the BED file name."""
+        staging = tmp_path / "staging"
+        staging.mkdir()
+        (staging / "peaks.bb").write_bytes(b"")
+
+        # Stand-in for the real conversion, which returns the local path of the bgzipped BED file
+        monkeypatch.setattr(trackhub, "bigbed_to_bed", lambda bigbed_path, outdir: (outdir / "peaks.bed.gz").as_posix())
+
+        hub_json = {"hub": "myhub", "shortLabel": "My hub", "longLabel": "My hub", "email": "a@b.org"}
+        track = {
+            "track": "peaks", "type": "bigBed", "shortLabel": "Peaks", "longLabel": "Peaks",
+            "visibility": "dense", "bigDataUrl": "", "uploadedFileName": "peaks.bb",
+        }
+        processor = trackhub.TrackHubProcessor(
+            job_id="J1", share_uid="S1", staging_area=staging, status_file=staging / "status.json", hub_url=self.HUB_URL,
+        )
+        result = processor.process(hub_json, "mm10", [track])
+        assert result["success"], result["message"]
+
+        hub_lines = (staging / "hub.txt").read_text().splitlines()
+        assert f"bigDataUrl {self.HUB_URL}/peaks.bb" in hub_lines
+        assert f"gos_url {self.HUB_URL}/peaks.bed.gz" in hub_lines
