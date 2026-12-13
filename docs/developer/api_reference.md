@@ -170,7 +170,7 @@ Response: `success` (`2` if the symbol maps to several Ensembl IDs), `message`, 
 
 ### GoslingSpec: `GET /plot/<dataset_id>/gosling`
 
-Fetches a UCSC-style track hub and builds a Gosling visualization spec (BAM, BED, bigWig, bigInteract, VCF and HiC tracks).
+Fetches a UCSC-style track hub and builds a Gosling visualization spec (bigBed, bigWig, bigInteract, VCF and HiC tracks). BAM tracks are skipped because they are too resource-intensive. VCF variants are drawn as one row of points at `POS`, with a tooltip of `POS`, `REF`, `ALT` and `MUTTYPE`.
 
 Query args: `gene`, `assembly` and `hub_url` (all required), `zoom` (`"true"` or `"false"`), and `colorblind_mode` (`"true"` or `"false"`). Colorblind mode uses `cividis` for the Hi-C colorscale and colorcet glasbey_cool colors for gene strands and, in place of the hub's colors, for every data track (assigned in hub order).
 

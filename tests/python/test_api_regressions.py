@@ -1398,3 +1398,71 @@ class TestIssue1406SvgExpressionScale:
     def test_projection_reports_no_scale(self, tmp_path, monkeypatch):
         """Regression for #1406: projected pattern weights are not expression, so they have no scale."""
         assert self.get(tmp_path, monkeypatch, self.LOG2, projection=True)["expression_scale"] is None
+
+
+class TestGoslingVcfTrackFields:
+    """VCF tracks in the Gosling spec must use the fields gosling.js reads from VCF data."""
+
+    # Fields gosling.js produces for VCF data. There is no "position" or "value" field.
+    VCF_FIELDS = {"POS", "POSEND", "REF", "ALT", "QUAL", "MUTTYPE", "DISTPREV", "DISTPREVLOGE"}
+
+    def _render(self):
+        pytest.importorskip("gosling")
+        from resources import gosling_spec
+
+        spec = gosling_spec.VcfSpec(
+            data_url="https://gear.example.org/tracks/variants.vcf.gz",
+            color="#123456",
+            title="Variants",
+            ident="variants",
+        )
+        return spec.render(prefix="left-").to_dict()
+
+    def test_vcf_track_encodes_fields_from_vcf_data(self):
+        """The VCF track plots POS on x with no y channel, one row of points."""
+        track = self._render()
+        assert track["mark"] == "point"
+        assert track["x"] == {"field": "POS", "type": "genomic", "axis": "none"}
+        assert "y" not in track
+
+    def test_vcf_track_keeps_hub_colour_and_shows_variant_tooltip(self):
+        """The VCF track keeps the hub colour and its tooltip shows POS, REF, ALT and MUTTYPE."""
+        track = self._render()
+        assert track["color"] == {"value": "#123456"}
+        assert [tip["field"] for tip in track.get("tooltip", [])] == ["POS", "REF", "ALT", "MUTTYPE"]
+        for tip in track["tooltip"]:
+            assert tip["field"] in self.VCF_FIELDS
+
+
+class TestGoslingMultiWigSkippedMembers:
+    """A multiWig member whose URL fails validation is left out of the overlay instead of breaking it."""
+
+    GOOD_URL = "https://gear.example.org/tracks/{}.bw"
+    BAD_URL = "https://gear.example.org/tracks/{}.txt"  # fails the BigWig extension check
+
+    def _multiwig(self, *urls):
+        pytest.importorskip("gosling")
+        from resources import gosling_spec
+
+        view = gosling_spec.MultiWigSpec(title="Replicates", ident="replicates")
+        for i, url in enumerate(urls):
+            view.add_member(gosling_spec.BigWigSpec(data_url=url.format(f"rep{i}"), ident=f"rep{i}"))
+        return view.render(prefix="left-")
+
+    def test_overlay_keeps_valid_members_when_one_is_skipped(self):
+        """A multiWig with one bad member URL renders the other members."""
+        view = self._multiwig(self.GOOD_URL, self.BAD_URL, self.GOOD_URL)
+        tracks = view.to_dict()["tracks"]
+        assert [t["id"] for t in tracks] == ["left-track-rep0", "left-track-rep2"]
+
+    def test_first_remaining_member_keeps_its_y_axis(self):
+        """When the first member is skipped, the first rendered member still shows the y axis."""
+        view = self._multiwig(self.BAD_URL, self.GOOD_URL, self.GOOD_URL)
+        tracks = view.to_dict()["tracks"]
+        assert [t["id"] for t in tracks] == ["left-track-rep1", "left-track-rep2"]
+        assert tracks[0]["y"]["axis"] == "right"
+        assert tracks[1]["y"]["axis"] == "none"
+
+    def test_multiwig_with_no_valid_members_is_dropped(self):
+        """A multiWig whose members all fail validation renders nothing."""
+        assert self._multiwig(self.BAD_URL, self.BAD_URL) is None
