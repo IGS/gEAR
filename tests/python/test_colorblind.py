@@ -6,7 +6,6 @@ import types
 from pathlib import Path
 
 import pytest
-
 from gear import colorblind
 from helpers.cgi_harness import run_cgi
 
@@ -104,15 +103,51 @@ def test_annotation_strand_colors(gosling_spec, colorblind_mode):
     assert ranges and all(r == expected for r in ranges)
 
 
+def _gosling_panel(gosling_spec, monkeypatch, tracks, colorblind_mode):
+    """The left panel ("left-view") of the spec GET /plot/<dataset_id>/gosling builds from the given hub tracks."""
+    import json
+
+    from flask import Flask
+    from flask_restful import Api
+
+    monkeypatch.setattr(gosling_spec.geardb, "get_dataset_by_id", lambda **kwargs: object())
+    monkeypatch.setattr(gosling_spec, "_fetch_tracks_from_hub", lambda hub_url, assembly: [dict(t) for t in tracks])
+    monkeypatch.setattr(gosling_spec, "get_gene_info", lambda gene, assembly: ("mm10.chr7:100000-200000", "Pou4f3"))
+    monkeypatch.setattr(gosling_spec, "build_assembly_array", lambda assembly: [["chr1", 1000000], ["chr7", 145441459]])
+
+    app = Flask(__name__)
+    Api(app).add_resource(gosling_spec.GoslingSpec, "/plot/<dataset_id>/gosling")
+    query = {"gene": "Pou4f3", "assembly": "mm10", "hub_url": "https://example.org/hub.txt",
+             "colorblind_mode": str(colorblind_mode).lower()}
+    body = app.test_client().get("/plot/DS1/gosling", query_string=query).get_json()
+    return _find_node(json.loads(body["spec"]), "left-view")
+
+
+def _find_node(node, node_id):
+    """The spec node (track or view) with the given id, searching depth-first, or None."""
+    if isinstance(node, dict):
+        if node.get("id") == node_id:
+            return node
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            found = _find_node(child, node_id)
+            if found is not None:
+                return found
+    return None
+
+
+HIC_TRACK = {"type": "hic", "track": "contacts", "bigDataUrl": "https://example.org/contacts.hic",
+             "gos_url": "https://higlass.example.org/api/v1/tileset_info/?d=abc"}
+
+
 @pytest.mark.parametrize("colorblind_mode, colorscale", [(False, "bupu"), (True, "cividis")])
-def test_hic_colorscale(gosling_spec, colorblind_mode, colorscale):
-    spec = gosling_spec.HiCSpec(data_url="https://example.org/a.mcool", colorblind=colorblind_mode)
-    track = spec.get_encoding(100, 100).to_dict()
-    assert track["color"]["range"] == colorscale
+def test_hic_colorscale(gosling_spec, monkeypatch, colorblind_mode, colorscale):
+    panel = _gosling_panel(gosling_spec, monkeypatch, [HIC_TRACK], colorblind_mode)
+    assert _find_node(panel, "left-track-contacts")["color"]["range"] == colorscale
 
 
-
-def _track_colors(view):
+def _track_colors(node):
     """Single colors of every data track in a rendered panel, in order (multiWig members included)."""
     def walk(node):
         if isinstance(node, dict):
@@ -124,7 +159,7 @@ def _track_colors(view):
         elif isinstance(node, list):
             for item in node:
                 yield from walk(item)
-    return list(walk(view.to_dict()))
+    return list(walk(node))
 
 
 HUB_TRACKS = [
@@ -136,14 +171,14 @@ HUB_TRACKS = [
 ]
 
 
-def test_hub_track_colors_kept_in_normal_mode(gosling_spec):
-    view, _ = gosling_spec.build_gosling_tracks([], HUB_TRACKS)
-    assert set(_track_colors(view)) == {"rgb(255,0,0)", "rgb(0,255,0)"}
+def test_hub_track_colors_kept_in_normal_mode(gosling_spec, monkeypatch):
+    panel = _gosling_panel(gosling_spec, monkeypatch, HUB_TRACKS, colorblind_mode=False)
+    assert set(_track_colors(panel)) == {"rgb(255,0,0)", "rgb(0,255,0)"}
 
 
-def test_hub_track_colors_replaced_in_colorblind_mode(gosling_spec):
-    view, _ = gosling_spec.build_gosling_tracks([], HUB_TRACKS, colorblind=True)
-    colors = _track_colors(view)
+def test_hub_track_colors_replaced_in_colorblind_mode(gosling_spec, monkeypatch):
+    panel = _gosling_panel(gosling_spec, monkeypatch, HUB_TRACKS, colorblind_mode=True)
+    colors = _track_colors(panel)
     # Every data track gets its own palette color, skipping the two used by the annotation strands
     assert len(colors) == 4 and len(set(colors)) == 4
     assert set(colors) <= set(colorblind.categorical_colors(len(HUB_TRACKS) + 2)[2:])

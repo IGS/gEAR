@@ -16,6 +16,7 @@ h11==0.16.0
 hic2cool==0.8.3
 httpcore==1.0.9
 httpx==0.28.1
+hub2gos==0.6.0
 itsdangerous==2.2.0
 jupyterlab==4.0.5
 jupyter==1.0.0

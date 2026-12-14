@@ -1,16 +1,18 @@
 """
 gosling_spec.py - Build Gosling genome browser specs from UCSC track hubs.
 
-Serves /plot/<dataset_id>/gosling in www/api/api.py. Hub tracks (BigWig, BED,
-BigInteract, VCF, Hi-C, multiWig) are converted into a Gosling JSON spec
+Serves /plot/<dataset_id>/gosling in www/api/api.py. The hub's tracks (BigWig, bigBed,
+BigInteract, VCF, Hi-C, multiWig) are turned into Gosling tracks by the hub2gos package
+(https://pypi.org/project/hub2gos/). This module adds gEAR's layout around them: the gene
+annotation track, the genome-wide and chromosome views, and the Panel A/B region view
 zoomed to a requested gene.
 """
 
 import ipaddress
+import logging
 import os
 import re
 import sys
-from abc import ABC, abstractmethod
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -25,6 +27,7 @@ from gear.trackhub import (
     parse_hub_from_file,
     parse_tracks_from_trackdb,
 )
+from hub2gos import RenderOptions, build_tracks
 
 from .common import ANNOTATION_BEDDB_UID, HIGLASS_URL
 
@@ -72,27 +75,38 @@ ASSEMBLY_TO_CHROMSIZES_FILE = {
 GENOMES_ROOT = "https://umgear.org/tracks/genomes/"
 
 
-def _resolve_track_url(track: dict, use_gosling: bool = True) -> str | None:
+class _StderrHandler(logging.StreamHandler):
+    """A StreamHandler that writes to whatever sys.stderr is when a message is logged, not when it was created."""
+
+    @property
+    def stream(self):
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, value):
+        pass  # always sys.stderr
+
+
+def _log_hub2gos_warnings() -> None:
     """
-    Resolve the appropriate URL for a track based on context and available fields.
+    Send hub2gos warnings (e.g. a track skipped because of its data URL) to stderr, which is
+    Apache's error log, like the rest of this module's messages.
 
-    For Gosling visualization, prefers gos_url if available (supports different file types).
-    For UCSC export, uses bigDataUrl directly.
-
-    Args:
-        track (dict): Track specification dictionary.
-        use_gosling (bool): If True, prefer gos_url for Gosling compatibility. If False, use bigDataUrl.
-
-    Returns:
-        str or None: The resolved URL, or None if URL cannot be determined.
+    hub2gos logs through the logging module and attaches only a NullHandler, so without this its
+    messages are dropped. Safe to call more than once: the handler is added only once.
     """
+    logger = logging.getLogger("hub2gos")
+    if any(getattr(handler, "gear_handler", False) for handler in logger.handlers):
+        return
+    handler = _StderrHandler()
+    handler.setLevel(logging.WARNING)
+    handler.setFormatter(logging.Formatter("%(levelname)s (hub2gos): %(message)s"))
+    handler.gear_handler = True  # marks the handler so a module reload doesn't add a second one
+    logger.addHandler(handler)
 
-    # Gosling context: prefer gos_url if available
-    if use_gosling and track.get("gos_url"):
-        return track["gos_url"]
 
-    # Fall back to bigDataUrl
-    return track.get("bigDataUrl")
+_log_hub2gos_warnings()
+
 
 def _fix_local_gos_urls(tracks: list[dict], hub_url: str) -> list[dict]:
     """
@@ -383,9 +397,10 @@ def build_bed_annotation_tracks(assembly, zoom=False, title="left", colorblind=F
 
     # These are shared amongst the genes and exons track
     condensed_row = gos.Row(field="strand", type="nominal", domain=["+", "-"], range=[0, MINUS_ROW_POSITION])  # type:ignore
-    expanded_row = gos.Row(field="displace_row", type="nominal")    # type: ignore
-    #row = expanded_row if zoom else condensed_row
-    row=condensed_row
+    # For the displaced (piled) rows tried in the commented-out blocks below, the zoomed panels would use:
+    # expanded_row = gos.Row(field="displace_row", type="nominal")
+    # row = expanded_row if zoom else condensed_row
+    row = condensed_row
 
     strand_colors = categorical_colors(2) if colorblind else ["darkblue", "darkred"]
     color = gos.Color(field="strand", type="nominal", domain=["+", "-"], range=strand_colors)  # type:ignore
@@ -599,160 +614,62 @@ def build_genome_wide_view(
     return genome_wide_view
 
 
-def build_gosling_tracks(rendered_tracks: list, track_descriptors: list, zoom:bool=False, prefix:str="", position_str:str="NA", colorblind:bool=False):
+# Track types gEAR won't draw, with the reason shown to users in the response's "skipped" list
+REFUSED_TRACK_TYPES = {
+    "bam": "BAM tracks are too resource-intensive. Use BigWig or BigBed instead.",
+}
+
+
+def build_gosling_tracks(annotation_view, track_descriptors: list, zoom: bool = False, prefix: str = "left-",
+                         position_str: str = "NA", colorblind: bool = False):
     """
-    Builds and configures Gosling tracks based on the provided track specifications.
+    Builds one panel (Panel A or Panel B) of the region view: the gene annotation track
+    followed by the hub's tracks, which hub2gos turns into Gosling tracks.
 
     Args:
-        rendered_tracks (list): A list of track objects.
-        track_descriptors (list): A list of dictionaries, each representing a track specification. Each track dict should contain at least:
-            - "type" (str): The type of the track (e.g., "bam", "bigWig", "bed", "vcf").
-            - "bigDataUrl" (str): The URL to the data file for the track.
-            - Optional: "color" (str), and other track-specific attributes.
-        zoom (bool, optional): If True, builds both left and right tracks for zoomed-in views. Defaults to False.
-        colorblind (bool, optional): If True, replace the hub's track colors (including multiWig overlay members)
-            with colorblind-friendly colors, assigned in track order, and use a colorblind-friendly Hi-C colorscale.
-            Defaults to False.
+        annotation_view: The gene annotation view from build_bed_annotation_tracks(), drawn first.
+        track_descriptors (list): Track dicts from the hub (see _fetch_tracks_from_hub()).
+        zoom (bool): If True, the panel is half width, for the two-panel layout.
+        prefix (str): "left-" for Panel A or "right-" for Panel B. Prepended to every track and view id.
+        position_str (str): The gene's position (see parse_position_str()), used to highlight the gene
+            on Hi-C matrices. "NA" draws no highlight.
+        colorblind (bool): Replace the hub's track colors with colorblind-friendly colors (in hub order,
+            after the two used by the annotation strands) and use the "cividis" Hi-C colorscale.
 
     Returns:
         tuple:
-            - parent_view: The Gosling  view for the panel.
-            - hic_found: A boolean flag indicating whether any HiC tracks were found (used for downstream layout decisions).
+            - parent_view: The panel, as a Gosling stack view with id "<prefix>view".
+            - result (hub2gos.BuildResult): What hub2gos built, including hic_found (a Hi-C track is
+              drawn) and skipped (tracks left out, with the reason).
 
     Notes:
-        - Unsupported track types or tracks missing "bigDataUrl" are skipped with a warning.
-        - The function uses specific builder classes for each supported track type.
-        - Tracks are configured with properties such as title, width, height, opacity, and visibility.
+        - Tracks with "visibility hide" are left out and not reported as skipped.
+        - Track types in REFUSED_TRACK_TYPES, unsupported types, and tracks whose data URL Gosling
+          can't stream are left out and reported in result.skipped.
     """
+    _, chrom, start, end = parse_position_str(position_str) if position_str != "NA" else (None, None, None, None)
+    hic_highlight = (chrom, start, end) if chrom is not None else None
 
-    TRACK_TYPE_2_SPEC = {
-        "bam": BamSpec,
-        "bigWig": BigWigSpec,
-        "bigBed": BedSpec,
-        "vcfTabix": VcfSpec,
-        "hic": HiCSpec,
-        "bigInteract": BigInteractSpec,
-    }
+    options = RenderOptions(
+        width=EXPANDED_WIDTH if zoom else CONDENSED_WIDTH,
+        height=EXPANDED_HEIGHT if zoom else CONDENSED_HEIGHT,
+        prefix=prefix,
+        colorblind=colorblind,
+        # The first two colorblind colors are left to the gene annotation strands
+        palette=categorical_colors(len(track_descriptors) + 2)[2:] if colorblind else None,
+        refuse=REFUSED_TRACK_TYPES,
+        scale_multiwig_height=True,  # a "full" multiWig is taller than a "dense" one, like single tracks
+        default_visibility="dense",
+        hic_highlight=hic_highlight,
+    )
+    result = build_tracks(track_descriptors, options)
 
-    hic_found = False
-
-    multiwig_groups = {}
-
-    # In colorblind mode, data tracks take palette colors in hub order (so both zoom panels match).
-    # The first two colors are left to the gene annotation strands.
-    track_palette = iter(categorical_colors(len(track_descriptors) + 2)[2:]) if colorblind else None
-
-    # Build each individual track based on its type
-    for group_track in track_descriptors:
-        container = group_track.get("container", None)
-        if container and container == "multiWig":
-            multiwig_groups[group_track["track"]] = {
-                "visibility": group_track.get("visibility", "dense"),
-                "tracks": [],
-                "index": len(rendered_tracks)
-            }
-            rendered_tracks.append(None)  # reserve this exact position for later
-            continue
-
-        # Process multiWig view after all the individual views
-        parent = group_track.get("parent", None)
-        if parent and parent in multiwig_groups and group_track.get("type", "") == "bigWig":
-            multiwig_groups[parent]["tracks"].append(group_track)
-            continue
-
-        track_type = group_track.get("type", "")
-        spec_builder_class = TRACK_TYPE_2_SPEC.get(track_type, None)
-
-        if spec_builder_class is None:
-            print(
-                f"WARNING: Unsupported track type '{track_type}' for track '{group_track.get('shortLabel', '')}'; skipping.",
-                file=sys.stderr,
-            )
-            continue
-
-        # Resolve URL for Gosling context
-        data_url = _resolve_track_url(group_track, use_gosling=True)
-        if not data_url:
-            print(
-                f"WARNING: Could not resolve URL for track '{group_track.get('shortLabel', '')}'; skipping.",
-                file=sys.stderr,
-            )
-            continue
-
-        # Get other attributes to pass to the class
-        color = group_track.get("color", "orange")  # Default color if not specified
-        if track_palette is not None and spec_builder_class != HiCSpec:
-            color = next(track_palette)
-
-        # Title should be based on shortLabel, longLabel, bigDataUrl (in that order)
-        title = group_track.get("shortLabel", group_track.get("longLabel", "bigDataUrl"))
-
-        visibility = group_track.get("visibility", "dense")  # Dense, full, hide
-
-        ident = group_track.get("track") or title.replace(" ", "_").lower()  # Use track ID if available, otherwise a sanitized version of the title
-
-        # add any "gos_*" properties to kwargs
-        kwargs = {}
-        for key, value in group_track.items():
-            if key.startswith("gos_"):
-                kwargs[key] = value
-
-        try:
-            spec_builder = spec_builder_class(
-                data_url=data_url, color=color, zoom=zoom, title=title, ident=ident, visibility=visibility,
-                colorblind=colorblind, **kwargs
-            )
-
-            # If our datatype is HiC, do two things:
-            # 1) Build the view using the HiC track and assign that as the "rendeed track
-            # 2) Set a flag that can be passed downstream to add padding to the zoomed region, since HiC tracks need more context to be interpretable.
-            if spec_builder_class == HiCSpec:
-                hic_view_obj = HiCViewSpec(
-                    title=title, zoom=zoom, ident=ident, visibility=visibility
-                )
-                hic_view = hic_view_obj.render(hic_obj=spec_builder, prefix=prefix, position_str=position_str)
-                if hic_view is not None:
-                    rendered_track = hic_view
-                hic_found = True
-            else:
-                rendered_track = spec_builder.render(prefix=prefix)
-            # Skip if track validation failed (render returns None)
-            if rendered_track is None:
-                continue
-            rendered_tracks.append(rendered_track)
-        except Exception as e:
-            print(f"ERROR building track '{title}': {e}", file=sys.stderr)
-            continue
-
-    # Build multiWig views after all the individual tracks have been built
-    for parent_id, group_tracks in multiwig_groups.items():
-        if not group_tracks:
-            continue
-        multiwig_view_obj = MultiWigSpec(title=parent_id, ident=parent_id, zoom=zoom, visibility=group_tracks["visibility"])
-        for group_track in group_tracks["tracks"]:
-            track_obj = BigWigSpec(
-                data_url = _resolve_track_url(group_track, use_gosling=True),
-                color=next(track_palette) if track_palette is not None else group_track.get("color", "orange"),
-                ident=group_track.get("track") or group_track.get("shortLabel", "").replace(" ", "_").lower(),
-                zoom=zoom
-            )
-            multiwig_view_obj.add_member(track_obj)
-
-        multiwig_view = multiwig_view_obj.render(prefix=prefix)
-        rendered_tracks[group_tracks["index"]] = multiwig_view if multiwig_view is not None else None
-
-    # filter out Nones in the tracks
-    rendered_tracks = [track for track in rendered_tracks if track is not None]
-
-    link_id = "zoom-to-panel-a"
-    if prefix == "right-":
-        link_id = "zoom-to-panel-b"
-
-    parent_view = gos.stack(*rendered_tracks).properties(
+    link_id = "zoom-to-panel-b" if prefix == "right-" else "zoom-to-panel-a"
+    parent_view = gos.stack(annotation_view, *result.tracks).properties(
         id=f"{prefix}view", linkingId=link_id, spacing=0,
     )
 
-    return parent_view, hic_found
+    return parent_view, result
 
 
 def build_region_view(parent_view_left, parent_view_right=None):
@@ -794,7 +711,7 @@ def get_gene_info(gene_symbol, assembly):
         response = requests.get(f"http://127.0.0.1/api/higlass/genes/{gene_symbol}", params={"assembly": assembly})
         response.raise_for_status()
     except requests.RequestException as e:
-        print(f"Failed to retrieve gene information for {gene_symbol}", file=sys.stderr)
+        print(f"Failed to retrieve gene information for {gene_symbol}: {e}", file=sys.stderr)
         return ("NA", "NA")
 
     gene_info = response.json()
@@ -918,560 +835,6 @@ def zoom_view_to_domain(view, position_str, hic_found=False):
     )
     return view
 
-class Component(ABC):
-    """Base class for anything that can be rendered in a Gosling layout."""
-    @abstractmethod
-    def render(self):
-        """
-        Return the Gosling object for this component.
-        """
-        pass
-
-class TrackSpec(ABC):
-    """
-    Abstract base for a single Gosling track built from a remote data file.
-
-    Extra keyword arguments (e.g. hub stanza fields such as "gos_" options) are set
-    as instance attributes.
-    """
-    def __init__(self, data_url, color="steelblue", zoom=False, title="", ident="", visibility="full", colorblind=False, **kwargs):
-        self.data_url = data_url
-        self.colorblind = colorblind  # Use colorblind-friendly colorscales (e.g. Hi-C)
-        self.color = color  # Passed as RGB string
-        self.zoom = zoom
-        self.width = EXPANDED_WIDTH if zoom else CONDENSED_WIDTH
-        self.height = EXPANDED_HEIGHT if zoom else CONDENSED_HEIGHT
-        self.title = title
-        self.ident = ident or title
-        self.visibility = visibility
-        self.track = None
-
-        if self.visibility == "hide":
-            self.height = 0 # effectively hide it
-        elif self.visibility == "full":
-            self.height *= 1.5
-
-        if kwargs:
-            for key, value in kwargs.items():
-                setattr(self, key, value)
-
-    @abstractmethod
-    def get_encoding(self, width, height, prefix="", is_child=False):
-        """Returns a track with specific dimensions applied by the parent."""
-        pass
-
-    def render(self, prefix=""):
-        """Standalone render using default dimensions."""
-        if self.visibility == "hide":
-            return None
-        return self.get_encoding(self.width, self.height, prefix=prefix, is_child=False)
-
-    def validate_track_url(self, url: str, expected_extensions: list[str]) -> None:
-        """
-        Validate track URL with scheme, extension, and accessibility checks.
-
-        Performs checks in order of cost (cheapest first) to fail fast:
-        1. Scheme validation (no network)
-        2. Extension validation (no network)
-
-        Args:
-            url (str): URL to validate.
-            expected_extensions (list[str]): List of valid extensions (e.g., ['.bam', '.bw']).
-
-        Raises:
-            ValueError: If any validation fails.
-        """
-        # Cheap checks first
-        self._validate_url_scheme(url)
-        self._validate_url_extension(url, expected_extensions)
-
-    @staticmethod
-    def _validate_url_scheme(url: str) -> None:
-        """Common URL scheme validation."""
-        if not (url.startswith("http://") or url.startswith("https://")):
-            raise ValueError("Invalid URL: must start with http:// or https://")
-
-    @staticmethod
-    def _validate_url_extension(url: str, valid_extensions: list[str]) -> None:
-        """Validate URL ends with one of the valid extensions (case-insensitive)."""
-        normalized_url = url.lower()
-        normalized_extensions = [ext.lower() for ext in valid_extensions]
-
-        if not any(normalized_url.endswith(ext) for ext in normalized_extensions):
-            extensions_str = ", ".join(valid_extensions)
-            raise ValueError(f"Invalid URL: must end with {extensions_str}")
-
-class BamSpec(TrackSpec):
-    """
-    BAM coverage track. Currently disabled; the constructor raises NotImplementedError.
-    """
-    def __init__(self, *args, **kwargs):
-        raise NotImplementedError("BAM tracks are currently not supported due to performance issues. Please use BigWig or BigBed formats instead.")
-
-    def get_encoding(self, width, height, prefix="", is_child=False):
-        """
-        Return a coverage bar track for the BAM file, or None if the URL is invalid.
-        """
-        url = self.data_url
-        color = self.color
-
-        try:
-            self.validate_track_url(url, [".bam"])
-            self.validate_track_url(f"{url}.bai", [".bam.bai"])
-        except ValueError as e:
-            print(f"WARNING: Skipping BAM track '{self.title}': {e}", file=sys.stderr)
-            return None
-
-        bamData = gos.bam(url=url, indexUrl=f"{url}.bai")
-
-        track = (
-            gos.Track(
-                data=bamData,  # pyright: ignore[reportArgumentType]
-            )
-            .mark_bar()
-            .encode(
-                x=gos.X(field="start", type="genomic"),  # pyright: ignore[reportArgumentType]
-                xe=gos.X(field="end", type="genomic"),  # pyright: ignore[reportArgumentType]
-                y=gos.Y(field="coverage", type="quantitative", axis="right"),  # pyright: ignore[reportArgumentType]
-                color=gos.Color(value=color),
-            ).properties(
-                width=width,
-                id=f"{prefix}track-{self.ident}",   # Use the file name without extension as the ID
-            )
-        )
-
-        if not is_child:
-            track = track.properties(
-                height=height,
-                title=self.title
-                )
-
-        return track
-
-
-class BedSpec(TrackSpec):
-    """
-    Tabix-indexed BED (.bed.gz) interval track.
-    """
-    def get_encoding(self, width, height, prefix="", is_child=False):
-        """
-        Return a rect track of the BED intervals, or None if the URL is invalid.
-        """
-        url = self.data_url
-        color = self.color
-
-        try:
-            self.validate_track_url(url, [".bed.gz"])
-            self.validate_track_url(f"{url}.tbi", [".bed.gz.tbi"])
-        except ValueError as e:
-            print(f"WARNING: Skipping BED track '{self.title}': {e}", file=sys.stderr)
-            return None
-
-        bed_data = gos.bed(url=url, indexUrl=f"{url}.tbi")
-
-        track = (
-            gos.Track(
-                data=bed_data,  # pyright: ignore[reportArgumentType]
-            )
-            .mark_rect()
-            .encode(
-                x=gos.X(field="start", type="genomic", axis="none"),  # pyright: ignore[reportArgumentType]
-                xe=gos.X(field="end", type="genomic"),  # pyright: ignore[reportArgumentType]
-                size=gos.Size(value=10),
-                color=gos.Color(value=color),
-            ).properties(
-                width=width,
-                id=f"{prefix}track-{self.ident}",  # Use the file name without extension as the ID
-            )
-        )
-
-        if not is_child:
-            track = track.properties(
-                height=height,
-                title=self.title
-                )
-
-        return track
-
-class BigWigSpec(TrackSpec):
-    """
-    BigWig signal track drawn as an area chart.
-    """
-    def get_encoding(self, width, height, prefix="", is_child=False):
-        """
-        Return an area track of the BigWig signal, or None if the URL is invalid.
-        """
-        url = self.data_url
-        color = self.color
-
-        try:
-            self.validate_track_url(url, [".bw", ".bigwig"])
-        except ValueError as e:
-            print(f"WARNING: Skipping BigWig track '{self.title}': {e}", file=sys.stderr)
-            return None
-
-        # TODO: figure out appropriate binsize when zooming out: Default is 256. It looks blocky briefly
-        bigwig_data = gos.bigwig(url=url)
-
-        track = (
-            gos.Track(
-                data=bigwig_data,  # pyright: ignore[reportArgumentType]
-            )
-            .mark_area()
-            .encode(
-                color=gos.Color(value=color),
-                # Tooltip only works when hovering over the peak
-                tooltip=[
-                    gos.Tooltip(field="position", type="genomic", alt="Position"),  # type: ignore
-                    gos.Tooltip(field="value", type="quantitative", alt="Peak value", format=".2"),  # type: ignore
-                ],
-                x=gos.X(field="start", type="genomic", axis="none"),  # pyright: ignore[reportArgumentType]
-                xe=gos.X(field="end", type="genomic"),  # pyright: ignore[reportArgumentType]
-                y=gos.Y(field="value", type="quantitative", axis="right", aggregate="count"),  # pyright: ignore[reportArgumentType]
-            )
-            .properties(
-                width=width,
-                id=f"{prefix}track-{self.ident}",  # Use the file name without extension as the ID
-            )
-        )
-
-        # If this track has a parent view, the encoding will be determined by the parent.
-        if not is_child:
-            track = track.properties(
-                height=height,
-                title=self.title,
-            )
-
-        return track
-
-class BigInteractSpec(TrackSpec):
-    """
-    Splice-junction/interaction track drawn as arcs within the track.
-    """
-    # This is based on STAR splice-junction output, which is a tab-delimited file with the following columns:
-    # chr, start, end, strand, intron_motif, annotated, unique_reads, multi_reads, max_overhang
-    def get_encoding(self, width, height, prefix="", is_child=False):
-        """
-        Return a withinLink arc track; arcs are flipped if the "gos_flip" field is truthy.
-        """
-        url = self.data_url
-        color = self.color
-
-        flip = False
-        if hasattr(self, 'gos_flip'):
-            flip = True if self.gos_flip.lower() in ["true", "yes", "1"] else False
-
-        biginteract_data = gos.beddb(
-            url=url,
-            genomicFields=[
-                {"index": 1, "name": "start"},
-                {"index": 2, "name": "end"}
-            ],
-            valueFields=[
-                {"index": 0, "name": "chr", "type": "nominal"},
-                {"index": 3, "name": "strand", "type": "nominal"},
-            ],
-        )
-
-        track = (
-            gos.Track(
-                data=biginteract_data,  # pyright: ignore[reportArgumentType]
-            )
-            .mark_withinLink()
-            .encode(
-                x=gos.X(field="start", type="genomic", axis="none"),  # pyright: ignore[reportArgumentType]
-                xe=gos.X(field="end", type="genomic"),  # pyright: ignore[reportArgumentType]
-                y=gos.Y(flip=flip),
-                stroke=gos.Stroke(value=color),
-                strokeWidth=gos.StrokeWidth(value=1)
-            ).properties(
-                width=width,
-                id=f"{prefix}track-{self.ident}",  # Use the file name without extension as the ID
-            )
-        )
-
-        if not is_child:
-            track = track.properties(
-                height=height,
-                title=self.title,
-            )
-
-        return track
-
-class VcfSpec(TrackSpec):
-    """
-    Tabix-indexed VCF (.vcf.gz) variant track drawn as one row of points.
-    """
-    def get_encoding(self, width, height, prefix="", is_child=False):
-        """
-        Return a point track of the VCF variants (x = POS, hub colour, POS/REF/ALT/MUTTYPE tooltip),
-        or None if the URL is invalid.
-        """
-        url = self.data_url
-        color = self.color
-
-        try:
-            self.validate_track_url(url, [".vcf.gz"])
-            self.validate_track_url(f"{url}.tbi", [".vcf.gz.tbi"])
-        except ValueError as e:
-            print(f"WARNING: Skipping VCF track '{self.title}': {e}", file=sys.stderr)
-            return None
-
-        vcf_data = gos.VcfData(type="vcf", url=url, indexUrl=f"{url}.tbi")  # type: ignore
-
-        # gosling.js VCF data has POS, POSEND, REF, ALT, QUAL, MUTTYPE, DISTPREV and DISTPREVLOGE fields.
-        # Variants are drawn as one row of points, with no y channel: QUAL is often missing ("."),
-        # and a rainfall plot (DISTPREVLOGE on y) is a mutation-density view, not a sensible default.
-        track = (
-            gos.Track(
-                data=vcf_data,  # pyright: ignore[reportArgumentType]
-            )
-            .mark_point()
-            .encode(
-                x=gos.X(field="POS", type="genomic", axis="none"),  # pyright: ignore[reportArgumentType]
-                color=gos.Color(value=color),
-                tooltip=[
-                    gos.Tooltip(field="POS", type="genomic", alt="Position"),  # type: ignore
-                    gos.Tooltip(field="REF", type="nominal", alt="Reference"),  # type: ignore
-                    gos.Tooltip(field="ALT", type="nominal", alt="Alternate"),  # type: ignore
-                    gos.Tooltip(field="MUTTYPE", type="nominal", alt="Mutation type"),  # type: ignore
-                ],
-            ).properties(
-                width=width,
-                id=f"{prefix}track-{self.ident}",  # Use the file name without extension as the ID
-            )
-        )
-
-        if not is_child:
-            track = track.properties(
-                height=height,
-                title=self.title)
-
-        return track
-
-class HiCSpec(TrackSpec):
-    """
-    Hi-C contact matrix track.
-    """
-    def get_encoding(self, width, height, prefix="", is_child=False):
-        """
-        Return a matrix track colored by contact value.
-        """
-        url = self.data_url
-        #color = self.color  # colorscale instead of single color
-
-        """Accepted HiGlass color ranges (others will not work)
-            viridis: interpolateViridis,
-            grey: interpolateGreys,
-            warm: interpolateWarm,
-            spectral: interpolateSpectral,
-            cividis: interpolateCividis,
-            bupu: interpolateBuPu,
-            rdbu: interpolateRdBu,
-            hot: interpolateYlOrBr,
-            pink: interpolateRdPu
-        """
-
-        #try:
-        # TODO: This requires the HiGlass mcool path
-        #    self.validate_track_url(url)
-        #except ValueError:
-        #    raise
-
-        hic_data = gos.matrix(url=url)
-
-        hic_track = (
-            gos.Track(
-                data=hic_data,  # pyright: ignore[reportArgumentType]
-            )
-            .mark_bar()
-            .encode(
-                x=gos.X(field="xs", type="genomic", axis="bottom"),  # pyright: ignore[reportArgumentType]
-                xe=gos.Xe(field="xe", type="genomic", axis="none"),  # pyright: ignore[reportArgumentType]
-                y=gos.Y(field="ys", type="genomic", axis="none"),  # pyright: ignore[reportArgumentType]
-                ye=gos.Ye(field="ye", type="genomic", axis="none"),  # pyright: ignore[reportArgumentType]
-                color=gos.Color(field="value", type="quantitative", range="cividis" if self.colorblind else "bupu", legend=True),  # pyright: ignore[reportArgumentType]
-                style=gos.Style(matrixExtent="full"), # pyright: ignore[reportArgumentType]
-            ).properties(
-                width=width,
-                id=f"{prefix}track-{self.ident}",  # Use the file name without extension as the ID
-            )
-        )
-
-        if not is_child:
-            hic_track = hic_track.properties(
-                height=height,
-                title=self.title
-                )
-
-        return hic_track
-
-    def add_annotation_track(self, position_str):
-        """
-        Return a translucent yellow overlay track highlighting the gene region on the matrix.
-
-        Args:
-            position_str (str): Gene position in the format accepted by parse_position_str.
-        """
-        _, chrom, start, end = parse_position_str(position_str)
-
-        json_data = gos.json(
-            values=[
-                {
-                    "c": chrom,
-                    "x": start,
-                    "xe": end,
-                    "y": start,
-                    "ye": end,
-                }
-            ],
-            chromosomeField="c",
-            genomicFields=["x", "xe", "y", "ye"],
-            )
-
-        track = (
-            gos.Track(
-                data=json_data, # type: ignore
-            )
-            .mark_bar()
-            .encode(
-                x=gos.X(field="x", type="genomic", axis="none"), # pyright: ignore[reportArgumentType]
-                xe=gos.Xe(field="xe", type="genomic", axis="none"), # pyright: ignore[reportArgumentType]
-                y=gos.Y(field="y", type="genomic", axis="none"), # pyright: ignore[reportArgumentType]
-                ye=gos.Ye(field="ye", type="genomic", axis="none"), # pyright: ignore[reportArgumentType]
-                color=gos.Color(value="yellow"),
-                opacity=gos.Opacity(value=0.2),
-                stroke=gos.Stroke(value="yellow"),
-                strokeWidth=gos.StrokeWidth(value=4),
-            )
-        )
-
-        return track
-
-# Assembly track class
-class AssemblySpec:
-    """
-    Placeholder for an assembly track spec (not yet implemented).
-    """
-    pass
-
-
-class ViewSpec(ABC):
-    """
-    Abstract base for a Gosling view that combines multiple TrackSpec members.
-    """
-    def __init__(self, title="", zoom=False, ident="", visibility="full"):
-        self.title = title
-        self.ident = ident or title
-        self.zoom = zoom
-        self.visibility = visibility
-        self.width = EXPANDED_WIDTH if zoom else CONDENSED_WIDTH
-        self.height = EXPANDED_HEIGHT if zoom else CONDENSED_HEIGHT
-
-        if self.visibility == "hide":
-            self.height = 0
-        elif self.visibility == "full":
-            self.height *= 1.5
-
-        self.members = [] # List of TrackSpec objects
-
-    def add_member(self, track: TrackSpec):
-        """
-        Add a track to this view.
-        """
-        self.members.append(track)
-
-    def clear_members(self):
-        """
-        Remove all member tracks from this view.
-        """
-        self.members = []
-
-    @abstractmethod
-    def render(self):
-        """Returns the final gosling view (overlay/stack)"""
-        pass
-
-class HiCViewSpec(ViewSpec):
-    """
-    Square view for a Hi-C track, optionally overlaid with a gene-region highlight.
-    """
-    def render(self, hic_obj: HiCSpec,  prefix="", position_str="NA"):
-        """
-        Render the Hi-C track as a square view.
-
-        Args:
-            hic_obj (HiCSpec): The Hi-C track to render.
-            prefix (str): Prefix for the view ID.
-            position_str (str): Gene position string. If "NA", no highlight overlay is added.
-
-        Returns:
-            The Gosling track or overlay view, or None if the view is hidden.
-
-        Raises:
-            ValueError: If hic_obj is None.
-        """
-        if self.visibility == "hide":
-            return None
-
-        if hic_obj is None:
-            raise ValueError("HiCViewSpec requires a hic_obj to render.")
-
-        # Use "width" as "height" to maintain square aspect ratio
-        hic_track = hic_obj.get_encoding(width=self.width, height=self.width, prefix=prefix, is_child=True)
-
-        if position_str == "NA":
-            return hic_track
-
-        annotation_track = hic_obj.add_annotation_track(position_str)
-        view = gos.overlay(hic_track, annotation_track, width=self.width, height=self.width, id=f"{prefix}view-{self.ident}")
-
-        return view
-
-class MultiWigSpec(ViewSpec):
-    """
-    MultiWig is a UCSC Genome Browser container format that holds a collection of BigWig tracks.
-    They will be displayed in an overlay format instead of a stack, so that they can be easily compared to each other.
-    """
-
-    def render(self, prefix=""):
-        """
-        Render the member BigWig tracks as one overlay view.
-
-        Members that fail validation (get_encoding returns None) are left out. Returns None if the
-        view is hidden or no member could be rendered.
-        """
-        if self.visibility == "hide":
-            return None
-
-        # Each child 'encodes' itself, but the MultiWig controls the container properties
-        rendered_members = []
-        for member in self.members:
-            track = member.get_encoding(width=self.width, height=self.height, prefix=prefix, is_child=True)
-            if track is not None:
-                rendered_members.append(track)
-
-        if not rendered_members:
-            return None
-
-        # Only the first rendered track shows the y-axis
-        for i in range(1, len(rendered_members)):
-            rendered_members[i] = rendered_members[i].properties(
-                y=gos.Y(field="value", type="quantitative", axis="none", aggregate="count")  # pyright: ignore[reportArgumentType]
-            )
-
-        # We wrap them in the overlay
-        return gos.overlay(*rendered_members).properties(
-            title=self.title,
-            width=self.width,
-            height=self.height,
-            opacity=gos.Opacity(value=0.5), # Better for multi-way overlays,
-            id=f"{prefix}view-{self.ident}"
-        )
-
-#####################
-
-
 class GoslingSpec(Resource):
     """
     Flask-RESTful resource that builds a Gosling spec from a dataset's track hub.
@@ -1486,8 +849,10 @@ class GoslingSpec(Resource):
 
         Returns:
             tuple: (response dict, HTTP status). The dict has "success", "spec" (JSON
-            string), "position" (gene position string or "NA"), "message", "hic_found", and
-            "regions" ({"left", "right"}: the saved ranges that were applied, or None).
+            string), "position" (gene position string or "NA"), "message", "hic_found" (a Hi-C
+            track is drawn), "regions" ({"left", "right"}: the saved ranges that were applied, or
+            None), and "skipped" (hub tracks that were left out: track, label, type, reason,
+            message and parent).
         """
         # session_id = request.cookies.get("gear_session_id", "")
         args = request.args
@@ -1513,6 +878,7 @@ class GoslingSpec(Resource):
             "message": "",
             "hic_found": False,  # If the spec has a HiC file, we need to adjust zooming behavior
             "regions": {"left": None, "right": None},  # saved panel ranges that were applied, if any
+            "skipped": [],  # hub tracks that were left out, and why (see hub2gos.SkippedTrack)
         }
 
         if assembly is None:
@@ -1552,23 +918,20 @@ class GoslingSpec(Resource):
         if new_gene_symbol != "NA":
             gene_symbol = new_gene_symbol
 
-        gos_tracks = {"left": [], "right": []}
-        # Add BED annotation tracks to left (and right if zoom) gos_tracks in the first index position
-        # build left and right track
-        # Insert into gos_tracks["left"] at index 0 (and gos_tracks["right"] if zoom)
-        gos_tracks["left"].append(build_bed_annotation_tracks(assembly, zoom, "left", colorblind=colorblind))
-        (parent_view_left, hic_found) = build_gosling_tracks(
-            gos_tracks["left"], tracks, zoom=zoom, prefix="left-", position_str=position_str, colorblind=colorblind
+        # Panel A (left), and Panel B (right) in zoom mode: the gene annotation, then the hub's tracks
+        (parent_view_left, left_result) = build_gosling_tracks(
+            build_bed_annotation_tracks(assembly, zoom, "left", colorblind=colorblind),
+            tracks, zoom=zoom, prefix="left-", position_str=position_str, colorblind=colorblind,
         )
+        hic_found = left_result.hic_found
         if region_left:
             parent_view_left = set_view_region(parent_view_left, region_left)
         parent_view_right = None
         if zoom:
-            gos_tracks["right"].append(
-                build_bed_annotation_tracks(assembly, zoom, "right", colorblind=colorblind)
-            )
+            # Both panels draw the same hub, so they skip the same tracks; report them once, from Panel A
             (parent_view_right, _) = build_gosling_tracks(
-                gos_tracks["right"], tracks, zoom=zoom, prefix="right-", position_str=position_str, colorblind=colorblind
+                build_bed_annotation_tracks(assembly, zoom, "right", colorblind=colorblind),
+                tracks, zoom=zoom, prefix="right-", position_str=position_str, colorblind=colorblind,
             )
             if region_right:
                 parent_view_right = set_view_region(parent_view_right, region_right)
@@ -1605,6 +968,7 @@ class GoslingSpec(Resource):
         response["position"] = position_str
         response["hic_found"] = hic_found
         response["regions"] = {"left": region_to_str(region_left), "right": region_to_str(region_right)}
+        response["skipped"] = [skipped.to_dict() for skipped in left_result.skipped]
         return response, 200
 
     def post(self, dataset_id):
