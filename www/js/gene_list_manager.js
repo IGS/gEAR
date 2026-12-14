@@ -2,6 +2,7 @@
 
 import { apiCallsMixin, convertToFormData, copyToClipboard, createToast, escapeHtml, getCurrentUser, getRootUrl, getUrlParameter, initCommonUI, logErrorInConsole, openModal, registerPageSpecificLoginUIUpdates, SHARE_ID_MAX_LENGTH, validateShareId } from "./common.v2.js";
 import { GeneCart } from "./classes/genecart.v2.js";
+import { openGroupShareModal } from "./group_share.js";
 
 let isAddFormOpen = false;
 const resultsPerPage = 20;
@@ -308,6 +309,10 @@ class ResultItem {
                 throw Error(`Invalid gene list type: ${this.gctype}`);
             }
 
+        });
+
+        parentElt.querySelector(".js-share-gc-groups")?.addEventListener("click", () => {
+            openGroupShareModal("gene_list", this.geneListId, this.label);
         });
 
         parentElt.querySelector(".js-share-gc").addEventListener("click", (e) => {
@@ -619,6 +624,8 @@ class ResultItem {
         const deleteButton = parentElt.querySelector("button.js-delete-gc");
         const editButton = parentElt.querySelector("button.js-edit-gc");
         const editPermalinkButton = parentElt.querySelector("button.js-edit-gc-permalink");
+        // Only owners and site admins can share a gene list with groups (the server checks this too)
+        const shareGroupsButton = parentElt.querySelector("button.js-share-gc-groups");
 
         if (this.isOwner) {
             return;
@@ -629,6 +636,9 @@ class ResultItem {
         deleteButton.parentElement.remove();    // remove .control element to prevent heavy line where button was
         editButton.parentElement.remove()
         editPermalinkButton.parentElement.remove()
+        if (!getCurrentUser()?.is_admin) {
+            shareGroupsButton?.parentElement.remove();
+        }
 
         // Remove all editable elements to prevent editing in the DOM
         for (const editableElt of parentElt.querySelectorAll(`.js-editable-version`)) {

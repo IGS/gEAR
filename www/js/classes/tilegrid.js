@@ -9,6 +9,7 @@ import { fetchDatasetGeneSymbols, findSimilarGenes, getDatasetGeneListUrl, getGe
 import { buildGoslingSessionConfig, clearGoslingTile, describeGoslingSession, loadGoslingEmbed, renderGoslingPlot, resolveGoslingSession, saveGoslingSession } from "../helpers/gosling-fxns.js";
 import { clearSpatialViewState, downloadSpatialHTML, renderSpatialPanel } from "../helpers/spatial-fxns.js";
 import { Citation } from "./citation.js";
+import { openGroupShareModal } from "../group_share.js";
 
 /* Given a passed-in layout_id, genereate a 2-dimensional tile-based grid object.
 A TileGrid "type" of "dataset" shows a single dataset share ID, and "datasets" arranges a comma-separated
@@ -1441,6 +1442,17 @@ class DatasetTile {
                         // Create and open modal for all user and owner displays
                         createToast("This feature is not yet implemented.", "is-warning");
                     });
+                    break;
+                case "share-groups":
+                    // Only the dataset's owner or a site admin can share it with groups (the server checks this too)
+                    if (dataset.is_owner || getCurrentUser()?.is_admin) {
+                        item.addEventListener("click", (event) => {
+                            event.preventDefault();
+                            openGroupShareModal("dataset", dataset.id, dataset.title);
+                        });
+                    } else {
+                        item.classList.add("is-hidden");
+                    }
                     break;
                 case "single-cell":
                     // Redirect to single-cell analysis workbench

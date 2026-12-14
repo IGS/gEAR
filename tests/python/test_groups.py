@@ -259,6 +259,47 @@ class TestSharing:
             groups.unshare_item(cursor, MEMBER, 5, "dataset", "DS-1")
         assert cursor.writes() == []
 
+    def test_site_admins_share_anyones_item_with_any_group(self):
+        # The admin isn't a member of group 5 and doesn't own the dataset
+        cursor = Cursor(owners={"DS-1": MEMBER.id})
+        groups.share_item(cursor, ADMIN, 5, "dataset", "DS-1")
+        (insert,) = cursor.writes()
+        assert insert == ("INSERT IGNORE INTO dataset_group_membership (dataset_id, group_id) VALUES (%s, %s)",
+                          ["DS-1", 5])
+
+    def test_site_admins_cant_share_a_missing_or_unfinished_item(self):
+        cursor = Cursor(owners={})
+        with pytest.raises(GroupError, match="doesn't exist"):
+            groups.share_item(cursor, ADMIN, 5, "dataset", "DS-1")
+        assert cursor.writes() == []
+
+
+class TestItemGroups:
+    def test_lists_the_owners_groups_with_shared_flags(self):
+        cursor = Cursor(rules=[("FROM ggroup g JOIN user_group_membership ugm",
+                                [(5, "Smith lab", 5), (6, "Hearing project", None)])],
+                        owners={12: MEMBER.id})
+        result = groups.item_groups(cursor, MEMBER, "gene_list", "12")
+        assert result == [{"id": 5, "label": "Smith lab", "shared": True},
+                          {"id": 6, "label": "Hearing project", "shared": False}]
+        qry, params = cursor.queries[-1]
+        assert "LEFT JOIN gene_cart_group_membership m" in qry
+        assert params == [MEMBER.id, 12]
+
+    def test_other_users_may_not_ask(self):
+        cursor = Cursor(owners={"DS-1": CREATOR.id})
+        with pytest.raises(GroupError, match="your own items"):
+            groups.item_groups(cursor, MEMBER, "dataset", "DS-1")
+        assert not any("FROM ggroup g" in q for q, _ in cursor.queries)
+
+    def test_site_admins_see_every_group_for_anyones_item(self):
+        cursor = Cursor(rules=[("FROM ggroup g", [(5, "Smith lab", None)])], owners={"DS-1": CREATOR.id})
+        assert groups.item_groups(cursor, ADMIN, "dataset", "DS-1") == [
+            {"id": 5, "label": "Smith lab", "shared": False}]
+        qry, params = cursor.queries[-1]
+        assert "user_group_membership" not in qry
+        assert params == ["DS-1"]
+
 
 # ---------------------------------------------------------------- listing
 

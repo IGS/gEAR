@@ -69,3 +69,41 @@ def test_database_errors_get_a_general_message():
                      query={"session_id": "member", "action": "create", "label": "Lab"})
     assert result.json() == {"success": 0, "error": "Something went wrong. Please try again."}
     assert not commits(result)
+
+
+def _list_query(result):
+    (qry,) = result.logged("sql", "FROM ggroup g")
+    return qry
+
+
+def test_all_groups_is_ignored_for_users_who_arent_site_admins():
+    # The "Show every group" checkbox is only hidden in the page; a direct request with all=1
+    #  from a normal user must still be limited to their own groups.
+    result = run({"session_id": "member", "action": "list", "all": "1"})
+    qry = _list_query(result)
+    assert "WHERE g.creator_id = %s" in qry["query"]
+    assert qry["params"] == [2, 2]
+    assert result.json()["is_admin"] is False
+
+
+def test_all_groups_for_a_site_admin():
+    db = {"sessions": {"admin": 9}, "users": {"9": {"user_name": "Admin", "is_admin": 1}}, "sql": []}
+    result = run_cgi("manage_groups.cgi", db=db, query={"session_id": "admin", "action": "list", "all": "1"})
+    qry = _list_query(result)
+    assert "WHERE" not in qry["query"]
+    assert result.json()["is_admin"] is True
+
+
+def test_item_groups_refuses_someone_elses_item():
+    result = run({"session_id": "member", "action": "item_groups", "item_type": "gene_list", "item_id": "12"},
+                 sql=[{"match": "SELECT i.user_id FROM gene_cart i", "rows": [[1]]}])
+    assert result.json() == {"success": 0, "error": "You can only share your own items with a group."}
+    assert not commits(result)
+
+
+def test_item_groups_for_the_owner():
+    result = run({"session_id": "member", "action": "item_groups", "item_type": "gene_list", "item_id": "12"},
+                 sql=[{"match": "SELECT i.user_id FROM gene_cart i", "rows": [[2]]},
+                      {"match": "FROM ggroup g", "rows": [[5, "Smith lab", 5]]}])
+    assert result.json() == {"groups": [{"id": 5, "label": "Smith lab", "shared": True}], "success": 1}
+    assert not commits(result)

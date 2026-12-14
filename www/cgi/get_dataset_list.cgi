@@ -81,6 +81,7 @@ def main():
         result['datasets'] = get_permalink_dataset(cursor, permalink_id)
         cursor.close()
         cnx.close()
+        mark_owned(result['datasets'], current_user_id)
         print(json.dumps(result))
         return
 
@@ -91,6 +92,7 @@ def main():
                 result['datasets'].extend(get_permalink_dataset(cursor, share_id))
         cursor.close()
         cnx.close()
+        mark_owned(result['datasets'], current_user_id)
         print(json.dumps(result))
         return
 
@@ -284,7 +286,23 @@ def main():
         datasets_sorted = sorted(result['datasets'], key=itemgetter('title'))
         result['datasets'] = datasets_sorted
 
+    mark_owned(result['datasets'], current_user_id)
     print(json.dumps(result))
+
+
+def mark_owned(datasets, user_id):
+    """
+    Set is_owner on each dataset for the logged-in user, so pages can offer owner-only actions
+    (such as sharing with groups). The server checks ownership again for those actions.
+    """
+    for ds in datasets:
+        owner_id = ds.get('owner_id') if isinstance(ds, dict) else getattr(ds, 'owner_id', None)
+        owned = user_id is not None and owner_id == user_id
+        if isinstance(ds, dict):
+            ds['is_owner'] = owned
+        else:
+            ds.is_owner = owned
+
 
 def get_default_layout(cursor, domain_label):
     """

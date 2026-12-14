@@ -9,7 +9,8 @@ Rules:
   people they want, and anyone who enters it joins at once. A new code stops the old one working.
 - Every member can see who else is in the group (names; managers also see email addresses).
 - Nothing is shared with a group automatically. A member chooses which of their own datasets,
-  collections (layouts) and gene lists (gene carts) a group can see. The item's owner or a group
+  collections (layouts) and gene lists (gene carts) a group can see. Site admins can share anyone's
+  item with any group, since users often ask the gEAR team to do it for them. The item's owner or a group
   manager can take an item back out. Leaving a group, or being removed, unshares that member's items.
 - The creator can't leave their own group; they delete it instead.
 
@@ -129,9 +130,13 @@ def is_member(cursor, group_id, user_id):
     return bool(cursor.fetchall())
 
 
+def _is_admin(user):
+    return bool(getattr(user, "is_admin", 0))
+
+
 def can_manage(user, group):
     """Whether the user may manage the group: its creator, or a site admin."""
-    return bool(user) and (group["creator_id"] == user.id or bool(getattr(user, "is_admin", 0)))
+    return bool(user) and (group["creator_id"] == user.id or _is_admin(user))
 
 
 def _require_user(user):
@@ -325,22 +330,64 @@ def remove_member(cursor, user, group_id, member_id):
 # ---------------------------------------------------------------- sharing items
 
 def share_item(cursor, user, group_id, item_type, item_id):
-    """Share one of the user's own items with a group they belong to."""
+    """
+    Share one of the user's own items with a group they belong to. A site admin can share any
+    item with any group.
+    """
     _require_user(user)
     info = _item_type(item_type)
     item_id = _item_id(info, item_id)
     group = _require_group(cursor, group_id)
+    owner_id = _item_owner(cursor, info, item_id)
 
-    if not is_member(cursor, group["id"], user.id):
-        raise GroupError("You can only share with groups you're a member of.")
-    if _item_owner(cursor, info, item_id) != user.id:
-        raise GroupError("You can only share your own items with a group.")
+    if _is_admin(user):
+        if owner_id is None:
+            raise GroupError("That item doesn't exist.")
+    else:
+        if not is_member(cursor, group["id"], user.id):
+            raise GroupError("You can only share with groups you're a member of.")
+        if owner_id != user.id:
+            raise GroupError("You can only share your own items with a group.")
 
     cursor.execute(
         f"""INSERT IGNORE INTO {info['membership_table']} ({info['membership_column']}, group_id)
             VALUES (%s, %s)""",
         (item_id, group["id"]),
     )
+
+
+def item_groups(cursor, user, item_type, item_id):
+    """
+    The groups an item can be shared with, and whether it is, as [{"id", "label", "shared"}].
+    For the item's owner: the groups they belong to. For a site admin: every group, whoever owns
+    the item. Nobody else may ask.
+    """
+    _require_user(user)
+    info = _item_type(item_type)
+    item_id = _item_id(info, item_id)
+    owner_id = _item_owner(cursor, info, item_id)
+
+    if _is_admin(user):
+        if owner_id is None:
+            raise GroupError("That item doesn't exist.")
+        groups_clause, params = "", (item_id,)
+    else:
+        if owner_id != user.id:
+            raise GroupError("You can only share your own items with a group.")
+        groups_clause = "JOIN user_group_membership ugm ON ugm.group_id = g.id AND ugm.user_id = %s"
+        params = (user.id, item_id)
+
+    cursor.execute(
+        f"""SELECT g.id, g.label, m.group_id
+              FROM ggroup g
+                   {groups_clause}
+                   LEFT JOIN {info['membership_table']} m
+                          ON m.group_id = g.id AND m.{info['membership_column']} = %s
+             ORDER BY g.label""",
+        params,
+    )
+    return [{"id": group_id, "label": label, "shared": shared_id is not None}
+            for group_id, label, shared_id in cursor.fetchall()]
 
 
 def unshare_item(cursor, user, group_id, item_type, item_id):
@@ -378,7 +425,7 @@ def list_groups(cursor, user, all_groups=False):
     Join codes and email addresses are only included for groups the user manages.
     """
     _require_user(user)
-    is_admin = bool(getattr(user, "is_admin", 0))
+    is_admin = _is_admin(user)
 
     qry = """
         SELECT g.id, g.label, g.description, g.creator_id, c.user_name, g.join_code, g.pi_user_id,

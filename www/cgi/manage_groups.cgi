@@ -9,6 +9,8 @@ Input (POST or GET):
     action       one of:
                  list            [all=1: every group, for site admins]
                  my_items        the user's own items and the groups each is shared with
+                 item_groups     item_type, item_id: the groups the item can be shared with and
+                                 whether it is (the owner's groups; every group for site admins)
                  create          label, description
                  update          group_id, label, description, pi_user_id
                  delete          group_id
@@ -17,6 +19,7 @@ Input (POST or GET):
                  leave           group_id
                  remove_member   group_id, member_id
                  share           group_id, item_type (dataset|collection|gene_list), item_id
+                                 (the owner, into their groups; site admins, anything anywhere)
                  unshare         group_id, item_type, item_id
 
 Output: JSON {"success": 1, ...} or {"success": 0, "error": "message for the user"}
@@ -48,6 +51,9 @@ def run_action(cursor, user, action, form):
 
     if action == "my_items":
         return {"items": groups.owned_items(cursor, user)}
+
+    if action == "item_groups":
+        return {"groups": groups.item_groups(cursor, user, get("item_type"), get("item_id"))}
 
     if action == "create":
         return {"group_id": groups.create_group(cursor, user, get("label"), get("description"))}
