@@ -339,6 +339,12 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 | `update_password.cgi` | Reset a user's password from a reset link; the help_id is then replaced, so each link works once | help_id, password |
 | `validate_help_id.cgi` | Validate a password-reset help_id and return the user name | help_id |
 
+### Lab groups
+
+| Script | Purpose | Key parameters |
+|--------|---------|----------------|
+| `manage_groups.cgi` | Everything on the Groups page (`groups.html`): list the user's groups (or all of them, for site admins), create, edit, delete, make a new join code, join with a code, leave, remove a member, list the user's own items, and share or unshare a dataset, collection or gene list with a group. Rules are in `lib/gear/groups.py`. Returns `{"success": 1, ...}` or `{"success": 0, "error": ...}` | session_id, action (`list`, `my_items`, `create`, `update`, `delete`, `new_join_code`, `join`, `leave`, `remove_member`, `share`, `unshare`), group_id, label, description, pi_user_id, join_code, member_id, item_type (`dataset`, `collection`, `gene_list`), item_id, all |
+
 ### Datasets
 
 | Script | Purpose | Key parameters |

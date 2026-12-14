@@ -59,12 +59,12 @@ class TestFind:
         find(cursor)
         assert DATASET_LIVE_CLAUSE in cursor.queries[0][0]
 
-    def test_default_visibility_is_public_owned_or_shared(self):
+    def test_default_visibility_is_public_owned_shared_or_group(self):
         cursor = ScriptedCursor()
         find(cursor)
         qry, params = cursor.queries[0]
         assert "d.is_public = 1" in qry and "d.owner_id = %s" in qry and "dataset_shares" in qry
-        assert "user_group_membership" not in qry
+        assert "dataset_group_membership" in qry
         assert 7 in params
 
     def test_group_ownership_filter(self):

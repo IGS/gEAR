@@ -51,17 +51,28 @@ INSERT INTO guser (email, user_name, institution, pass, updates_wanted, is_admin
        VALUES('jorvis@gmail.com', 'Joshua Orvis', 'IGS', 'e81e78d854d86edc38ba45c443662aee', 0, 1);
 
 -- Group is a reserved word, so we get gEAR Group (ggroup)
+--  Lab groups: the creator manages the group, others join with its join_code (lib/gear/groups.py),
+--  and each member chooses which of their own datasets, collections and gene lists the group sees
+--  (dataset_group_membership, layout_group_membership, gene_cart_group_membership).
 CREATE TABLE ggroup (
        id             INT PRIMARY KEY AUTO_INCREMENT,
        creator_id     INT NOT NULL,
-       label          VARCHAR(255) NOT NULL,
-       FOREIGN KEY (creator_id) REFERENCES guser(id) ON DELETE CASCADE
+       label          VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+       description    TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+       join_code      VARCHAR(20),
+       pi_user_id     INT,
+       date_created   DATETIME DEFAULT CURRENT_TIMESTAMP,
+       UNIQUE KEY uk_ggroup_join_code (join_code),
+       FOREIGN KEY (creator_id) REFERENCES guser(id) ON DELETE CASCADE,
+       CONSTRAINT fk_ggroup_pi_user FOREIGN KEY (pi_user_id) REFERENCES guser(id) ON DELETE SET NULL
 ) ENGINE=INNODB;
 
 CREATE TABLE user_group_membership (
        id             INT PRIMARY KEY AUTO_INCREMENT,
        user_id        INT NOT NULL,
        group_id       INT NOT NULL,
+       date_joined    DATETIME DEFAULT CURRENT_TIMESTAMP,
+       UNIQUE KEY uk_user_group (user_id, group_id),
        FOREIGN KEY (user_id) REFERENCES guser(id) ON DELETE CASCADE,
        FOREIGN KEY (group_id) REFERENCES ggroup(id) ON DELETE CASCADE
 ) ENGINE=INNODB;
@@ -127,6 +138,8 @@ CREATE TABLE gene_cart_group_membership (
        id             INT PRIMARY KEY AUTO_INCREMENT,
        gene_cart_id      INT NOT NULL,
        group_id       INT NOT NULL,
+       date_added     DATETIME DEFAULT CURRENT_TIMESTAMP,
+       UNIQUE KEY uk_gene_cart_group (gene_cart_id, group_id),
        FOREIGN KEY (gene_cart_id) REFERENCES gene_cart(id) ON DELETE CASCADE,
        FOREIGN KEY (group_id) REFERENCES ggroup(id) ON DELETE CASCADE
 ) ENGINE=INNODB;
@@ -456,6 +469,8 @@ CREATE TABLE layout_group_membership (
        id             INT PRIMARY KEY AUTO_INCREMENT,
        layout_id      INT NOT NULL,
        group_id       INT NOT NULL,
+       date_added     DATETIME DEFAULT CURRENT_TIMESTAMP,
+       UNIQUE KEY uk_layout_group (layout_id, group_id),
        FOREIGN KEY (layout_id) REFERENCES layout(id) ON DELETE CASCADE,
        FOREIGN KEY (group_id) REFERENCES ggroup(id) ON DELETE CASCADE
 ) ENGINE=INNODB;
@@ -547,17 +562,16 @@ CREATE TABLE user_history (
      REFERENCES guser(id)
 ) ENGINE=InnoDB;
 
-/* Restrictd datasets can only be accessed by users in a specific group */
-/* NOTE: Not inserting at this time, as I am currently using "dataset_shares"
-       to address a shared dataset
+/* Datasets their owners shared with a group (see ggroup) */
 CREATE TABLE dataset_group_membership (
        id             INT PRIMARY KEY AUTO_INCREMENT,
        dataset_id     VARCHAR(50) NOT NULL,
        group_id       INT NOT NULL,
+       date_added     DATETIME DEFAULT CURRENT_TIMESTAMP,
+       UNIQUE KEY uk_dataset_group (dataset_id, group_id),
        FOREIGN KEY (dataset_id) REFERENCES dataset(id) ON DELETE CASCADE,
        FOREIGN KEY (group_id) REFERENCES ggroup(id) ON DELETE CASCADE
 ) ENGINE=INNODB;
-*/
 
 CREATE TABLE submission (
        id               VARCHAR(50) PRIMARY KEY,

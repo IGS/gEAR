@@ -406,10 +406,10 @@ class TestH5adDatasetListTypes:
 
 # ---------------------------------------------------------------- search_datasets.cgi / search_gene_carts.cgi
 
-# Owners who share a group with the user (gear.search.access)
+# Items shared with one of the user's groups (gear.search.access)
 GROUP_SUBQUERY = re.compile(
-    r"IN \(SELECT DISTINCT \w+\.user_id FROM user_group_membership \w+ WHERE \w+\.group_id IN "
-    r"\(SELECT \w+\.group_id FROM user_group_membership \w+ WHERE \w+\.user_id = %s\)\)")
+    r"\.id IN \(SELECT \w+\.\w+ FROM \w+_group_membership \w+ JOIN user_group_membership \w+ "
+    r"ON \w+\.group_id = \w+\.group_id WHERE \w+\.user_id = %s\)")
 EMPTY_PARENS = re.compile(r"\(\s*\)")
 
 

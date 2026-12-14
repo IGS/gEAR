@@ -27,20 +27,20 @@ class TestDatasetVisibility:
         assert clause == "(d.is_public = 1)"
         assert params == []
 
-    def test_logged_in_default_is_public_owned_or_shared(self):
+    def test_logged_in_default_is_public_owned_shared_or_group(self):
         clause, params = access.dataset_visibility(OWNER, [])
         assert "d.is_public = 1" in clause
         assert "d.owner_id = %s" in clause
         assert "dataset_shares" in clause and "is_allowed = 1" in clause
-        assert "user_group_membership" not in clause
-        assert params == [7, 7]
+        assert "dataset_group_membership" in clause
+        assert params == [7, 7, 7]
         assert placeholders_match(clause, params)
 
     @pytest.mark.parametrize("ownership, must_contain, must_not_contain", [
         (["yours"], "d.owner_id = %s", "d.is_public"),
         (["public"], "d.is_public = 1", "d.owner_id"),
         (["shared"], "dataset_shares", "d.is_public"),
-        (["group"], "user_group_membership", "d.is_public"),
+        (["group"], "dataset_group_membership", "d.is_public"),
     ])
     def test_each_ownership_filter_alone(self, ownership, must_contain, must_not_contain):
         clause, params = access.dataset_visibility(OWNER, ownership)
@@ -56,6 +56,13 @@ class TestDatasetVisibility:
     def test_unrecognized_ownership_matches_nothing(self):
         assert access.dataset_visibility(OWNER, ["bogus"]) == ("(0 = 1)", [])
 
+    def test_group_rule_is_only_datasets_shared_with_the_group(self):
+        """Lab groups: being in a group shows only the datasets members chose to share, not all they own."""
+        clause, params = access.dataset_visibility(OWNER, ["group"])
+        assert clause.startswith("(d.id IN (SELECT")
+        assert "dataset_group_membership" in clause and "owner_id" not in clause
+        assert params == [7]
+
 
 class TestGeneCartVisibility:
     def test_logged_out_sees_only_public(self):
@@ -68,6 +75,13 @@ class TestGeneCartVisibility:
         assert "user_group_membership" in clause
         assert placeholders_match(clause, params)
         assert set(params) == {7}
+
+    def test_group_rule_is_only_gene_lists_shared_with_the_group(self):
+        """Lab groups: a gene list is seen by a group only once its owner shares it."""
+        clause, params = access.gene_cart_visibility(OWNER, ["group"])
+        assert clause.startswith("(gc.id IN (SELECT")
+        assert "gene_cart_group_membership" in clause and "gc.user_id" not in clause
+        assert params == [7]
 
     def test_shared_alone_matches_nothing(self):
         # Sharing gene lists with a user isn't implemented (same as search_gene_carts.cgi)
