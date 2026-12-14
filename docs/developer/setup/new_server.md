@@ -13,6 +13,7 @@ NOTE: Extra apt install commands are present in the R setup and in the python se
         curl \
         git \
         rsync \
+        tabix \
         vim \
         unzip \
         wget \
@@ -21,6 +22,8 @@ NOTE: Extra apt install commands are present in the R setup and in the python se
         fontconfig
     sudo fc-cache -f -v    # cache the fonts
 ```
+
+`tabix` is used by the track hub upload to index BED and VCF tracks for Gosling (gEAR compresses them itself). Install it on any host that runs the RabbitMQ upload consumers.
 
 Reboot if there are kernel updates (or just to be safe if you don't know.)
 

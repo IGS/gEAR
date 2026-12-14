@@ -29,6 +29,7 @@ RUN apt -qq update \
   git \
   vim \
   unzip \
+  tabix \
   llvm \
   apache2 \
   php \

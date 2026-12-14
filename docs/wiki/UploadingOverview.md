@@ -295,9 +295,12 @@ For the hub.txt file, we also accept the newer "useOneFile=on" single-file forma
 ### Currently supported dataset formats (Track Hub "type")
 
 - bigBed
-- bigWig
+- bigInteract (splice junctions and other interactions): gEAR can't draw these files by themselves yet. Each one also needs a HiGlass tileset, which the gEAR team builds for you. Contact us before you upload one.
+- bigWig: the file name must end in `.bw` or `.bigwig`
 - hic
-- vcfTabix
+- vcfTabix: a `.vcf.gz` file, sorted by chromosome and position (for example with `bcftools sort -Oz`). gEAR compresses and indexes it for you, so you don't need to upload a `.tbi` file.
+
+bigBed and Hi-C files are converted by gEAR when you upload them. If a file doesn't meet these requirements, the upload stops and tells you which track to fix.
 
 BigWig tracks can also be grouped in multiWig containers (the "container multiWig" and "parent" settings), which are drawn overlaid.
 

@@ -74,25 +74,55 @@ Example files at https://server.gosling-lang.org/api/v1/tilesets/?t=cooler
 2. Ingest .mcool file to use in HiGlass
    1. Check [https://docs.higlass.io/higlass\_server.html\#uploading-data-post](https://docs.higlass.io/higlass_server.html#uploading-data-post)
 
-## STAR splice junction file ingest (manual)
+## Splice junction (bigInteract) tracks (manual)
 
-### Convert to BEDDB (Gosling)
+Gosling can't read a bigInteract file directly. It reads splice junctions from a HiGlass "beddb" tileset, which the track names in its `gos_url` setting. gEAR's uploader doesn't build that tileset yet, and it refuses a bigInteract track that has no `gos_url`. Until it does, an admin with access to the HiGlass server (for now, @adkinsrs) builds the tileset by hand.
 
-The STAR splice junction tab output file is fine for this.
+A splice-junction track needs two files:
 
-1. scp the file onto the "higlass-manage-prod" server, then ssh in
-2. `cd \~/higlass/bin`
+* the bigInteract file, as the track's `bigDataUrl`, used by "View in UCSC Genome Browser"
+* the beddb tileset, as the track's `gos_url`, used by Gosling
+
+These steps start from a STAR `SJ.out.tab` file. They have been run on one dataset so far.
+
+### 1. Convert the STAR file to bigInteract (UCSC)
+
+```bash
+cd ~/git/gEAR/bin
+python convert_STAR_sj_tab_into_biginteract.py --star_file=<SJ.out.tab> --chromsizes_file=<genome.chromSizes.txt> \
+    --output_file=/path/to/<SJ.biginteract> --bedtobigbed_path=/path/to/bedToBigBed
+```
+
+* star_file: the splice-junctions tab file from STAR. Remove any chromosome entries that are not in the chromSizes file.
+* chromsizes_file: sorted chromosomes with their sizes. One should exist for each assembly. Ask @adkinsrs if you can't find it.
+* output_file: path for the bigInteract file. Suggested extensions are .bi or .biginteract.
+
+Notes on the current script:
+
+* Run it from `bin/`. It reads the UCSC bigInteract schema from `./interact.as`, which is kept in `bin/`.
+* Give `--output_file` a directory part. The script writes its temporary BED files (`temp.bed` and `temp.bed.sorted`) next to the output and leaves them there.
+* It copies STAR's columns as they are. The strand is STAR's number (0 undefined, 1 +, 2 -), not `+`, `-` or `.`, and the intron start is STAR's 1-based position, not a 0-based BED start. Neither affects the Gosling display. These are tracked in issue #1429.
+
+### 2. Build the beddb tileset (Gosling)
+
+The tileset is built from the STAR file, not from the bigInteract file. Gosling's bigInteract track draws each arc from column 2 (start) to column 3 (end) of the tileset. STAR's first four columns (chrom, start, end, strand) fit that layout.
+
+1. scp the STAR file and the assembly's chromInfo file onto the "higlass-manage-prod" server, then ssh in
+2. `cd ~/higlass/bin`
 3. `source .activate` to activate the venv
-4. `clodius aggregate bedfile –assembly={genome} --chromsizes-filename={genome}.chromInfo.txt SJ.out.tab`
+4. `clodius aggregate bedfile --assembly {genome} --chromsizes-filename /tmp/{genome}.chromInfo.txt SJ.out.tab`
 5. `higlass-manage ingest SJ.out.tab.beddb`
 
-### Convert to BigInteract (UCSC)
+### 3. Point the track at the tileset
 
-I wrote a script in "bin" to do this.
+Take the tileset UID from the `higlass-manage ingest` output, and set the track's `gos_url` to the tileset_info URL:
 
-`python ~/git/gEAR/bin/convert_STAR_sj_tab_into_biginteract.py --star_file=<SJ_out.tab> --chromsizes_file=<genome.chromSizes.txt> --output_file=<SJ.biginteract> --bedtobigbed_path=/path/to/bedToBigBed`
+```text
+gos_url <higlass_hostname>/api/v1/tileset_info/?d=<uid>
+```
 
-* star_file = Splice junctions tab file from STAR. Remove any chromosome entries that are not in the chromSizes file
-* chromsizes_file = List of sorted chromosomes with chromosome sizes. Should be available per assembly.  Ask @adkinsrs if you can't find it.
-* output_file = path for the bigInteract file. Extension suggestions can be .bi or .biginteract
-* bedtobigbed_path = path to the UCSC Utils bedToBigBed executable.
+This is the same URL form gEAR stores for Hi-C tracks after it ingests their .mcool file (`ingest_mcool_into_higlass` in `lib/gear/trackhub.py`). Set the track's `type` to `bigInteract`. The optional `gos_flip on` setting draws the arcs downward, for example to tell two strands apart.
+
+### Possible future work
+
+This is deferred until more datasets need it. The idea is to start from the bigInteract file alone. At upload, gEAR would read the bigInteract file, write chrom, start, end and strand to a 4-column BED, aggregate it with clodius, ingest it into HiGlass, and set `gos_url`, as it already does for Hi-C. Tilesets built from STAR files will keep working.
