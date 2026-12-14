@@ -5,7 +5,7 @@ Gosling (https://gosling-lang.org/) is a grammar-based toolkit for scalable and 
 Some of the features we have implemented in our use of Gosling include:
 
 * Genome and regional position indicators
-* Support for BED, BigWig, and VCF files
+* Support for BED, BigWig, VCF and Hi-C files, and splice junctions (bigInteract)
 * ENSEMBL-based gene and exon annotation for a few common reference genomes
 * In expanded view:
   * Side-by-side comparisons (i.e. promoter regions, gene vs gene)
@@ -87,7 +87,7 @@ Current (uploader) way
 
 The trackDb.txt file also allows for custom metadata tags, which will be subject to future additon.
 
-* gos_url (filled in during upload if type is hic or bed)
+* gos_url (filled in during upload if type is hic, bigBed or vcfTabix; set by hand for bigInteract)
   * The URL for gosling to read so the original URL can be used in UCSC
 * gos_scope
   * If track type is CSV/JSON allows for it to be processed for multiple purposes.
@@ -107,6 +107,14 @@ For any of these cases, the "type" property in the trackDb file should point to 
 * Gosling only accepts .mcool as a HiGlass ingest
 * UCSC only accepts .hic
 
+#### Splice junctions (bigInteract)
+
+* Gosling only accepts a HiGlass beddb tileset, named in the track's gos_url
+* UCSC only accepts bigInteract, named in bigDataUrl
+* gEAR doesn't build the tileset at upload yet, and refuses a bigInteract track without a gos_url. @adkinsrs builds it by hand. If the data comes from STAR, send the SJ.out.tab file as well as the bigInteract file.
+* Steps: [Splice junction (bigInteract) tracks](../developer/misc/higlass_file_upload.md#splice-junction-biginteract-tracks-manual)
+
 ## How to upload data to the HiGlass Server
 
-This currently applies to HiC data
+* Hi-C: the uploader converts .hic files to .mcool and ingests them for you.
+* Splice junctions (bigInteract): ingested by hand for now. See [Splice junction (bigInteract) tracks](../developer/misc/higlass_file_upload.md#splice-junction-biginteract-tracks-manual).

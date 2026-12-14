@@ -167,11 +167,19 @@ Supported inputs, as enforced by `store_expression_dataset.cgi` and the processo
 2. `TrackHubCopy` saves the uploaded files into `S` and sets `hub_url = <domain>/tracks/<dataset_id>`. It then queues `trackhub_copy_jobs`, or runs `process_trackhub_synchronously()` when the queue is disabled.
 3. `listeners/gosling_upload_consumer.py` runs `gear.trackhub.TrackHubProcessor.process()`, which:
    - writes `S/hub.txt` in `useOneFile` form and appends track stanzas to it
-   - checks each remote `bigDataUrl` with a HEAD request, then downloads it (`download_large_file`) or uses the file already saved by `TrackHubCopy` (`uploadedFileName`)
+   - validates the hub and its tracks (`validate_hub_contents`; see below)
+   - checks each remote `bigDataUrl` with a HEAD request, then downloads it (`download_large_file`, saved under the file name from the URL path, without any query string) or uses the file already saved by `TrackHubCopy` (`uploadedFileName`)
    - converts bigBed files to bgzipped, tabix-indexed BED (`bigbed_to_bed`)
+   - rewrites VCF files with BGZF compression and indexes them with `tabix -p vcf` (`index_vcf`), because Gosling reads a VCF only with its `.tbi`. Tabix fails on an unsorted VCF, and the uploader is asked to sort and bgzip it
    - converts `.hic` to `.mcool` (`hic_to_mcool`) and ingests it into HiGlass (`ingest_mcool_into_higlass`, using the `[higlass]` config)
+   - sets `gos_url` for converted tracks: `<hub_url>/<file>` for the BED and VCF files, which are served from the hub folder with their `.tbi`, and the HiGlass tileset URL for Hi-C
 
-   If processing fails, it deletes any HiGlass tilesets it created. The valid track types are listed in `VALID_TYPES`: `bigWig`, `bigInteract`, `bigBed`, `hic` and `vcfTabix`.
+   If processing fails, it deletes any HiGlass tilesets it created.
+
+   `validate_hub_contents` refuses, with a message for the hub's author:
+   - a track type not in `VALID_TYPES` (`bigWig`, `bigInteract`, `bigBed`, `hic` and `vcfTabix`), and VCF or Hi-C tracks on a human assembly
+   - a `bigInteract` track without a `gos_url`: Gosling reads interaction tracks from a HiGlass beddb tileset, not from the bigInteract file, and gEAR doesn't convert them yet
+   - a `bigWig` or `vcfTabix` track (`EXTENSION_CHECKED_TYPES`) whose file doesn't end with an ending Gosling can read (`.bw` or `.bigwig`, `.vcf.gz`). The check is hub2gos's `validate_track_contents`, on the URL path or the uploaded file's name. Without it, such a track would pass the upload and then be skipped every time the dataset is viewed.
 4. At finalize, `S` is moved to `www/tracks/<dataset_id>/`, `status.json` is removed, and `metadata.json` is renamed to `<dataset_id>.json`. A Gosling display curation is added with `hubUrl=<domain>/tracks/<dataset_id>/hub.txt`.
 
 Preparing reference files for HiGlass is covered in [HiGlass file upload](./misc/higlass_file_upload.md).

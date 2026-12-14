@@ -265,25 +265,26 @@ def test_dataset_collection_maps_each_column_without_math_default(monkeypatch, t
     assert not hasattr(dataset, "math_default") and not hasattr(dataset, "math_format")
 
 
+@pytest.fixture
+def trackhub(monkeypatch):
+    """The real gear.trackhub, even if another test left the stub from fakes/api_trackhub.py in sys.modules."""
+    import importlib
+    import sys
+
+    pytest.importorskip("pyBigWig")
+    pytest.importorskip("Bio")
+    real_path = Path(__file__).resolve().parents[2] / "lib" / "gear" / "trackhub.py"
+    module = sys.modules.get("gear.trackhub")
+    if module is None or Path(getattr(module, "__file__", "")).resolve() != real_path:
+        monkeypatch.delitem(sys.modules, "gear.trackhub", raising=False)
+        module = importlib.import_module("gear.trackhub")
+    return module
+
+
 class TestTrackHubBigBedGosUrl:
     """The upload pipeline writes a bigBed track's converted BED file to the hub as a URL, not a local path."""
 
     HUB_URL = "https://gear.example.org/tracks/DS1"
-
-    @pytest.fixture
-    def trackhub(self, monkeypatch):
-        """The real gear.trackhub, even if another test left the stub from fakes/api_trackhub.py in sys.modules."""
-        import importlib
-        import sys
-
-        pytest.importorskip("pyBigWig")
-        pytest.importorskip("Bio")
-        real_path = Path(__file__).resolve().parents[2] / "lib" / "gear" / "trackhub.py"
-        module = sys.modules.get("gear.trackhub")
-        if module is None or Path(getattr(module, "__file__", "")).resolve() != real_path:
-            monkeypatch.delitem(sys.modules, "gear.trackhub", raising=False)
-            module = importlib.import_module("gear.trackhub")
-        return module
 
     def test_bigbed_gos_url_is_served_from_the_hub_folder(self, trackhub, tmp_path, monkeypatch):
         """An uploaded bigBed track's gos_url is the hub folder URL plus the BED file name."""
@@ -308,3 +309,187 @@ class TestTrackHubBigBedGosUrl:
         hub_lines = (staging / "hub.txt").read_text().splitlines()
         assert f"bigDataUrl {self.HUB_URL}/peaks.bb" in hub_lines
         assert f"gos_url {self.HUB_URL}/peaks.bed.gz" in hub_lines
+
+
+# ---------------------------------------------------------------- #1428 track files checked and prepared at upload
+
+UPLOAD_HUB_URL = "https://gear.example.org/tracks/DS1"
+UPLOAD_HUB_JSON = {"hub": "myhub", "shortLabel": "My hub", "longLabel": "My hub", "email": "a@b.org"}
+
+
+def _upload(trackhub, staging, tracks):
+    """Runs the upload pipeline on the given track stanzas and returns (result, lines of the written hub.txt)."""
+    processor = trackhub.TrackHubProcessor(
+        job_id="J1", share_uid="S1", staging_area=staging, status_file=staging / "status.json", hub_url=UPLOAD_HUB_URL,
+    )
+    result = processor.process(dict(UPLOAD_HUB_JSON), "mm10", tracks)
+    hub_txt = staging / "hub.txt"
+    return result, hub_txt.read_text().splitlines() if hub_txt.is_file() else []
+
+
+# A small VCF, sorted by position, as an uploader would send it
+VCF_TEXT = (
+    "##fileformat=VCFv4.2\n"
+    "##contig=<ID=chr7,length=145441459>\n"
+    "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+    "chr7\t100100\t.\tA\tG\t50\tPASS\t.\n"
+    "chr7\t100200\t.\tC\tT\t50\tPASS\t.\n"
+)
+
+
+def _is_bgzf(path):
+    """True if the file starts with a BGZF block header (gzip with the "BC" extra field), which tabix needs."""
+    head = path.read_bytes()[:16]
+    return head[:4] == b"\x1f\x8b\x08\x04" and head[12:14] == b"BC"
+
+
+class TestTrackHubVcfIndex:
+    """An uploaded VCF track gets a tabix index next to it, as Gosling needs, like a converted bigBed."""
+
+    TRACK = {"track": "variants", "type": "vcfTabix", "shortLabel": "Variants", "longLabel": "Variants",
+             "visibility": "dense", "bigDataUrl": "", "uploadedFileName": "variants.vcf.gz"}
+
+    @pytest.fixture
+    def staging(self, tmp_path):
+        """A staging folder holding an uploaded VCF that is gzipped but not BGZF-compressed."""
+        import gzip
+
+        staging = tmp_path / "staging"
+        staging.mkdir()
+        (staging / "variants.vcf.gz").write_bytes(gzip.compress(VCF_TEXT.encode()))
+        return staging
+
+    def test_uploaded_vcf_is_bgzipped_and_indexed(self, trackhub, staging, monkeypatch):
+        """The VCF is rewritten as BGZF, indexed with tabix's VCF preset, and gos_url points to it in the hub folder."""
+        commands = []
+
+        def fake_run(cmd, **kwargs):
+            commands.append(cmd)
+            Path(cmd[-1] + ".tbi").write_bytes(b"index")
+        monkeypatch.setattr(trackhub.subprocess, "run", fake_run)
+
+        result, hub_lines = _upload(trackhub, staging, [dict(self.TRACK)])
+        assert result["success"], result["message"]
+
+        tabix_commands = [cmd for cmd in commands if cmd[0] == "tabix"]
+        assert len(tabix_commands) == 1, commands
+        command = tabix_commands[0]
+        assert command[command.index("-p") + 1] == "vcf"
+        assert "-s" not in tabix_commands[0]  # BED's column options would break a VCF index
+        assert _is_bgzf(staging / "variants.vcf.gz")
+        assert (staging / "variants.vcf.gz.tbi").is_file()
+        assert f"gos_url {UPLOAD_HUB_URL}/variants.vcf.gz" in hub_lines
+
+    def test_vcf_that_cannot_be_indexed_is_reported_to_the_uploader(self, trackhub, staging, monkeypatch):
+        """If tabix fails (e.g. the VCF isn't sorted), the upload fails with a message naming the track."""
+        import subprocess
+
+        def failing_run(cmd, **kwargs):
+            raise subprocess.CalledProcessError(1, cmd)
+        monkeypatch.setattr(trackhub.subprocess, "run", failing_run)
+
+        result, _ = _upload(trackhub, staging, [dict(self.TRACK)])
+        assert not result["success"]
+        assert "Variants" in result["message"]
+        assert "sort" in result["message"].lower()
+
+    def test_real_tabix_indexes_the_uploaded_vcf(self, trackhub, staging):
+        """With the real tabix, the uploaded VCF ends up with a usable .tbi."""
+        import shutil
+
+        if shutil.which("tabix") is None:
+            pytest.skip("tabix is not installed")
+        result, _ = _upload(trackhub, staging, [dict(self.TRACK)])
+        assert result["success"], result["message"]
+        index = staging / "variants.vcf.gz.tbi"
+        assert index.is_file() and index.stat().st_size > 0
+
+
+class TestTrackHubDownloadedFileName:
+    """A track downloaded from a URL is saved under the URL path's file name, without the query string."""
+
+    def test_query_string_is_not_part_of_the_file_name(self, trackhub, tmp_path, monkeypatch):
+        """'.../signal.bw?download=1' is saved as signal.bw, and bigDataUrl points to that file in the hub folder."""
+        staging = tmp_path / "staging"
+        staging.mkdir()
+        saved = []
+
+        class _Ok:
+            def raise_for_status(self):
+                pass
+        monkeypatch.setattr(trackhub.requests, "head", lambda url, **kwargs: _Ok())
+
+        def fake_download(url, destination):
+            saved.append(destination.name)
+            destination.write_bytes(b"bigwig")
+        monkeypatch.setattr(trackhub, "download_large_file", fake_download)
+
+        track = {"track": "signal", "type": "bigWig", "shortLabel": "Signal", "longLabel": "Signal",
+                 "visibility": "dense", "bigDataUrl": "https://data.example.org/files/signal.bw?download=1"}
+        result, hub_lines = _upload(trackhub, staging, [track])
+        assert result["success"], result["message"]
+        assert saved == ["signal.bw"]
+        assert f"bigDataUrl {UPLOAD_HUB_URL}/signal.bw" in hub_lines
+
+
+class TestTrackHubBigInteractNeedsTileset:
+    """Gosling can't read a bigInteract file directly; the track needs gos_url pointing to a HiGlass beddb tileset."""
+
+    HUB_JSON = {**UPLOAD_HUB_JSON, "useOneFile": "on", "genome": "mm10"}
+    TRACK = {"track": "junctions", "type": "bigInteract", "shortLabel": "Junctions", "longLabel": "Junctions",
+             "visibility": "dense", "bigDataUrl": "https://data.example.org/junctions.bb"}
+
+    def test_biginteract_without_gos_url_is_refused(self, trackhub):
+        """An uploaded bigInteract track with no gos_url is refused with a message naming the track."""
+        with pytest.raises(trackhub.TrackHubProcessingError, match="gos_url") as error:
+            trackhub.validate_hub_contents(dict(self.HUB_JSON), [dict(self.TRACK)])
+        assert "junctions" in str(error.value)
+
+    def test_biginteract_with_gos_url_is_accepted(self, trackhub):
+        """A bigInteract track that already points gos_url at a tileset passes."""
+        track = {**self.TRACK, "gos_url": "https://higlass.example.org/api/v1/tileset_info/?d=abc"}
+        trackhub.validate_hub_contents(dict(self.HUB_JSON), [track])
+
+
+class TestTrackHubFileExtensions:
+    """bigWig and VCF tracks whose file Gosling can't read (by its ending) are refused at upload, not skipped later."""
+
+    HUB_JSON = {**UPLOAD_HUB_JSON, "useOneFile": "on", "genome": "mm10"}
+
+    def _track(self, **fields):
+        return {"track": "signal", "type": "bigWig", "shortLabel": "Signal", "longLabel": "Signal",
+                "visibility": "dense", **fields}
+
+    @pytest.mark.parametrize("fields", [
+        {"bigDataUrl": "https://data.example.org/signal.txt"},
+        {"bigDataUrl": "https://data.example.org/signal"},
+        {"bigDataUrl": "", "uploadedFileName": "signal.txt"},
+    ])
+    def test_bigwig_with_wrong_ending_is_refused(self, trackhub, fields):
+        """A bigWig URL or uploaded file not ending in .bw or .bigwig is refused with a message naming the track."""
+        with pytest.raises(trackhub.TrackHubProcessingError, match=r"\.bw") as error:
+            trackhub.validate_hub_contents(dict(self.HUB_JSON), [self._track(**fields)])
+        assert "signal" in str(error.value)
+
+    @pytest.mark.parametrize("fields", [
+        {"bigDataUrl": "https://data.example.org/signal.bw"},
+        {"bigDataUrl": "https://data.example.org/signal.BigWig?download=1"},
+        {"bigDataUrl": "", "uploadedFileName": "signal.bw"},
+    ])
+    def test_bigwig_with_right_ending_is_accepted(self, trackhub, fields):
+        """Endings are matched case-insensitively, on the URL path (a query string doesn't matter)."""
+        trackhub.validate_hub_contents(dict(self.HUB_JSON), [self._track(**fields)])
+
+    def test_vcf_must_end_in_vcf_gz(self, trackhub):
+        """A VCF track must be a .vcf.gz file."""
+        track = self._track(type="vcfTabix", bigDataUrl="https://data.example.org/variants.vcf")
+        with pytest.raises(trackhub.TrackHubProcessingError, match=r"\.vcf\.gz"):
+            trackhub.validate_hub_contents(dict(self.HUB_JSON), [track])
+
+    def test_converted_types_are_not_checked(self, trackhub):
+        """bigBed and Hi-C files are converted at upload, so their original ending isn't checked."""
+        tracks = [
+            self._track(track="peaks", type="bigBed", bigDataUrl="https://data.example.org/peaks.bigbed"),
+            self._track(track="contacts", type="hic", bigDataUrl="https://data.example.org/contacts.hic"),
+        ]
+        trackhub.validate_hub_contents(dict(self.HUB_JSON), tracks)

@@ -3,6 +3,7 @@ Track Hub utilities for copying and processing track data.
 Shared between API and RabbitMQ consumers.
 """
 
+import gzip
 import ipaddress
 import json
 import os
@@ -20,9 +21,14 @@ from uuid import uuid4
 import pyBigWig
 import requests
 from Bio import bgzf
+from hub2gos import HubValidationError
+from hub2gos import validate_track_contents as validate_track_files
 
 VALID_TYPES = ["bigWig", "bigInteract", "bigBed", "hic", "vcfTabix"]
 VALID_CONTAINER_TYPES = ["multiWig"]
+# Track types whose file Gosling reads as uploaded, so its name must have an ending Gosling can read
+# (.bw/.bigwig, .vcf.gz). bigBed and hic are converted at upload, so their original ending doesn't matter.
+EXTENSION_CHECKED_TYPES = ("bigWig", "vcfTabix")
 
 
 class TrackHubProcessingError(Exception):
@@ -433,6 +439,34 @@ def bigbed_to_bed(bigbed_path: Path, outdir_path: Path) -> str:
         raise
 
 
+def index_vcf(vcf_path: Path) -> str:
+    """
+    Prepare an uploaded VCF for Gosling, which reads it with a tabix index (.tbi) next to it.
+
+    The file is rewritten with BGZF compression, which tabix needs (a plain-gzipped .vcf.gz
+    won't do), then indexed with tabix's VCF preset.
+
+    Args:
+        vcf_path (Path): The .vcf.gz file in the staging folder. Replaced in place.
+
+    Returns:
+        str: The path of the indexed .vcf.gz (the same file).
+
+    Raises:
+        OSError: If the file isn't gzip-compressed (gzip.BadGzipFile is an OSError).
+        subprocess.CalledProcessError: If tabix fails, e.g. because the VCF isn't sorted.
+    """
+    # gzip reads both plain gzip and BGZF, so this also works for a file that is already BGZF
+    bgzf_path = vcf_path.with_name(vcf_path.name + ".bgzf")
+    with gzip.open(vcf_path, "rb") as f_in, bgzf.BgzfWriter(bgzf_path) as f_out:
+        shutil.copyfileobj(f_in, f_out)
+    bgzf_path.replace(vcf_path)
+
+    _create_tabix_indexed_file(vcf_path, file_type="vcf")
+    print(f"Indexed {vcf_path} with tabix.", file=sys.stderr)
+    return vcf_path.as_posix()
+
+
 def hic_to_mcool(hic_path: Path, outdir_path: Path) -> bool:
     """
     Convert a .hic file to a .mcool file using the hic2cool tool.
@@ -567,8 +601,19 @@ def delete_higlass_tileset(tileset_uid: str, config: dict) -> bool:
         return False
 
 def _create_tabix_indexed_file(bgzipped_path: Path, file_type: str = "bed") -> None:
-    """Tabix-index a genomic file."""
-    tabix_cmd = f"tabix -s 1 -b 2 -e 3 -p {file_type} {bgzipped_path.as_posix()}"
+    """
+    Tabix-index a BGZF-compressed genomic file, writing <file>.tbi next to it.
+
+    Args:
+        bgzipped_path (Path): The file to index.
+        file_type (str): "bed" or "vcf". A VCF uses tabix's VCF preset alone: BED's column
+            options (-s 1 -b 2 -e 3) would give a wrong index. "-f" replaces an index left over
+            from an earlier attempt, which would no longer match the rewritten file.
+    """
+    if file_type == "vcf":
+        tabix_cmd = f"tabix -f -p vcf {shlex.quote(bgzipped_path.as_posix())}"
+    else:
+        tabix_cmd = f"tabix -s 1 -b 2 -e 3 -p {file_type} {shlex.quote(bgzipped_path.as_posix())}"
     subprocess.run(shlex.split(tabix_cmd), check=True)
 
 
@@ -648,6 +693,26 @@ def validate_hub_contents(hub_json: dict, track_stanzas: list) -> None:
                 "human genome assemblies due to privacy/data-sharing restrictions. Please remove "
                 "this track or use a non-human assembly."
             )
+
+        # Gosling can't read a bigInteract file directly: it reads a HiGlass "beddb" tileset, given in gos_url.
+        # Until gEAR converts bigInteract files at upload, a track without one can't be drawn.
+        if track["type"] == "bigInteract" and not track.get("gos_url"):
+            raise TrackHubProcessingError(
+                f"Track '{track['track']}' (bigInteract) needs a 'gos_url' pointing to a HiGlass beddb "
+                "tileset, because gEAR can't display bigInteract files directly yet. Please add a "
+                "gos_url or remove this track and try again."
+            )
+
+    # Refuse files Gosling can't read by their ending, instead of skipping them every time the dataset
+    # is viewed. An uploaded file is checked by its name, since its bigDataUrl is still empty here.
+    file_names = {
+        track["track"]: track["uploadedFileName"] for track in track_stanzas if track.get("uploadedFileName")
+    }
+    try:
+        validate_track_files(track_stanzas, allowed_types=VALID_TYPES,
+                             check_extensions=EXTENSION_CHECKED_TYPES, file_names=file_names)
+    except HubValidationError as e:
+        raise TrackHubProcessingError(str(e)) from e
 
 
 class TrackHubProcessor:
@@ -803,8 +868,14 @@ class TrackHubProcessor:
                             "then try again."
                         )
 
-                    # Download
-                    dest_path = self.staging_area / Path(big_data_url).name
+                    # Download, naming the file from the URL path (a query string is not part of the name)
+                    file_name = Path(urlparse(big_data_url).path).name
+                    if not file_name:
+                        raise TrackHubProcessingError(
+                            f"The URL for track '{track_name}' ({big_data_url}) doesn't end with a "
+                            "file name. Please point bigDataUrl at the data file and try again."
+                        )
+                    dest_path = self.staging_area / file_name
                     if not dry_run:
                         download_large_file(big_data_url, dest_path)
                 elif uploaded_file_name:
@@ -858,6 +929,28 @@ class TrackHubProcessor:
                                 "Please verify the uploaded file is a valid, uncorrupted BigBed "
                                 "file and try again."
                             )
+
+                elif track["type"] == "vcfTabix":
+                    track_statuses[track_name] = "converting"
+                    self.update_status(
+                        "processing",
+                        int((idx / total_tracks) * 100),
+                        completed,
+                        total_tracks,
+                        f"Indexing {track_name} (VCF → tabix index)...",
+                        track_statuses,
+                    )
+                    if not dry_run:
+                        try:
+                            vcf_path = index_vcf(dest_path)
+                            # Like bigBed: served from the hub folder, with its .tbi next to it
+                            track["gos_url"] = f"{self.hub_url}/{Path(vcf_path).name}"
+                        except Exception as e:
+                            raise TrackHubProcessingError(
+                                f"Could not index track '{track_name}' as a VCF: {e}. Please make sure "
+                                "the file is a VCF sorted by chromosome and position and compressed with "
+                                "bgzip (for example with 'bcftools sort -Oz'), then try again."
+                            ) from e
 
                 elif track["type"] == "hic":
                     track_statuses[track_name] = "converting"
