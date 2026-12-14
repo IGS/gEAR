@@ -8218,7 +8218,47 @@ components:
           description: Error text or empty.
         hic_found:
           type: boolean
-          description: True if a HiC track was added (affects zooming).
+          description: True if a visible Hi-C track was drawn (widens the padding around the gene).
+        regions:
+          type: object
+          description: Saved panel ranges that were applied, as "<chr>:<start>-<end>", or null for a panel
+            centered on the gene.
+          properties:
+            left:
+              type: string
+              nullable: true
+            right:
+              type: string
+              nullable: true
+        skipped:
+          type: array
+          description: Hub tracks that were left out (reported once, from Panel A). Hidden tracks are not listed.
+          items:
+            type: object
+            properties:
+              track:
+                type: string
+                nullable: true
+              label:
+                type: string
+                nullable: true
+              type:
+                type: string
+                nullable: true
+              reason:
+                type: string
+                enum:
+                - refused_type
+                - unsupported_type
+                - url_check
+                - empty_container
+              message:
+                type: string
+                description: A sentence for the hub's author saying what was skipped and why.
+              parent:
+                type: string
+                nullable: true
+                description: The multiWig container the track belongs to, if any.
     ApiProjectRRequest:
       type: object
       description: Shared reqparse arguments (resources/projectr.py `parser`). Also accepted as query/form values.

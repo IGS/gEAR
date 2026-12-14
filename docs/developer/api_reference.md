@@ -170,7 +170,7 @@ Response: `success` (`2` if the symbol maps to several Ensembl IDs), `message`, 
 
 ### GoslingSpec: `GET /plot/<dataset_id>/gosling`
 
-Fetches a UCSC-style track hub and builds a Gosling visualization spec (bigBed, bigWig, bigInteract, VCF and HiC tracks). BAM tracks are skipped because they are too resource-intensive. VCF variants are drawn as one row of points at `POS`, with a tooltip of `POS`, `REF`, `ALT` and `MUTTYPE`.
+Fetches a UCSC-style track hub and builds a Gosling visualization spec (bigBed, bigWig, bigInteract, VCF and HiC tracks, and multiWig containers). The hub's tracks are turned into Gosling tracks by the [hub2gos](https://pypi.org/project/hub2gos/) package (pinned in `docker/requirements.txt`); `gosling_spec.py` adds gEAR's layout around them (gene annotation, genome-wide and chromosome views, Panel A and Panel B). BAM tracks are refused (`REFUSED_TRACK_TYPES`) because they are too resource-intensive. VCF variants are drawn as one row of points at `POS`, with a tooltip of `POS`, `REF`, `ALT` and `MUTTYPE`.
 
 Query args: `gene`, `assembly` and `hub_url` (all required), `zoom` (`"true"` or `"false"`), `colorblind_mode` (`"true"` or `"false"`), and the optional saved panel ranges `panel_a` and `panel_b`.
 
@@ -180,7 +180,7 @@ Colorblind mode uses `cividis` for the Hi-C colorscale and colorcet glasbey_cool
 
 `hub_url` must be http or https, and its host must be the configured domain's hostname or a subdomain of it (in development, also `umgear.org`, `web`, `localhost` and `127.0.0.1`). An IP address is allowed only if it is listed exactly; other private, loopback or link-local addresses, and other public IPs, are rejected.
 
-Response: `{success, spec, position, message, hic_found, regions}`. `position` is `assembly.chr:start-end` (the gene's coordinates), or `NA` if the gene was not located. `regions` is `{left, right}`: the saved ranges that were applied to Panel A and Panel B, as `chromosome:start-end` after clamping, or `null` for a panel that centers on the gene. Errors: 400 for a missing parameter, a rejected `hub_url`, or a hub fetch/parse failure; 404 if the dataset is not found. `post`, `put` and `delete` exist on the class but are empty stubs.
+Response: `{success, spec, position, message, hic_found, regions, skipped}`. `hic_found` is true when a Hi-C track is drawn (a hidden one doesn't count); the region view then gets wider padding around the gene. `position` is `assembly.chr:start-end` (the gene's coordinates), or `NA` if the gene was not located. `regions` is `{left, right}`: the saved ranges that were applied to Panel A and Panel B, as `chromosome:start-end` after clamping, or `null` for a panel that centers on the gene. `skipped` lists the hub tracks that were left out, once even when both panels are drawn. Each entry has `track`, `label`, `type`, `reason`, `message` (a sentence for the hub's author) and `parent` (the multiWig container, if any). `reason` is `refused_type` (e.g. BAM), `unsupported_type`, `url_check` (Gosling can't stream the data URL) or `empty_container` (a multiWig with no drawable tracks). Tracks with `visibility hide` are left out on purpose and are not listed. Errors: 400 for a missing parameter, a rejected `hub_url`, or a hub fetch/parse failure; 404 if the dataset is not found. `post`, `put` and `delete` exist on the class but are empty stubs.
 
 ### SpatialPanel: `POST /plot/<dataset_id>/spatialpanel`
 
