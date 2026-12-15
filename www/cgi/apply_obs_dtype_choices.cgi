@@ -14,10 +14,10 @@ established in gear.analysis / gear.primary_analysis:
     - Non-spatial: H5adAdapter(...).get_adata(backed=True), mutate .obs,
       adata.write() (writes back to the same path the backed object was
       opened from).
-    - Spatial: ZarrAdapter(...).get_adata() returns sdata.tables["table"]
-      (a plain AnnData); mutate .obs, then write just that table's zarr
-      group back with adata.write_zarr(), leaving images/points/shapes
-      untouched.
+    - Spatial: only the obs of the SpatialData table (tables/table) is
+      read and rewritten in place with anndata's read_elem/write_elem.
+      Writing the table with adata.write_zarr() would drop the SpatialData
+      attributes on the table group, after which spatialdata.read_zarr fails.
 
 Expects a POST with:
     session_id
@@ -38,7 +38,7 @@ gear_root = Path(__file__).resolve().parents[2]
 lib_path = gear_root / 'lib'
 sys.path.append(str(lib_path))
 import geardb
-from gear.analysis import H5adAdapter, ZarrAdapter
+from gear.analysis import H5adAdapter
 from gear.utils.obs import apply_obs_dtype_choices
 from werkzeug.utils import secure_filename
 
@@ -98,14 +98,14 @@ def main():
             if not zarr_path.is_dir():
                 raise FileNotFoundError(f"Spatial dataset file not found for share ID {share_uid}")
 
-            adapter = ZarrAdapter(zarr_path)
-            adata = adapter.get_adata()  # sdata.tables["table"]
-            adata.obs = apply_obs_dtype_choices(adata.obs, choices)
+            import zarr
+            from anndata.io import read_elem, write_elem
 
-            # Write back just this table's zarr group -- not the whole
-            # SpatialData store, so images/points/shapes are untouched.
-            table_path = zarr_path / "tables" / "table"
-            adata.write_zarr(table_path)
+            # Rewrite only the table's obs. adata.write_zarr() would replace the table group's
+            # attributes, dropping the SpatialData format version that spatialdata.read_zarr needs.
+            table = zarr.open_group(zarr_path / "tables" / "table", mode="r+")
+            obs = apply_obs_dtype_choices(read_elem(table["obs"]), choices)
+            write_elem(table, "obs", obs)
         else:
             h5ad_path = dataset_dir / f"{share_uid}.h5ad"
             if not h5ad_path.is_file():

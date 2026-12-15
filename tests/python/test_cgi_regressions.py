@@ -466,3 +466,55 @@ class TestSearchDatasetsSortOrder:
         result = self.run(sort_by=sort_by)
         (lookup,) = result.logged("dataset_collection.get_by_dataset_ids")
         assert lookup["ids"] == ["B", "A", "C"]
+
+
+# ---------------------------------------------------------------- apply_obs_dtype_choices.cgi (spatial)
+
+@pytest.mark.spatial
+class TestSpatialDtypeChoicesKeepTableFormat:
+    """
+    The uploader's column-type review rewrote a spatial upload's table with anndata's write_zarr,
+    which drops the SpatialData attributes on the table group (its format "version", region, etc.).
+    spatialdata.read_zarr then fails, which broke spatial image extraction for those datasets.
+    """
+
+    @staticmethod
+    def stage_zarr(share):
+        sd = pytest.importorskip("spatialdata")
+        anndata = pytest.importorskip("anndata")
+        import numpy as np
+        import pandas as pd
+        from spatialdata.models import ShapesModel, TableModel
+
+        obs = pd.DataFrame({"replicate": [1, 2, 1, 2], "region": pd.Categorical(["cells"] * 4),
+                            "cell_id": np.arange(4)}, index=[f"c{i}" for i in range(4)])
+        table = TableModel.parse(anndata.AnnData(X=np.ones((4, 3), dtype=np.float32), obs=obs),
+                                 region="cells", region_key="region", instance_key="cell_id")
+        cells = ShapesModel.parse(np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]]),
+                                  geometry=0, radius=np.ones(4))
+        sd.SpatialData(shapes={"cells": cells}, tables={"table": table}).write(share / f"{share.name}.zarr")
+
+    def test_table_still_reads_as_spatialdata(self, upload_session):
+        """Regression for #TBD: applying column-type choices keeps the spatial table readable by spatialdata.read_zarr."""
+        sd = pytest.importorskip("spatialdata")
+        import pandas as pd
+
+        session_id, path = upload_session
+        share = path / "pytestshare"
+        share.mkdir()
+        (share / "metadata.json").write_text(json.dumps({
+            "dataset_format": "spatial",
+            "questionable_obs_columns": {"replicate": {"current": "continuous", "suggested": "categorical"}},
+        }))
+        self.stage_zarr(share)
+
+        result = run_cgi("apply_obs_dtype_choices.cgi", db={"sessions": {session_id: 1}},
+                         form={"session_id": session_id, "share_uid": "pytestshare",
+                               "choices": json.dumps({"replicate": "categorical"})})
+        assert result.json() == {"success": 1, "message": "Column types updated."}
+
+        sdata = sd.read_zarr(share / "pytestshare.zarr")
+        table = sdata.tables["table"]
+        assert isinstance(table.obs["replicate"].dtype, pd.CategoricalDtype)
+        assert table.uns["spatialdata_attrs"]["region"] == "cells"
+        assert table.uns["spatialdata_attrs"]["instance_key"] == "cell_id"
