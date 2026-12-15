@@ -495,7 +495,7 @@ class TestSpatialDtypeChoicesKeepTableFormat:
         sd.SpatialData(shapes={"cells": cells}, tables={"table": table}).write(share / f"{share.name}.zarr")
 
     def test_table_still_reads_as_spatialdata(self, upload_session):
-        """Regression for #TBD: applying column-type choices keeps the spatial table readable by spatialdata.read_zarr."""
+        """Regression: applying column-type choices keeps the spatial table readable by spatialdata.read_zarr."""
         sd = pytest.importorskip("spatialdata")
         import pandas as pd
 
