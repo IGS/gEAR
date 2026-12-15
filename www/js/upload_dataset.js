@@ -35,6 +35,9 @@ let deviceLabelsById = new Map();
 // A device term ID on its own, e.g. "OBI:0002630" (or "obi_0002630", as some spreadsheets give it)
 const DEVICE_TERM_ID = /^(?:OBI|EFO|COB)[:_]\d{7}$/i;
 
+// Share of genes left without an Ensembl ID at which the gene ID notice becomes a warning (#1420)
+const UNMAPPED_GENES_WARNING_SHARE = 0.2;
+
 // Template fields entered through a different visible control than their own (hidden) input
 const VISIBLE_CONTROLS = {
     device: 'metadata-device-search',
@@ -1313,7 +1316,7 @@ const renderPostProcessingOptions = async() => {
     // doSomething should be true if any "doSomething" substeps are true.
     // The primary variable picker goes after the ambiguous columns, since it reads their selects.
     const doSomething = data
-        ? [renderAmbiguousObsColumns(data), renderSampleMetadataReview(data), renderPrimaryVariablePicker(data)].some(Boolean)
+        ? [renderGeneMappingNotice(data), renderAmbiguousObsColumns(data), renderSampleMetadataReview(data), renderPrimaryVariablePicker(data)].some(Boolean)
         : false;
 
     if (!doSomething) {
@@ -1324,7 +1327,8 @@ const renderPostProcessingOptions = async() => {
 
 /**
  * Fetches what the processor wrote to metadata.json for the post-processing review: ambiguous
- * obs columns, sample metadata warnings and ontology terms. Returns null on failure.
+ * obs columns, sample metadata warnings, ontology terms and how genes were matched to Ensembl IDs.
+ * Returns null on failure.
  *
  * @returns {Promise<Object|null>} The get_ambiguous_obs_columns.cgi response.
  */
@@ -1348,6 +1352,56 @@ const fetchPostProcessingReview = async () => {
         createToast('Error processing dataset');
         return null;
     }
+}
+
+/**
+ * Shows how processing matched the dataset's genes to Ensembl IDs, when the file didn't already
+ * use them as its gene index (#1420): the Ensembl ID column used, or for gene symbols the Ensembl
+ * release used and how many genes matched. It becomes a warning when many genes have no match.
+ * Returns true if there is something to show.
+ *
+ * @param {Object} data - The get_ambiguous_obs_columns.cgi response.
+ * @returns {boolean}
+ */
+const renderGeneMappingNotice = (data) => {
+    const mapping = data.gene_mapping;
+    const container = document.getElementById('gene-mapping-review-c');
+    if (!mapping) {
+        container.classList.add('is-hidden');
+        return false;
+    }
+
+    const count = (n) => Number(n).toLocaleString();
+    let summary;
+    let unmapped = 0;
+    if (mapping.method === 'ensembl_column') {
+        summary = `Your genes were identified by the Ensembl IDs in the "${mapping.column}" column.`;
+    } else {
+        unmapped = mapping.unmapped;
+        const source = mapping.ensembl_release
+            ? `Ensembl release ${mapping.ensembl_release}`
+            : 'MyGene.info, since gEAR has no Ensembl annotations matching them';
+        const parts = [
+            `Your genes are listed by symbol, so they were matched to Ensembl IDs using ${source}.`,
+            `${count(mapping.genes - unmapped)} of ${count(mapping.genes)} genes matched`,
+        ];
+        if (mapping.ensembl_release && mapping.mapped_by_mygene) {
+            parts[1] += ` (${count(mapping.mapped_by_mygene)} of them through MyGene.info)`;
+        }
+        parts[1] += unmapped ? `; ${count(unmapped)} had no match.` : '.';
+        summary = parts.join(' ');
+    }
+
+    const warn = mapping.genes > 0 && unmapped / mapping.genes >= UNMAPPED_GENES_WARNING_SHARE;
+    // textContent, so the column name from the uploaded file is never treated as HTML
+    document.getElementById('gene-mapping-summary').textContent = summary;
+    document.getElementById('gene-mapping-unmapped').classList.toggle('is-hidden', !unmapped);
+    document.getElementById('gene-mapping-advice').classList.toggle('is-hidden', !warn);
+    const notice = document.getElementById('gene-mapping-notice');
+    notice.classList.toggle('is-info', !warn);
+    notice.classList.toggle('is-warning', warn);
+    container.classList.remove('is-hidden');
+    return true;
 }
 
 /**

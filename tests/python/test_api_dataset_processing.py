@@ -203,6 +203,7 @@ def failed_upload(env, status="error", owner_id=1):
         # written by the processors
         "questionable_obs_columns": {"batch": "numeric"}, "obs_dtype_reviewed": False,
         "primary_variable_candidates": ["cell_type"], "ontology_terms": {}, "sample_metadata_warnings": [],
+        "gene_mapping": {"method": "gene_symbols", "genes": 2},
     }))
     (staging / f"{SHARE}.rds").write_bytes(b"bad file")
     (staging / f"tmp_{SHARE}.h5ad").write_bytes(b"half converted")
@@ -235,7 +236,7 @@ def test_failed_upload_is_cleared_for_a_new_file(env, status):
     assert metadata["title"] == "My dataset" and metadata["dataset_uid"] == "DS-1" and metadata["owner_id"] == 1
     # Keys a new processing run sets again
     for key in ("questionable_obs_columns", "obs_dtype_reviewed", "primary_variable_candidates",
-                "ontology_terms", "sample_metadata_warnings"):
+                "ontology_terms", "sample_metadata_warnings", "gene_mapping"):
         assert key not in metadata
 
 
