@@ -30,6 +30,7 @@ from gear.expression_scale import (
     save_figure,
     title_colorbars,
 )
+from gear.utils.embeddings import prefer_computed_embedding
 
 # this is needed so that we don't get TclError failures in the underlying modules
 matplotlib.use('Agg')
@@ -125,6 +126,8 @@ def main():
     ## I don't see how to get the save options to specify a directory
     # sc.settings.figdir = 'whateverpathyoulike' # scanpy issue #73
     os.chdir(os.path.dirname(dest_datafile_path))
+
+    prefer_computed_embedding(adata, 'pca')
 
     missing_gene = None
     # Only gene colors show expression

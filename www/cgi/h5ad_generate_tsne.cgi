@@ -34,6 +34,7 @@ from gear.expression_scale import (
     save_figure,
     title_colorbars,
 )
+from gear.utils.embeddings import prefer_computed_embedding
 
 # this is needed so that we don't get TclError failures in the underlying modules
 
@@ -178,6 +179,7 @@ def main():
 
         for name, plotter, plotted in (('tsne', sc.pl.tsne, plot_tsne), ('umap', sc.pl.umap, plot_umap)):
             if plotted == 1:
+                prefer_computed_embedding(adata, name)
                 fig = plotter(adata, **plot_kwargs)
                 title_colorbars(fig, expression_scale)
                 save_figure(fig, f"{name}{suffix}")

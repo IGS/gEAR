@@ -1284,6 +1284,75 @@ class TestIssue1406EmbeddingExpressionScale:
         assert received.get("expression_scale") == self.LOG2_SCALE
 
 
+# ---------------------------------------------------------------- #1431: reductions named by Seurat
+
+class TestIssue1431NamedReductions:
+    """
+    RDS uploads keep Seurat's reduction names in obsm ("umap", "umap_Astrocytes") and copy their
+    coordinates to obs. Static plots must draw the axes the user chose, whatever obsm already holds.
+    """
+
+    UMAP = np.array([[0.0, 0.0], [1.0, 2.0], [2.0, 1.0], [3.0, 3.0]])
+    ASTROCYTES = np.array([[10.0, 40.0], [20.0, 10.0], [30.0, 30.0], [45.0, 20.0]])
+    # A UMAP computed in the workbench, so it belongs to a saved analysis
+    COMPUTED = np.array([[-5.0, -8.0], [-6.0, -5.0], [-7.0, -7.0], [-9.0, -6.0]])
+
+    def build_adata(self):
+        obs = pd.DataFrame(index=[f"cell{i}" for i in range(4)])
+        obsm = {"umap": self.UMAP, "umap_Astrocytes": self.ASTROCYTES}
+        for name, coords in obsm.items():
+            obs[f"{name}_1"], obs[f"{name}_2"] = coords.T
+        var = pd.DataFrame({"gene_symbol": ["G1"]}, index=["ENSG1"])
+        X = np.array([[1], [2], [3], [4]], dtype=np.float32)
+        return anndata.AnnData(X=X, obs=obs, var=var, obsm={name: c.copy() for name, c in obsm.items()})
+
+    def drawn_points(self, monkeypatch, adata, x_axis, y_axis, analysis_id="DS1", **kwargs):
+        """Draw a static UMAP with the real scanpy plot and return its points, sorted by x."""
+        from matplotlib.collections import PathCollection
+
+        real_embedding = tsne_data.sc.pl.embedding
+        captured = {}
+
+        def keep_figure(adata, **kw):
+            captured["fig"] = real_embedding(adata, **kw)
+            return captured["fig"]
+
+        monkeypatch.setattr(tsne_data.sc.pl, "embedding", keep_figure)
+        ana = types.SimpleNamespace(dataset_id="DS1", id=analysis_id, dataset_path="/nonexistent/DS1.h5ad")
+        result = tsne_data.generate_tsne_figure(adata, ana, ["G1"], "umap_static", x_axis, y_axis, **kwargs)
+        assert result["success"] == 1, result["message"]
+        panel = next(a for a in captured["fig"].get_axes() if a.get_title() == "G1")
+        points = next(c for c in panel.collections if isinstance(c, PathCollection)).get_offsets()
+        return self.by_x(np.asarray(points))
+
+    @staticmethod
+    def by_x(points):
+        return points[points[:, 0].argsort()]
+
+    @pytest.mark.parametrize("analysis_id", ["DS1", "A1"], ids=["primary", "saved-analysis"])
+    def test_chosen_reduction_is_drawn(self, monkeypatch, analysis_id):
+        """Regression for #1431: choosing umap_Astrocytes drew the coordinates of umap, under umap_Astrocytes labels."""
+        adata = self.build_adata()
+        if analysis_id == "A1":
+            adata.obsm["X_umap"] = self.COMPUTED.copy()
+        points = self.drawn_points(
+            monkeypatch, adata, "umap_Astrocytes_1", "umap_Astrocytes_2", analysis_id=analysis_id
+        )
+        np.testing.assert_allclose(points, self.by_x(self.ASTROCYTES))
+
+    def test_flip_x_mirrors_the_plot(self, monkeypatch):
+        """Regression for #1431: flipping an axis did nothing when obsm had a reduction named umap."""
+        points = self.drawn_points(monkeypatch, self.build_adata(), "umap_1", "umap_2", flip_x=True)
+        np.testing.assert_allclose(points, self.by_x(self.UMAP * [-1, 1]))
+
+    def test_saved_analysis_draws_its_own_umap(self, monkeypatch):
+        """Regression for #1431: a saved analysis's computed UMAP (X_umap) was replaced by the uploaded umap."""
+        adata = self.build_adata()
+        adata.obsm["X_umap"] = self.COMPUTED.copy()
+        points = self.drawn_points(monkeypatch, adata, "X_umap_1", "X_umap_2", analysis_id="A1")
+        np.testing.assert_allclose(points, self.by_x(self.COMPUTED))
+
+
 # ---------------------------------------------------------------- #1406: expression scale on multigene plots
 
 class TestIssue1406MultigeneExpressionScale:
