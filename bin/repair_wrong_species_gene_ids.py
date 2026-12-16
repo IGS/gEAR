@@ -124,8 +124,11 @@ def repair_dataset(dataset: dict, gear_root: Path, apply: bool, lookup=map_gene_
         raise RepairError("its gene IDs can't be from MyGene, so they may be right (e.g. a mixed reference)")
 
     with h5py.File(h5ad_path, "r") as h5:
+        # The upload leaves the raw matrix's own gene table as it was in the file, so it should be fine
         if "raw" in h5:
-            raise RepairError("the h5ad has a raw matrix with its own gene IDs, which this script doesn't repair")
+            raw_ids = read_elem(h5["raw/var"]).index.astype(str)
+            if any(is_other_species_id(gene_id, taxon_id) for gene_id in raw_ids):
+                raise RepairError("the raw matrix also has other species' gene IDs, which this script doesn't repair")
         var = read_elem(h5["var"])
 
     new_var, changed = repair_gene_ids(var, taxon_id, lookup)

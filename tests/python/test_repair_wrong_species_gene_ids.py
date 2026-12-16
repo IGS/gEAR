@@ -107,6 +107,27 @@ def test_failed_lookup_changes_nothing(repair, gear_root, dataset):
     assert path.read_bytes() == original
 
 
+@pytest.mark.parametrize("raw_ids, repaired", [
+    ([gene[0] for gene in GENES], True),    # symbols, as in the uploaded file
+    ([gene[1] for gene in GENES], False),   # the same wrong IDs
+])
+def test_raw_matrix_is_kept_unless_it_has_wrong_ids_too(repair, gear_root, dataset, raw_ids, repaired):
+    """H5AD uploads often have a raw matrix. It is left as it is; the dataset is only refused if raw needs repairing too."""
+    path = gear_root / "www" / "datasets" / "DS1.h5ad"
+    adata = anndata.read_h5ad(path)
+    adata.raw = anndata.AnnData(X=adata.X * 3, var=pd.DataFrame(index=raw_ids))
+    adata.write_h5ad(path)
+
+    if not repaired:
+        with pytest.raises(repair.RepairError, match="raw matrix"):
+            repair.repair_dataset(dataset, gear_root, apply=True, lookup=fake_lookup)
+        return
+    repair.repair_dataset(dataset, gear_root, apply=True, lookup=fake_lookup)
+    after = anndata.read_h5ad(path)
+    assert after.var_names.tolist() == [gene[2] for gene in GENES]
+    assert after.raw.var_names.tolist() == raw_ids and (after.raw.X == adata.X * 3).all()
+
+
 def test_dataset_older_than_mygene_is_refused(repair, gear_root, dataset):
     """Other species' IDs that can't be from MyGene may be right, such as a mixed reference, so they are kept."""
     dataset["date_added"] = datetime.datetime(2021, 3, 27)
