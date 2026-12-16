@@ -31,11 +31,23 @@
       "file": "python/differential_expression.ipynb",
       "title": "Compare two groups: differential expression",
       "summary": "Find genes that differ between two groups, with a volcano plot and heatmap.",
-      "description": "Pick any two groups (cell types, conditions, time points, or one group against the rest) and test every gene. Uses the Wilcoxon test for single-cell data and Welch's t-test for bulk data, with multiple-testing correction, a labeled volcano plot, a heatmap of the top genes and a downloadable results table.",
+      "description": "Pick any two groups (cell types, conditions, time points, or one group against the rest) and test every gene. Uses the Wilcoxon test for single-cell data and Welch's t-test for bulk data, with multiple-testing correction, a labeled volcano plot, a heatmap of the top genes and a downloadable results table. To compare conditions in single-cell data with biological replicates, use the pseudobulk notebook instead.",
       "data_types": ["single-cell", "bulk"],
       "level": "Beginner",
       "tags": ["differential expression", "volcano plot", "heatmap", "statistics"],
       "tools": ["scanpy", "scipy"]
+    },
+    {
+      "id": "pseudobulk_differential_expression",
+      "language": "python",
+      "file": "python/pseudobulk_differential_expression.ipynb",
+      "title": "Compare conditions within each cell type (pseudobulk)",
+      "summary": "Replicate-aware differential expression between conditions, for each cell type.",
+      "description": "The recommended way to compare conditions (such as mutant vs. wild type) in single-cell or spatial data with biological replicates. Adds up each sample's cells per cell type and tests the samples with DESeq2, so animals or donors, not cells, are the replicates. Falls back to a limma-style moderated t-test when only normalized data are available, and shows how the results differ from testing individual cells.",
+      "data_types": ["single-cell"],
+      "level": "Intermediate",
+      "tags": ["differential expression", "pseudobulk", "replicates", "volcano plot", "statistics"],
+      "tools": ["PyDESeq2", "scanpy"]
     },
     {
       "id": "trajectory_paga_dpt",

@@ -51,6 +51,10 @@ RUN python -m pip install --no-cache-dir \
     celltypist==1.7.1 \
     harmonypy==2.1.0
 
+# Pseudobulk differential expression between conditions (DESeq2 in Python)
+RUN python -m pip install --no-cache-dir \
+    pydeseq2==0.7.0
+
 # gEAR helper module used by the curated notebooks: `import gear_data`
 COPY images/python/gear_data.py /opt/gear/python/gear_data.py
 ENV PYTHONPATH=/opt/gear/python
