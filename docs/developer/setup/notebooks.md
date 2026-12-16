@@ -2,7 +2,7 @@
 
 ## Overview
 
-Users can open any dataset in a Jupyter notebook (Python or R) from the dataset's menu in the gEAR interface, optionally together with up to 9 other datasets from the same profile. This is provided by a JupyterHub instance running in Docker next to gEAR:
+Users can open any dataset in a Jupyter notebook (Python or R) from the dataset's menu on the expression and projection pages, optionally together with up to 9 other datasets from the same profile, or from the notebook button on each result in the Datasets page, where the other datasets come from the current page of search results. Both use the shared browser in `www/js/helpers/jupyter-notebooks.js`, whose dialogs are in `www/include/jupyter-notebook/notebook-browser.html`. This is provided by a JupyterHub instance running in Docker next to gEAR:
 
 - `www/cgi/get_jupyter_notebook_launch_url.cgi` checks the user's gEAR session and the chosen datasets, and returns a signed, time-limited launch link for the hub. The signed token names the notebook server and exactly which datasets it may mount.
 - The hub (`jupyterhub/`, run with Docker Compose) checks the link and starts a notebook container for that user, set of datasets and language. It mounts only those `.h5ad` files, read-only, at `/data/`.

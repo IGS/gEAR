@@ -513,6 +513,11 @@
                                                                 </button>
                                                             </p>
                                                             <p class="control">
+                                                                <button class="button is-small is-outlined is-dark js-open-notebook" data-tooltip-content="Open in a Jupyter notebook" aria-label="Open in a Jupyter notebook" aria-roledescription="button">
+                                                                    <span class="icon" aria-hidden="true"><i class="mdi mdi-18px mdi-notebook"></i></span>
+                                                                </button>
+                                                            </p>
+                                                            <p class="control">
                                                                 <button class="button is-small is-outlined is-dark js-share-dataset" data-tooltip-content="Get shareable link" aria-label="Get shareable link" aria-roledescription="button">
                                                                     <span class="icon" aria-hidden="true"><i class="mdi mdi-18px mdi-share-variant"></i></span>
                                                                 </button>
@@ -722,6 +727,8 @@
     <!-- Floating UI for tooltips, popovers, etc -->
     <script src="https://cdn.jsdelivr.net/npm/@floating-ui/core@1.5.0"></script>
     <script src="https://cdn.jsdelivr.net/npm/@floating-ui/dom@1.5.3"></script>
+
+    <!--#include virtual="/include/jupyter-notebook/notebook-browser.html" -->
 
     <!-- Page-specific CSS/JS loading here -->
     <script type="module">
