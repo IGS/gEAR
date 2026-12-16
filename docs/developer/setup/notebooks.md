@@ -217,4 +217,5 @@ The catalog is read on every request, so catalog and notebook changes need no re
 
 - Most gEAR `.h5ad` files are already normalized. Single-cell sets are usually log-transformed; bulk sets often aren't. The curated notebooks check this before analyzing, rather than assuming raw counts.
 - Gene IDs are Ensembl IDs, with symbols in `var["gene_symbol"]`.
+- Comparing conditions in single-cell data (`pseudobulk_differential_expression`) needs a column saying which biological sample (animal, donor, replicate) each cell came from, and works best with raw counts in `X`, `layers["counts"]` or `raw`. Without a sample column the notebook stops and explains why. With normalized data only, it falls back to a limma-style moderated t-test, which has less power. Uploads that keep a sample column and raw counts get the most out of it.
 - Many files use an older AnnData layout that zellkonverter's native R reader (`readH5AD(reader = "R")`) can't read correctly, so R notebooks use the default `readH5AD()`. The Python environment that reader needs is built into the R image (`BASILISK_EXTERNAL_DIR=/opt/basilisk`), so it doesn't have to be created when a notebook runs.
