@@ -10,15 +10,19 @@ symbols, where it mapped the genes missing from gEAR's gene table.
 
 Each dataset's gene IDs are compared with the Ensembl prefix of its organism
 (gear.utils.gene_mapping.ENSEMBL_GENE_PREFIXES). Datasets of other organisms can't be checked and
-are counted at the end. Spatial datasets (Zarr stores) are never mapped through MyGene, so they
-are not checked.
+are counted at the end.
+
+By default only datasets that could have been mapped through MyGene are checked: those added since
+gEAR began using it (2026-05-21), from an RDS or H5AD file. A kept archive or Excel file means the
+dataset was uploaded in another format, which never uses MyGene. Spatial datasets (Zarr stores)
+never do either. Use --all, or give dataset IDs, to check other H5AD datasets too.
 
 This script only reads: it changes no files and no database rows. The affected datasets are
 printed as a tab-separated table, possible MyGene cases first, and a summary goes to stderr.
 Columns that need explaining:
-    mygene_possible whether the dataset was added after gEAR began using MyGene (2026-05-21).
-                    Older datasets have their IDs from somewhere else, such as a mixed human and
-                    mouse reference, and may be right as they are.
+    mygene_possible "no" for a dataset that is only checked because of --all or its ID was given.
+                    Its IDs are from somewhere else, such as a mixed human and mouse reference,
+                    and may be right as they are.
     percent         share of all the dataset's genes that have another species' ID
     prefixes        those IDs by prefix, e.g. ENSMPUG:1550. Several unrelated species point to
                     MyGene. A single species suggests a mixed reference or, when it covers nearly
@@ -28,7 +32,8 @@ Columns that need explaining:
     saved_analyses  Single Cell Workbench analyses, which are copies with the same gene IDs
 
 Usage (from the bin/ directory, so gear.ini and lib/ are found):
-    ./find_wrong_species_gene_ids.py > affected.tsv                # every H5AD dataset
+    ./find_wrong_species_gene_ids.py > affected.tsv         # datasets that could be affected
+    ./find_wrong_species_gene_ids.py --all > affected.tsv   # every H5AD dataset
     ./find_wrong_species_gene_ids.py <dataset_id> [<dataset_id> ...]
 """
 
@@ -53,6 +58,9 @@ GENE_ID_PATTERN = re.compile(r"(ENS[A-Z]*G|FBgn|WBGene)\d+(\.\d+)?")
 # The day the Seurat uploader, the first code to use MyGene, was added
 MYGENE_FIRST_USED = datetime.date(2026, 5, 21)
 
+# Original files kept for uploads in formats that are never mapped through MyGene
+OTHER_FORMAT_EXTENSIONS = ("tar.gz", "tar", "zip", "xlsx")
+
 DATASET_QUERY = """
     SELECT d.id, d.title, d.date_added, o.label AS organism, o.taxon_id, u.user_name, u.email,
            d.marked_for_removal
@@ -64,6 +72,15 @@ DATASET_QUERY = """
 
 COLUMNS = ["dataset_id", "title", "owner", "owner_email", "date_added", "organism", "genes", "wrong_ids",
            "percent", "prefixes", "mygene_possible", "rds", "fixed_1421", "saved_analyses"]
+
+
+def could_use_mygene(dataset: dict, gear_root: Path) -> bool:
+    """True unless the dataset is older than gEAR's use of MyGene or was uploaded in a format that never uses it."""
+    date_added = dataset["date_added"]
+    if date_added and date_added.date() < MYGENE_FIRST_USED:
+        return False
+    datasets_dir = gear_root / "www" / "datasets"
+    return not any((datasets_dir / f"{dataset['id']}.{extension}").exists() for extension in OTHER_FORMAT_EXTENSIONS)
 
 
 def count_other_species_ids(gene_ids, taxon_id) -> Counter:
@@ -111,7 +128,7 @@ def check_dataset(dataset: dict, gear_root: Path) -> dict | None:
         "wrong_ids": wrong_ids,
         "percent": round(100 * wrong_ids / len(gene_ids), 1),
         "prefixes": ", ".join(f"{prefix}:{count}" for prefix, count in prefixes.most_common()),
-        "mygene_possible": "yes" if dataset["date_added"].date() >= MYGENE_FIRST_USED else "no",
+        "mygene_possible": "yes" if could_use_mygene(dataset, gear_root) else "no",
         "rds": "yes" if h5ad_path.with_suffix(".rds").exists() else "no",
         "fixed_1421": "yes" if h5ad_path.with_name(h5ad_path.name + ".pre1421.bak").exists() else "no",
         "saved_analyses": count_saved_analyses(dataset["id"], gear_root),
@@ -165,13 +182,17 @@ def get_datasets(dataset_ids: list[str]) -> list[dict]:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0].strip())
-    parser.add_argument("dataset_ids", nargs="*", help="Dataset IDs to check (default: every dataset)")
+    parser.add_argument("dataset_ids", nargs="*",
+                        help="Dataset IDs to check (default: every dataset that could have been mapped through MyGene)")
+    parser.add_argument("--all", action="store_true", help="Check every H5AD dataset")
     args = parser.parse_args()
 
     # Old H5AD files set off format warnings that would bury the summary
     warnings.filterwarnings("ignore")
 
     datasets = get_datasets(args.dataset_ids)
+    if not args.all and not args.dataset_ids:
+        datasets = [dataset for dataset in datasets if could_use_mygene(dataset, GEAR_ROOT)]
     affected, checked, unchecked, unreadable = find_affected(datasets, GEAR_ROOT)
 
     writer = csv.DictWriter(sys.stdout, fieldnames=COLUMNS, delimiter="\t", lineterminator="\n")

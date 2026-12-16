@@ -269,10 +269,11 @@ With `--apply` it backs up the h5ad to `<dataset_id>.h5ad.pre1421.bak` (and refu
 
 #### `find_wrong_species_gene_ids.py`
 
-Lists datasets whose genes have another species' Ensembl IDs. Before the fix in #1437, genes mapped through MyGene could be given them, mostly in mouse Seurat uploads. It only reads, and prints a tab-separated table with each dataset's owner, how many IDs are wrong and from which species. The `mygene_possible` column is "no" for datasets added before gEAR used MyGene; those have their IDs from somewhere else (such as a mixed human and mouse reference) and may be right as they are.
+Lists datasets whose genes have another species' Ensembl IDs. Before the fix in #1437, genes mapped through MyGene could be given them, mostly in mouse Seurat uploads. It only reads, and prints a tab-separated table with each dataset's owner, how many IDs are wrong and from which species. By default it checks only datasets that could have been mapped through MyGene: RDS and H5AD uploads added since 2026-05-21. With `--all` or dataset IDs it also checks others, marked "no" in the `mygene_possible` column; those have their IDs from somewhere else (such as a mixed human and mouse reference) and may be right as they are.
 
 ```bash
-./find_wrong_species_gene_ids.py > affected.tsv                 # every H5AD dataset
+./find_wrong_species_gene_ids.py > affected.tsv                 # datasets that could be affected
+./find_wrong_species_gene_ids.py --all > affected.tsv           # every H5AD dataset
 ./find_wrong_species_gene_ids.py <dataset_id> [<dataset_id> ...]
 ```
 

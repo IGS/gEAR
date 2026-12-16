@@ -73,6 +73,25 @@ def test_datasets_older_than_mygene_are_listed_last(script, add_dataset, tmp_pat
     assert [(row["dataset_id"], row["mygene_possible"]) for row in affected] == [("NEW", "yes"), ("OLD", "no")]
 
 
+@pytest.mark.parametrize("kept_file, expected", [
+    (None, True), ("DS1.rds", True), ("DS1.tar.gz", False), ("DS1.tar", False), ("DS1.zip", False), ("DS1.xlsx", False),
+])
+def test_archive_and_excel_uploads_never_use_mygene(script, add_dataset, tmp_path, kept_file, expected):
+    """Only RDS and H5AD uploads could be mapped through MyGene; a kept archive or Excel file rules a dataset out."""
+    dataset = add_dataset("DS1", MOUSE_IDS)
+    if kept_file:
+        (tmp_path / "www" / "datasets" / kept_file).write_bytes(b"")
+    assert script.could_use_mygene(dataset, tmp_path) is expected
+
+
+@pytest.mark.parametrize("added, expected", [
+    (datetime.datetime(2026, 5, 20, 23, 59), False), (datetime.datetime(2026, 5, 21), True), (None, True),
+])
+def test_datasets_older_than_mygene_are_ruled_out(script, add_dataset, tmp_path, added, expected):
+    """Datasets added before gEAR used MyGene are ruled out; one with no date is still checked."""
+    assert script.could_use_mygene(add_dataset("DS1", MOUSE_IDS, added=added), tmp_path) is expected
+
+
 def test_kept_files_and_saved_analyses_are_reported(script, add_dataset, tmp_path):
     """The kept RDS, the #1421 backup and saved analyses are reported with the dataset."""
     dataset = add_dataset("DS1", ["ENSMPUG00000010497"])
