@@ -35,6 +35,7 @@ from gear.colorblind import CONTINUOUS_CMAP, categorical_colors
 from gear.expression_scale import create_colorscale_with_zero_gray
 from gear.expression_scale import expression_scale as get_expression_scale
 from gear.plotting import PlotError
+from gear.utils.embeddings import prefer_computed_embedding
 
 if typing.TYPE_CHECKING:
     # This allows type-checkers to resolve types without importing the actual modules at runtime.
@@ -644,6 +645,12 @@ def filter_adata_genes(adata: "AnnData", gene_symbols: list) -> "AnnData":
     return selected
 
 
+def use_obs_columns_as_embedding(adata: "AnnData", x_axis: str, y_axis: str) -> None:
+    """Store two obs columns as the tSNE, UMAP and PCA coordinates, so any static embedding plot type draws them."""
+    for key in ("X_tsne", "X_umap", "X_pca"):
+        adata.obsm[key] = adata.obs[[x_axis, y_axis]].to_numpy()
+
+
 def validate_analysis_inputs(
     adata: "AnnData", analysis: str | None, dataset_id: str, x_axis: str, y_axis: str
 ) -> "AnnData":
@@ -654,6 +661,10 @@ def validate_analysis_inputs(
     and that the required dimensionality reduction results (tSNE, UMAP, PCA) are available in `adata.obsm` as needed.
     If user-provided columns are selected instead of standard analysis columns, it verifies their presence in `adata.obs`
     and populates the corresponding entries in `adata.obsm`.
+
+    A saved analysis also draws user-provided columns when both are in `adata.obs`. Its inputs are not otherwise
+    checked: displays saved without axes default to tSNE_1/tSNE_2, and draw the analysis's own embedding if the
+    dataset has no such columns.
 
     Parameters:
         adata (AnnData): The annotated data matrix.
@@ -700,9 +711,9 @@ def validate_analysis_inputs(
                             ds
                         )
                     )
-            adata.obsm["X_tsne"] = adata.obs[[x_axis, y_axis]].to_numpy()
-            adata.obsm["X_umap"] = adata.obs[[x_axis, y_axis]].to_numpy()
-            adata.obsm["X_pca"] = adata.obs[[x_axis, y_axis]].to_numpy()
+            use_obs_columns_as_embedding(adata, x_axis, y_axis)
+    elif x_axis in adata.obs and y_axis in adata.obs:
+        use_obs_columns_as_embedding(adata, x_axis, y_axis)
 
     return adata
 
@@ -1216,6 +1227,7 @@ def generate_tsne_figure(
 
     sc.set_figure_params(**fig_params)
 
+    prefer_computed_embedding(selected, basis)
     io_fig: "Figure" = sc.pl.embedding(selected, **kwargs)  # type: ignore
 
     #io_fig.set_layout_engine("compressed")

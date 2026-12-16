@@ -779,6 +779,71 @@ class TestIssue1407WorkbenchImageFilenames:
         assert result.headers.get("content-disposition") == 'inline; filename="tsne_colorblind_A1.png"'
 
 
+class TestIssue1431WorkbenchNamedReductions:
+    """
+    Analyses of RDS uploads still hold Seurat's reductions in obsm ("umap", "tsne", "pca"). Workbench
+    images must show the embedding the workbench computed ("X_umap" etc.), not the uploaded one.
+    """
+
+    FAKES = Path(__file__).resolve().parent / "fakes"
+    DB = {"sessions": {"owner": 1}, "datasets": [{"id": "DS1", "owner_id": 1}]}
+    TSNE_STEP = {"n_pcs": "5", "n_neighbors": "5", "random_state": "0", "compute_neighbors": "0",
+                 "compute_tsne": "0", "compute_umap": "0", "plot_tsne": "1", "plot_umap": "1"}
+    CLUSTER_STEP = {"resolution": "1.0", "compute_clusters": "false", "cluster_info": "[]",
+                    "plot_tsne": "1", "plot_umap": "1"}
+
+    pytestmark = pytest.mark.slow
+
+    @pytest.fixture(autouse=True)
+    def needs_scanpy(self):
+        pytest.importorskip("scanpy")
+
+    def draw(self, root, script, query, seurat_reductions):
+        """Run a workbench step on a stored analysis, and return the directory of the images it saved."""
+        import numpy as np
+        from fakes.cgi_wb_analysis import build_adata
+
+        adata = build_adata()
+        rng = np.random.default_rng(0)
+        for name in ("X_tsne", "X_umap"):
+            adata.obsm[name] = rng.normal(size=(adata.n_obs, 2))
+        if seurat_reductions:
+            # A straight line, which looks nothing like the computed embeddings
+            line = np.repeat(np.arange(adata.n_obs, dtype=float)[:, None], 2, axis=1)
+            for name in ("tsne", "umap", "pca"):
+                adata.obsm[name] = line
+        path = root / "user_unsaved" / "owner" / "A1" / "DS1.h5ad"
+        path.parent.mkdir(parents=True)
+        adata.write_h5ad(path)
+
+        result = run_cgi(script, db=self.DB,
+                         query={"dataset_id": "DS1", "analysis_id": "A1", "analysis_type": "user_unsaved",
+                                "session_id": "owner", **query},
+                         fake_modules={"gear.analysis": self.FAKES / "cgi_wb_analysis.py"},
+                         env={"GEAR_TEST_ANALYSIS_DIR": str(root)})
+        assert result.returncode == 0, result.stderr[-3000:]
+        assert result.json()["success"] == 1, result.stderr[-3000:]
+        return path.parent / "figures"
+
+    @pytest.mark.parametrize("script, query, images", [
+        ("h5ad_generate_tsne.cgi", TSNE_STEP, ["tsne", "umap"]),
+        ("h5ad_generate_tsne.cgi", {**TSNE_STEP, "genes_to_color": "G0"}, ["tsne", "umap"]),
+        ("h5ad_generate_clusters.cgi", CLUSTER_STEP, ["tsne_clustering", "umap_clustering"]),
+        ("h5ad_generate_pca.cgi", {"compute_pca": "true"}, ["pca"]),
+        ("h5ad_generate_pca.cgi", {"compute_pca": "true", "genes_to_color": "G0"}, ["pca"]),
+    ], ids=["tsne-umap", "tsne-umap-genes", "clusters", "pca", "pca-genes"])
+    def test_images_show_the_computed_embedding(self, tmp_path, script, query, images):
+        """Regression for #1431: workbench images drew Seurat's reductions in place of the computed embeddings."""
+        import matplotlib.image as mpimg
+        import numpy as np
+
+        expected = self.draw(tmp_path / "computed_only", script, query, seurat_reductions=False)
+        actual = self.draw(tmp_path / "with_seurat", script, query, seurat_reductions=True)
+        different = [name for name in images
+                     if not np.array_equal(mpimg.imread(expected / f"{name}.png"), mpimg.imread(actual / f"{name}.png"))]
+        assert different == [], "images changed because the analysis also holds Seurat's reductions"
+
+
 # ---------------------------------------------------------------- apply_obs_dtype_choices.cgi (spatial)
 
 @pytest.mark.spatial
