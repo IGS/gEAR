@@ -158,7 +158,7 @@ class UserHistory:
                     raise Exception("ERROR: If recording a projection_run category, 'gene_cart' must be passsed")
 
             case 'unified_search':
-                # The "Search gEAR" page (#1383)
+                # The "Search Site" page (#1383)
                 if 'search_terms' in kwargs:
                     url = "/search.html?q={}".format(urllib.parse.quote(" ".join(kwargs['search_terms'])))
                 else:

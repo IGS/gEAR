@@ -300,7 +300,7 @@ Returns the display record from `geardb.get_display_by_id` with HTTP 200, or `{"
 
 ### UnifiedSearch: `GET /search`
 
-The "Search gEAR" page (`www/search.html`, #1383). One call searches datasets, collections, gene lists, study pages, projections and cell-cell communication analyses. The searching is in `lib/gear/search/`: each type has a searcher with `find()` (every match the user can see) and `hydrate()` (full results, run for the returned page only), and `run_search()` combines them. Called by `apiCallsMixin.fetchUnifiedSearch` in `www/js/common.v2.js`.
+The "Search Site" page (`www/search.html`, #1383). One call searches datasets, collections, gene lists, study pages, projections and cell-cell communication analyses. The searching is in `lib/gear/search/`: each type has a searcher with `find()` (every match the user can see) and `hydrate()` (full results, run for the returned page only), and `run_search()` combines them. Called by `apiCallsMixin.fetchUnifiedSearch` in `www/js/common.v2.js`.
 
 The user comes from the `gear_session_id` cookie. Anonymous callers are allowed and see only public items. Datasets, gene lists and collections use the visibility rules in `gear.search.access`, which `search_datasets.cgi` and `search_gene_carts.cgi` also use. Projections need the user to see both the dataset and the pattern gene list. A cell-cell analysis linked to a dataset follows that dataset's access, and an unlinked one is public. Study pages are public and limited to the site's portal (`domain_label`).
 
