@@ -3,6 +3,7 @@
 import { apiCallsMixin, closeModal, copyToClipboard, createToast, downloadWithMetadata, escapeHtml, getCurrentUser, getRootUrl, disableAndHideElement, enableAndShowElement, getUrlParameter, initCommonUI, logErrorInConsole, openModal, registerPageSpecificLoginUIUpdates, setDisplayCardText, SHARE_ID_MAX_LENGTH, triggerUrlDownload, validateShareId } from "./common.v2.js";
 import { describeGoslingSession } from "./helpers/gosling-fxns.js";
 import { getPlotTypeLabel, isMultigenePlotType } from "./helpers/plot-types.js";
+import { hideIfNotebooksOff, openNotebookBrowser } from "./helpers/jupyter-notebooks.js";
 import { datasetCollectionState, fetchDatasetCollections, registerEventListeners as registerDatasetCollectionEventListeners, setActiveDCCategory, selectDatasetCollection } from "../include/dataset-collection-selector/dataset-collection-selector.js";
 
 /* Imported variables
@@ -715,6 +716,23 @@ class ResultItem {
         parentElt.querySelector(".js-view-projection-dataset").addEventListener("click", (e) => {
             window.open(`./p?p=p&s=${this.shareId}`, '_blank');
         });
+
+        // Open in a Jupyter notebook. The other datasets on this page of results can be included.
+        parentElt.querySelector(".js-open-notebook")?.addEventListener("click", () => {
+            openNotebookBrowser({
+                dataset: this.notebookDataset(),
+                otherDatasets: resultItems.map((item) => item.notebookDataset()),
+                otherDatasetsSource: "these search results",
+                moreDatasetsHint: "Change the search or filters to list more datasets.",
+            });
+        });
+    }
+
+    /**
+     * The dataset in the shape the notebook browser expects.
+     */
+    notebookDataset() {
+        return { id: this.datasetId, share_id: this.shareId, title: this.label, dtype: this.datasetType, has_h5ad: this.hasH5ad ? 1 : 0 };
     }
 
     /**
@@ -730,6 +748,14 @@ class ResultItem {
         const downloadButton = parentElt.querySelector("button.js-download-dataset");
         if (downloadButton && !this.hasH5ad) {
             downloadButton.parentElement.remove();
+        }
+
+        // Notebooks need the h5ad file, and the portal may have them turned off
+        const notebookButton = parentElt.querySelector("button.js-open-notebook");
+        if (notebookButton && !this.hasH5ad) {
+            notebookButton.parentElement.remove();
+        } else if (notebookButton) {
+            hideIfNotebooksOff(notebookButton.parentElement);
         }
 
         // If button still exists, update its visibility if the dataset is downloadable
