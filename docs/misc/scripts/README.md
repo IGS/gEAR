@@ -279,6 +279,19 @@ Lists datasets whose genes have another species' Ensembl IDs. Before the fix in 
 
 **Use case**: Finding the datasets to discuss with their owners after #1437
 
+#### `repair_wrong_species_gene_ids.py`
+
+Repairs a dataset listed by `find_wrong_species_gene_ids.py`. Genes with another species' Ensembl ID are looked up in MyGene again by symbol, and only their IDs are replaced. A gene with no ID of the right species, or whose ID already belongs to another gene in the dataset, becomes `UNMAPPED_<symbol>`.
+
+```bash
+./repair_wrong_species_gene_ids.py <dataset_id> [<dataset_id> ...]          # dry run: reports what would change
+./repair_wrong_species_gene_ids.py <dataset_id> [<dataset_id> ...] --apply
+```
+
+With `--apply` it backs up the h5ad to `<dataset_id>.h5ad.pre1437.bak` (and refuses to run if that backup exists), and deletes the dataset's `.dups_removed.h5ad` and cached projections. Saved Single Cell Workbench analyses are listed but not changed. It needs `find_wrong_species_gene_ids.py` and `relabel_seurat_gene_order.py` in the same folder.
+
+**Use case**: Fixing datasets affected by the bug fixed in #1437, after talking to their owners
+
 ### Testing & Analysis
 
 #### `h5ad_test_read.py`
