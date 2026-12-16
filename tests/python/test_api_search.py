@@ -229,7 +229,7 @@ class TestSearchHistory:
 
 
 def test_history_entry_links_back_to_the_search():
-    """The history entry reopens the "Search gEAR" page with the same keywords."""
+    """The history entry reopens the "Search Site" page with the same keywords."""
     executed = []
     cursor = types.SimpleNamespace(execute=lambda qry, params: executed.append(params))
     connection = types.SimpleNamespace(get_cursor=lambda: cursor, commit=lambda: None)

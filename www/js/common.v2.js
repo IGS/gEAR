@@ -198,6 +198,13 @@ const initCommonUI = async () => {
         const logoSmall = document.getElementById('navbar-logo-small');
         logoSmall.src = `/img/by_domain/${SITE_PREFS.domain_label}/logo-main-small.png`
 
+        // Name the portal in the logo alt text. Without a name, the generic text in primary_nav.html stays.
+        const portalName = SITE_PREFS.domain_short_display_label?.trim();
+        if (portalName) {
+            logoNormal.alt = `${portalName} portal logo`;
+            logoSmall.alt = `${portalName} portal logo`;
+        }
+
         const domainTaglineElement = document.getElementById('domain-tagline');
         if (domainTaglineElement) {
             const domainTagline = SITE_PREFS.domain_tagline;

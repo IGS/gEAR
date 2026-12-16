@@ -1715,7 +1715,7 @@ paths:
       tags:
       - Search
       summary: Search datasets, collections, gene lists, study pages, projections and cell-cell analyses.
-      description: The "Search gEAR" page (www/search.html, issue 1383). The searching is in lib/gear/search. Reads
+      description: The "Search Site" page (www/search.html, issue 1383). The searching is in lib/gear/search. Reads
         the gear_session_id cookie; anonymous callers see public items only. Datasets, gene lists and collections
         follow gear.search.access, the same rules as search_datasets.cgi and search_gene_carts.cgi. A logged-in
         user's new keyword search (page 1, keywords different from their latest history entry) is added to their
