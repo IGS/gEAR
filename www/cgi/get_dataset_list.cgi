@@ -81,6 +81,7 @@ def main():
         result['datasets'] = get_permalink_dataset(cursor, permalink_id)
         cursor.close()
         cnx.close()
+        mark_owned(result['datasets'], current_user_id)
         print(json.dumps(result))
         return
 
@@ -91,6 +92,7 @@ def main():
                 result['datasets'].extend(get_permalink_dataset(cursor, share_id))
         cursor.close()
         cnx.close()
+        mark_owned(result['datasets'], current_user_id)
         print(json.dumps(result))
         return
 
@@ -177,6 +179,16 @@ def main():
                  AND d.owner_id != %s
                 AND load_status = 'completed'
             """ + search_term_qry
+            # Shared with one of the user's groups (lib/gear/groups.py)
+            query_group = """
+              SELECT dgm.dataset_id as id
+              FROM dataset_group_membership dgm
+              JOIN user_group_membership ugm ON ugm.group_id = dgm.group_id
+              JOIN dataset d ON d.id = dgm.dataset_id
+              WHERE ugm.user_id = %s
+                AND d.marked_for_removal = 0
+                AND load_status = 'completed'
+            """ + search_term_qry
 
         else:
             raise Exception("Dataset list requested but scope ({0}) wasn't recognized.".format(scope));
@@ -221,6 +233,12 @@ def main():
             cursor.execute(query_public, qry_params)
             for row in cursor:
                 matching_dataset_ids.append(row[0])
+
+            # and those shared with the user's groups, which may also be public or shared
+            cursor.execute(query_group, qry_params)
+            for row in cursor:
+                if row[0] not in matching_dataset_ids:
+                    matching_dataset_ids.append(row[0])
 
         datasets_coll = geardb.DatasetCollection()
         result['datasets'].extend(
@@ -268,7 +286,23 @@ def main():
         datasets_sorted = sorted(result['datasets'], key=itemgetter('title'))
         result['datasets'] = datasets_sorted
 
+    mark_owned(result['datasets'], current_user_id)
     print(json.dumps(result))
+
+
+def mark_owned(datasets, user_id):
+    """
+    Set is_owner on each dataset for the logged-in user, so pages can offer owner-only actions
+    (such as sharing with groups). The server checks ownership again for those actions.
+    """
+    for ds in datasets:
+        owner_id = ds.get('owner_id') if isinstance(ds, dict) else getattr(ds, 'owner_id', None)
+        owned = user_id is not None and owner_id == user_id
+        if isinstance(ds, dict):
+            ds['is_owner'] = owned
+        else:
+            ds.is_owner = owned
+
 
 def get_default_layout(cursor, domain_label):
     """

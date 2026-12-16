@@ -2,6 +2,7 @@
 
 import { apiCallsMixin, closeModal, copyToClipboard, createToast, downloadWithMetadata, escapeHtml, getCurrentUser, getRootUrl, disableAndHideElement, enableAndShowElement, getUrlParameter, initCommonUI, logErrorInConsole, openModal, registerPageSpecificLoginUIUpdates, setDisplayCardText, SHARE_ID_MAX_LENGTH, triggerUrlDownload, validateShareId } from "./common.v2.js";
 import { describeGoslingSession } from "./helpers/gosling-fxns.js";
+import { openGroupShareModal } from "./group_share.js";
 import { getPlotTypeLabel, isMultigenePlotType } from "./helpers/plot-types.js";
 import { datasetCollectionState, fetchDatasetCollections, registerEventListeners as registerDatasetCollectionEventListeners, setActiveDCCategory, selectDatasetCollection } from "../include/dataset-collection-selector/dataset-collection-selector.js";
 
@@ -539,6 +540,10 @@ class ResultItem {
             copyPermalink(shareUrl);
         });
 
+        parentElt.querySelector(".js-share-dataset-groups")?.addEventListener("click", () => {
+            openGroupShareModal("dataset", this.datasetId, this.label);
+        });
+
         parentElt.querySelector(".js-view-displays").addEventListener("click", async (e) => {
             await this.displaysModalCallback();
         });
@@ -744,6 +749,8 @@ class ResultItem {
         const deleteButton = parentElt.querySelector("button.js-delete-dataset");
         const editButton = parentElt.querySelector("button.js-edit-dataset");
         const editPermalinkButton = parentElt.querySelector("button.js-edit-dataset-permalink");
+        // Only owners and site admins can share a dataset with groups (the server checks this too)
+        const shareGroupsButton = parentElt.querySelector("button.js-share-dataset-groups");
 
         if (this.isOwner) {
             return;
@@ -754,6 +761,9 @@ class ResultItem {
         deleteButton.parentElement.remove(); // remove .control element to prevent heavy line where button was
         editButton.parentElement.remove()
         editPermalinkButton.parentElement.remove();
+        if (!getCurrentUser()?.is_admin) {
+            shareGroupsButton?.parentElement.remove();
+        }
 
         // Remove all editable elements to prevent editing in the DOM
         for (const editableElt of parentElt.querySelectorAll(`.js-editable-version`)) {
