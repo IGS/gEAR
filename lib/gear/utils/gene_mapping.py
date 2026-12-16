@@ -4,12 +4,24 @@
 gene_mapping.py - Gene symbol to Ensembl ID mapping for AnnData objects and var dataframes.
 """
 
+import re
 import typing
 
 import pandas as pd
 
 if typing.TYPE_CHECKING:
     from anndata import AnnData
+
+# Start of each organism's Ensembl gene IDs, by NCBI taxonomy ID. Add an entry when adding an
+# organism to gEAR, so MyGene results for it are checked too.
+ENSEMBL_GENE_PREFIXES = {
+    "7955": "ENSDARG",   # zebrafish
+    "9031": "ENSGALG",   # chicken
+    "9483": "ENSCJAG",   # marmoset
+    "9606": "ENSG",      # human
+    "10090": "ENSMUSG",  # mouse
+    "10116": "ENSRNOG",  # rat
+}
 
 
 def update_adata_with_ensembl_ids(
@@ -346,6 +358,24 @@ def update_var_with_ensembl_ids(
 
     return result
 
+def _first_ensembl_id_for_species(ensembl: dict | list[dict], taxid: int | str) -> str | None:
+    """
+    Return the first Ensembl gene ID in a MyGene hit that belongs to the species, or None.
+
+    MyGene can list other species' IDs under a gene, sometimes first (mouse Xkr4 starts with a
+    flycatcher ID), even when the query asked for one species. Organisms missing from
+    ENSEMBL_GENE_PREFIXES can't be checked, so they get the first ID listed.
+    """
+    entries = ensembl if isinstance(ensembl, list) else [ensembl]
+    ids = [entry["gene"] for entry in entries]
+
+    prefix = ENSEMBL_GENE_PREFIXES.get(str(taxid))
+    if prefix:
+        # The digit keeps human's "ENSG" from matching anything longer
+        ids = [ensembl_id for ensembl_id in ids if re.match(rf"{prefix}\d", ensembl_id)]
+    return ids[0] if ids else None
+
+
 def map_gene_symbols_via_mygene(
     gene_symbols: list, taxid: int, verbose: bool = False
 ) -> dict:
@@ -369,7 +399,7 @@ def map_gene_symbols_via_mygene(
     -------
     dict
         Mapping of gene_symbol -> ensembl_id for symbols MyGene resolved.
-        Unresolved symbols are omitted.
+        Unresolved symbols are omitted, as are symbols with only other species' IDs.
     """
     import time
 
@@ -417,7 +447,8 @@ def map_gene_symbols_via_mygene(
         for mg_gene in mg_genes or []:
             if "ensembl" not in mg_gene:
                 continue
-            ensembl = mg_gene["ensembl"]
-            mapping[mg_gene["query"]] = ensembl[0]["gene"] if isinstance(ensembl, list) else ensembl["gene"]
+            ensembl_id = _first_ensembl_id_for_species(mg_gene["ensembl"], taxid)
+            if ensembl_id:
+                mapping[mg_gene["query"]] = ensembl_id
 
     return mapping

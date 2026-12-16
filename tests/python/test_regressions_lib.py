@@ -218,3 +218,59 @@ class TestSeuratGenesKeepTheirExpression:
         assert result.var["gene_symbol"].tolist() == ["A", "X", "B"]
         assert dict(zip(result.var["gene_symbol"], result.X[0])) == values
         assert dict(zip(result.var["gene_symbol"], result.var.index))["B"] == "ENSMUSG00000000002"
+
+
+class TestMyGeneIdsMatchTheSpecies:
+    """
+    MyGene can list several species' Ensembl IDs under one gene, even when asked for one species,
+    and the dataset's own species isn't always first. Responses below are trimmed from mygene.info.
+    """
+
+    @pytest.fixture
+    def map_symbols(self, monkeypatch):
+        """Return a function that maps symbols with MyGene's response replaced by the given hits."""
+        import mygene
+        from gear.utils.gene_mapping import map_gene_symbols_via_mygene
+
+        def _map(hits: list[dict], taxid: int) -> dict:
+            monkeypatch.setattr(mygene.MyGeneInfo, "querymany", lambda self, *args, **kwargs: hits)
+            return map_gene_symbols_via_mygene([hit["query"] for hit in hits], taxid)
+
+        return _map
+
+    @pytest.mark.parametrize("taxid", [10090, "10090"])
+    def test_mouse_genes_get_mouse_ids(self, map_symbols, taxid):
+        """Regression: mouse genes were given ferret, flycatcher or mink IDs when MyGene listed those first."""
+        hits = [
+            {"query": "Xkr4", "taxid": 10090,
+             "ensembl": [{"gene": "ENSFALG00000027258"}, {"gene": "ENSMUSG00000051951"}]},
+            {"query": "Sox17", "taxid": 10090,
+             "ensembl": [{"gene": "ENSMUSG00000025902"}, {"gene": "ENSMSIG00000023511"}]},
+            {"query": "Actb", "taxid": 10090,
+             "ensembl": [{"gene": "ENSNVIG00000005620"}, {"gene": "ENSMSIG00000029528"},
+                         {"gene": "ENSMPUG00000016612"}, {"gene": "ENSMUSG00000029580"}]},
+        ]
+        assert map_symbols(hits, taxid) == {
+            "Xkr4": "ENSMUSG00000051951",
+            "Sox17": "ENSMUSG00000025902",
+            "Actb": "ENSMUSG00000029580",
+        }
+
+    @pytest.mark.parametrize("ensembl", [
+        {"gene": "ENSMPUG00000010497"},
+        [{"gene": "ENSMPUG00000010497"}, {"gene": "ENSFALG00000027258"}],
+    ])
+    def test_gene_with_only_other_species_ids_is_unmapped(self, map_symbols, ensembl):
+        """Regression: a gene MyGene has only other species' IDs for is left out, so callers treat it as unmapped."""
+        assert map_symbols([{"query": "Rp1", "taxid": 10090, "ensembl": ensembl}], 10090) == {}
+
+    def test_first_id_is_kept_when_all_are_the_right_species(self, map_symbols):
+        """A gene with several IDs from its own species still gets the first one."""
+        hits = [{"query": "actb1", "taxid": 7955,
+                 "ensembl": [{"gene": "ENSDARG00000113649"}, {"gene": "ENSDARG00000037746"}]}]
+        assert map_symbols(hits, 7955) == {"actb1": "ENSDARG00000113649"}
+
+    def test_organism_without_a_known_prefix_gets_the_first_id(self, map_symbols):
+        """An organism missing from ENSEMBL_GENE_PREFIXES can't be checked, so its genes are still mapped."""
+        hits = [{"query": "Act5C", "taxid": 7227, "ensembl": {"gene": "FBgn0000042"}}]
+        assert map_symbols(hits, 7227) == {"Act5C": "FBgn0000042"}
