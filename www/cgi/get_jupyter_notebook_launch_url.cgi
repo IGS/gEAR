@@ -16,6 +16,9 @@ Accepts:
 Returns JSON with:
   - url: The full JupyterHub launch URL
   - error: Any error message (if applicable)
+
+Refuses every request when notebooks are turned off in gear.ini
+([jupyterhub] enabled = 0).
 """
 
 import cgi
@@ -32,6 +35,7 @@ from itsdangerous import URLSafeTimedSerializer
 lib_path = os.path.abspath(os.path.join('..', '..', 'lib'))
 sys.path.append(lib_path)
 import geardb
+from gear.notebooks import notebooks_enabled
 
 # Most datasets one notebook may include (the hub enforces the same limit)
 MAX_DATASETS = 10
@@ -96,6 +100,10 @@ def get_datasets_root(env_vars):
 
 
 def main():
+    if not notebooks_enabled():
+        print_json({"error": "Jupyter notebooks are turned off on this portal"}, status="403 Forbidden")
+        return
+
     # Parse form data
     form = cgi.FieldStorage()
     share_id = form.getfirst("share_id", "").strip()

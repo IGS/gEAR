@@ -25,7 +25,9 @@ const MAX_SIMILAR_GENES = 5;
 const AUTO_LAYOUT_SINGLE_WIDTH = 4;
 const AUTO_LAYOUT_MULTI_WIDTH = 6;
 
-// Curated Jupyter notebooks (jupyterhub/notebooks/catalog.json), fetched once per page
+// Curated Jupyter notebooks (jupyterhub/notebooks/catalog.json), fetched once per page.
+// Resolves to {enabled, notebooks}; enabled is false when the portal turned notebooks
+// off in gear.ini ([jupyterhub] enabled = 0).
 let jupyterNotebookCatalogPromise = null;
 
 const getJupyterNotebookCatalog = () => {
@@ -34,7 +36,7 @@ const getJupyterNotebookCatalog = () => {
             .then((response) => response.json())
             .then((data) => {
                 if (data.error) throw new Error(data.error);
-                return data.notebooks || [];
+                return { enabled: data.enabled !== false, notebooks: data.notebooks || [] };
             })
             .catch((error) => {
                 jupyterNotebookCatalogPromise = null;    // allow a retry next time
@@ -1045,7 +1047,7 @@ class DatasetTile {
 
         let notebooks;
         try {
-            notebooks = await getJupyterNotebookCatalog();
+            ({ notebooks } = await getJupyterNotebookCatalog());
         } catch (error) {
             logErrorInConsole(error);
             list.textContent = "The notebook list could not be loaded. Please try again later.";
@@ -1495,6 +1497,11 @@ class DatasetTile {
                             }
                             this.openJupyterNotebookBrowser(datasetShareId);
                         };
+                        // Hide the item on portals that turned notebooks off. If the
+                        // catalog can't be loaded, keep it; the browser explains the error.
+                        getJupyterNotebookCatalog()
+                            .then(({ enabled }) => { if (!enabled) item.classList.add("is-hidden"); })
+                            .catch(() => {});
                     } else {
                         item.classList.add("is-hidden");
                     }
