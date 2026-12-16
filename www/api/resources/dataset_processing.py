@@ -148,11 +148,12 @@ RESETTABLE_STATUSES = {'error', 'uploaded'}
 KEPT_FILES = {'metadata.json'}
 JOB_LOCK_FILE = '.job.lock'
 
-# metadata.json keys written by processing, which a new processing run sets again. The last three
-#  are written by the #390 metadata changes.
+# metadata.json keys written by processing, which a new processing run sets again. ontology_terms
+#  and sample_metadata_warnings are written by the #390 metadata changes, gene_mapping by #1420.
 PROCESSING_METADATA_KEYS = (
     'questionable_obs_columns', 'obs_dtype_reviewed',
     'primary_variable_candidates', 'ontology_terms', 'sample_metadata_warnings',
+    'gene_mapping',
 )
 
 

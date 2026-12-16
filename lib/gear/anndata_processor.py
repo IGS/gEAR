@@ -24,8 +24,12 @@ from gear.primary_analysis import (
     add_primary_analysis_to_dataset,
 )
 from gear.utils.gene_mapping import (
+    NoEnsemblMatchesError,
+    find_ensembl_id_column,
+    looks_like_ensembl_ids,
     map_gene_symbols_via_mygene,
-    update_var_with_ensembl_ids,
+    map_var_to_ensembl_ids,
+    strip_ensembl_versions,
     var_is_indexed_on_gene_symbols,
 )
 from gear.utils.job_coordination import UploadCancelledError, raise_if_upload_deleted
@@ -259,13 +263,20 @@ class AnndataProcessor:
         # obs/var are metadata only (small); safe to mutate in place on the backed object
         self._sanitize_and_flag_obs_columns(adata)
 
-        # Map a symbol index to Ensembl IDs, including files that also carry a gene_symbol
-        # column. Repeated symbols can't be mapped here (the matching X columns would have to
-        # be dropped), so those files keep their index as before.
+        # Genes not indexed on Ensembl IDs: use a column of Ensembl IDs if the file has one
+        # (#1420). Otherwise map a symbol index to Ensembl IDs, including files that also carry
+        # a gene_symbol column. Repeated symbols can't be mapped here (the matching X columns
+        # would have to be dropped), so those files keep their index as before.
+        ensembl_column = None
+        if not looks_like_ensembl_ids(adata.var.index):
+            ensembl_column = find_ensembl_id_column(adata.var)
         symbol_index = "gene_symbol" not in adata.var.columns or (
             var_is_indexed_on_gene_symbols(adata.var) and not adata.var.index.duplicated().any()
         )
-        if symbol_index:
+        if ensembl_column:
+            self._update_progress(25, f"Using the Ensembl IDs in the '{ensembl_column}' column...")
+            adata.var = self._index_var_on_ensembl_column(adata.var, ensembl_column)
+        elif symbol_index:
             self._update_progress(25, "Mapping gene symbols via Ensembl...")
             adata.var = self._update_var_with_ensembl_ids(adata.var)
 
@@ -536,23 +547,12 @@ class AnndataProcessor:
                 f"and reference share ID {self.share_uid}."
             )
 
-        # Convert gene symbols to ensemble IDs
-        metadata_file = self.staging_area / 'metadata.json'
-        if not metadata_file.is_file():
-            raise ProcessingError(
-                f"Internal error: no metadata file was found for this upload job. Please contact "
-                f"the gEAR team for help and reference share ID {self.share_uid}."
-            )
-        # get organism_id by converting sample_taxid(needed for some but not all spatial handlers)
-        with open(metadata_file, 'r') as f:
-            metadata = json.load(f)
-
+        # Convert gene symbols to Ensembl IDs, as for h5ad uploads (#1420)
         self._update_progress(35, "Converting gene symbols to Ensembl IDs...")
-        sample_taxid = parse_taxon_id(metadata.get("sample_taxid"))
         try:
-            adata = SeuratUploader.genes_to_ensembl(adata, sample_taxid)
-            if adata is None:
-                raise ProcessingError("genes_to_ensembl Anndata conversion returned None")
+            adata.var = self._update_var_with_ensembl_ids(adata.var)
+        except ProcessingError:
+            raise
         except Exception as e:
             raise ProcessingError(
                 f"Could not map gene symbols to Ensembl IDs: {e}. Please verify the correct "
@@ -834,8 +834,37 @@ class AnndataProcessor:
 
         return expression_matrix
 
+    def _index_var_on_ensembl_column(self, var_df: pd.DataFrame, column: str) -> pd.DataFrame:
+        """Index var on a column of Ensembl IDs (version suffixes dropped), keeping the old index as gene_symbol."""
+        var_df = var_df.copy()
+        if "gene_symbol" not in var_df.columns:
+            var_df["gene_symbol"] = var_df.index.astype(str)
+        var_df.index = pd.Index(strip_ensembl_versions(var_df[column]), name=var_df.index.name)
+        self._record_gene_mapping({"method": "ensembl_column", "column": column, "genes": len(var_df)})
+        return var_df
+
+    def _record_gene_mapping(self, summary: dict) -> None:
+        """Save how the genes were matched to Ensembl IDs, for the uploader's review step (#1420)."""
+        metadata_file = self.staging_area / 'metadata.json'
+        with open(metadata_file, 'r') as f:
+            metadata = json.load(f)
+        metadata['gene_mapping'] = summary
+        with open(metadata_file, 'w') as f:
+            json.dump(metadata, f, indent=4)
+
     def _update_var_with_ensembl_ids(self, var_df: pd.DataFrame) -> pd.DataFrame:
-        """Update var dataframe with Ensembl IDs, falling back to MyGene for genes the local DB misses."""
+        """
+        Update var dataframe with Ensembl IDs from gEAR's gene table, falling back to MyGene for
+        genes the gene table misses, and record the result for the uploader (#1420).
+        """
+        if looks_like_ensembl_ids(var_df.index):
+            # Ensembl IDs as the index but no symbols: the IDs would only be "mapped" to placeholders
+            raise ProcessingError(
+                "The genes in this dataset are listed by Ensembl ID, but it has no gene symbols. "
+                "Please add them (for an H5AD file, as a 'gene_symbol' column in the gene table, "
+                "adata.var) and upload the dataset again."
+            )
+
         metadata_file = self.staging_area / 'metadata.json'
         with open(metadata_file, 'r') as f:
             metadata = json.load(f)
@@ -851,9 +880,17 @@ class AnndataProcessor:
             )
 
         id_prefix = "UNMAPPED_"
-        var_df = update_var_with_ensembl_ids(var_df, organism_id, id_prefix)
+        try:
+            var_df, ensembl_release = map_var_to_ensembl_ids(var_df, organism_id, id_prefix)
+        except NoEnsemblMatchesError:
+            # e.g. an organism with no genes in gEAR's gene table: leave every gene to MyGene
+            ensembl_release = None
+            var_df = var_df.rename(columns={"gene_symbol": "gene_symbol_original"})
+            var_df["gene_symbol"] = var_df.index.astype(str)
+            var_df.index = pd.Index(id_prefix + var_df["gene_symbol"], name="ensembl_id")
 
         unmapped_mask = var_df.index.str.startswith(id_prefix)
+        mapped_by_gene_table = int((~unmapped_mask).sum())
         if unmapped_mask.any() and sample_taxid:
             unmapped_symbols = var_df.loc[unmapped_mask, "gene_symbol"].tolist()
             try:
@@ -867,6 +904,15 @@ class AnndataProcessor:
                 new_index.loc[unmapped_mask] = resolved.where(resolved.notna(), new_index.loc[unmapped_mask])
                 var_df.index = pd.Index(new_index, name=var_df.index.name)
 
+        unmapped = int(var_df.index.str.startswith(id_prefix).sum())
+        self._record_gene_mapping({
+            "method": "gene_symbols",
+            "genes": len(var_df),
+            "ensembl_release": ensembl_release,
+            "mapped_by_gene_table": mapped_by_gene_table,
+            "mapped_by_mygene": len(var_df) - mapped_by_gene_table - unmapped,
+            "unmapped": unmapped,
+        })
         return var_df
 
     def _sanitize_and_flag_obs_columns(self, adata: anndata.AnnData) -> None:

@@ -342,6 +342,75 @@ def test_status_updates_never_recreate_deleted_staging_dir(staging):
 
 
 # ---------------------------------------------------------------------------
+# A fake gene table and MyGene, for mapping gene symbols to Ensembl IDs
+# ---------------------------------------------------------------------------
+
+MOUSE_TAXON = "10090"
+MOUSE = 1
+# (organism ID, Ensembl release) -> [(ensembl_id, gene_symbol)]
+GENE_TABLE = {
+    (MOUSE, 116): [("ENSMUSG00000000001", "Atoh1"), ("ENSMUSG00000000002", "Pou4f3")],
+}
+# Genes MyGene.info knows that the gene table doesn't
+MYGENE = {"Otof": "ENSMUSG00000000099"}
+
+
+class FakeGeneTable:
+    """Answers gear.utils.gene_mapping's gene table queries from GENE_TABLE and records them."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.queries = []
+
+    def connection(self):
+        table = self
+
+        class Cursor:
+            column_names = ()
+
+            def execute(self, query, params):
+                table.queries.append(query)
+                organism_id = params[0]
+                if "DISTINCT ensembl_release" in query:
+                    self.column_names = ("ensembl_release",)
+                    self.result = sorted({(release,) for (org, release) in table.rows if org == organism_id})
+                else:
+                    self.column_names = ("ensembl_id", "gene_symbol")
+                    self.result = list(table.rows.get((organism_id, params[1]), []))
+
+            def fetchall(self):
+                return self.result
+
+            def close(self):
+                pass
+
+        class Connection:
+            def get_cursor(self, use_dict=False):
+                return Cursor()
+
+            def close(self):
+                pass
+
+        return Connection()
+
+
+@pytest.fixture
+def gene_table(monkeypatch) -> FakeGeneTable:
+    """Mouse uploads look genes up in GENE_TABLE, then MYGENE for the rest."""
+    table = FakeGeneTable(dict(GENE_TABLE))
+    monkeypatch.setattr(ap.geardb, "Connection", table.connection)
+    monkeypatch.setattr(ap.geardb, "get_organism_id_by_taxon_id",
+                        lambda taxon_id: MOUSE if str(taxon_id) == MOUSE_TAXON else None)
+    monkeypatch.setattr(ap, "map_gene_symbols_via_mygene",
+                        lambda symbols, taxid, verbose=False: {s: MYGENE[s] for s in symbols if s in MYGENE})
+    return table
+
+
+def read_metadata(staging: Path) -> dict:
+    return json.loads((staging / "metadata.json").read_text())
+
+
+# ---------------------------------------------------------------------------
 # RDS / Seurat uploads
 # ---------------------------------------------------------------------------
 # rpy2 and R aren't installed for the tests, so gear.seuratuploader is imported with rpy2
@@ -368,19 +437,21 @@ def seurat_uploader(monkeypatch):
     return seurat_uploader
 
 
-def converted_seurat(layers: dict[str, np.ndarray]) -> anndata.AnnData:
+def converted_seurat(layers: dict[str, np.ndarray], genes: list[str]) -> anndata.AnnData:
     """What anndataR writes for a Seurat object: no X, and each assay layer under its own name."""
     obs = pd.DataFrame({"cluster": ["a", "b", "a"]}, index=["c1", "c2", "c3"])
-    var = pd.DataFrame(index=["Xkr4", "Sox17"])
+    var = pd.DataFrame(index=genes)
     return anndata.AnnData(obs=obs, var=var, layers=layers)
 
 
-def run_seurat(staging: Path, seurat_uploader, monkeypatch, layers: dict[str, np.ndarray]) -> dict:
+def run_seurat(staging: Path, seurat_uploader, monkeypatch, layers: dict[str, np.ndarray],
+               genes: list[str] = ("Xkr4", "Sox17")) -> dict:
     (staging / f"{SHARE_UID}.rds").write_bytes(b"not read: the R step is replaced")
+    (staging / "metadata.json").write_text(json.dumps({"sample_taxid": MOUSE_TAXON}))
 
     def fake_seurat_to_anndata(file_path, share_name, output_dir=".", progress_callback=None):
         output_path = Path(output_dir) / f"tmp_{share_name}.h5ad"
-        converted_seurat(layers).write_h5ad(output_path)
+        converted_seurat(layers, list(genes)).write_h5ad(output_path)
         return str(output_path)
 
     monkeypatch.setattr(seurat_uploader, "seurat_to_anndata", fake_seurat_to_anndata)
@@ -391,7 +462,7 @@ COUNTS = np.array([[1, 0], [3, 2], [0, 5]], dtype=np.float32)
 LOG_NORMALIZED = np.log1p(COUNTS)
 
 
-def test_seurat_data_layer_becomes_x(staging, seurat_uploader, monkeypatch):
+def test_seurat_data_layer_becomes_x(staging, seurat_uploader, gene_table, monkeypatch):
     """The normalized "data" layer is used for expression values, never the raw counts."""
     result = run_seurat(
         staging, seurat_uploader, monkeypatch, {"counts": COUNTS, "data": LOG_NORMALIZED}
@@ -412,7 +483,7 @@ def test_seurat_data_layer_becomes_x(staging, seurat_uploader, monkeypatch):
     ],
     ids=["not-normalized", "split-layers"],
 )
-def test_seurat_without_data_layer_is_explained(staging, seurat_uploader, monkeypatch, layers, advice):
+def test_seurat_without_data_layer_is_explained(staging, seurat_uploader, gene_table, monkeypatch, layers, advice):
     """
     A Seurat object with no layer named "data" fails with a message that names the layers found
     and says how to fix the object, instead of "An unexpected internal error ... 'data'".
@@ -493,3 +564,114 @@ def test_h5ad_with_repeated_symbols_in_index_is_kept(staging, symbol_mapping):
     assert result["success"] == 1, result
     assert read_h5ad(staging).var.index.tolist() == symbols
     assert symbol_mapping == []
+
+
+# ---------------------------------------------------------------------------
+# Telling the uploader how genes were matched to Ensembl IDs (#1420)
+# ---------------------------------------------------------------------------
+
+def write_mouse_h5ad_upload(staging: Path, var: pd.DataFrame) -> None:
+    (staging / "metadata.json").write_text(json.dumps({"sample_taxid": MOUSE_TAXON}))
+    write_h5ad_upload(staging, var)
+
+
+def test_h5ad_with_ensembl_id_column_is_indexed_on_it(staging, gene_table):
+    """An h5ad indexed on symbols with a column of Ensembl IDs (like scanpy's gene_ids) is indexed on that column, without inferring a release; version suffixes are dropped."""
+    symbols = ["Atoh1", "Pou4f3", "Otof"]
+    gene_ids = ["ENSMUSG00000000001.3", "ENSMUSG00000000002.1", "ENSMUSG00000000003.2"]
+    write_mouse_h5ad_upload(staging, pd.DataFrame({"gene_ids": gene_ids}, index=symbols))
+
+    result = make_processor(staging).process("h5ad")
+
+    assert result["success"] == 1, result
+    adata = read_h5ad(staging)
+    assert adata.var.index.tolist() == ["ENSMUSG00000000001", "ENSMUSG00000000002", "ENSMUSG00000000003"]
+    assert adata.var["gene_symbol"].tolist() == symbols
+    assert gene_table.queries == []
+    assert read_metadata(staging)["gene_mapping"] == {"method": "ensembl_column", "column": "gene_ids", "genes": 3}
+
+
+def test_h5ad_ensembl_column_with_repeated_ids_is_not_used(staging, gene_table):
+    """A column of Ensembl IDs that repeat can't be the index, so the symbols are mapped instead."""
+    symbols = ["Atoh1", "Pou4f3", "Otof"]
+    gene_ids = ["ENSMUSG00000000001", "ENSMUSG00000000001", "ENSMUSG00000000003"]
+    write_mouse_h5ad_upload(staging, pd.DataFrame({"gene_ids": gene_ids}, index=symbols))
+
+    result = make_processor(staging).process("h5ad")
+
+    assert result["success"] == 1, result
+    assert read_h5ad(staging).var.index.tolist() == ["ENSMUSG00000000001", "ENSMUSG00000000002", "ENSMUSG00000000099"]
+    assert read_metadata(staging)["gene_mapping"]["method"] == "gene_symbols"
+
+
+def test_h5ad_symbol_mapping_is_recorded_for_the_uploader(staging, gene_table):
+    """When symbols are mapped, the release used and how many genes matched where are recorded for the review step."""
+    symbols = ["Atoh1", "Pou4f3", "Otof", "Novel1"]
+    write_mouse_h5ad_upload(staging, pd.DataFrame(index=symbols))
+
+    result = make_processor(staging).process("h5ad")
+
+    assert result["success"] == 1, result
+    assert read_h5ad(staging).var.index.tolist() == [
+        "ENSMUSG00000000001", "ENSMUSG00000000002", "ENSMUSG00000000099", "UNMAPPED_Novel1"]
+    assert read_metadata(staging)["gene_mapping"] == {
+        "method": "gene_symbols", "genes": 4, "ensembl_release": 116,
+        "mapped_by_gene_table": 2, "mapped_by_mygene": 1, "unmapped": 1,
+    }
+
+
+def test_h5ad_already_on_ensembl_ids_records_nothing(staging, gene_table):
+    """An h5ad already indexed on Ensembl IDs needs no notice."""
+    ids = ["ENSMUSG00000000001", "ENSMUSG00000000002"]
+    write_mouse_h5ad_upload(staging, pd.DataFrame({"gene_symbol": ["Atoh1", "Pou4f3"]}, index=ids))
+
+    result = make_processor(staging).process("h5ad")
+
+    assert result["success"] == 1, result
+    assert "gene_mapping" not in read_metadata(staging)
+
+
+SEURAT_DATA = np.array([[1, 10, 2], [3, 30, 4], [5, 50, 6]], dtype=np.float32)
+
+
+def test_seurat_genes_are_mapped_with_the_gene_table(staging, seurat_uploader, gene_table, monkeypatch):
+    """RDS uploads match symbols in gEAR's gene table first, as h5ad uploads do, keep the gene order, and record the result."""
+    genes = ["Atoh1", "Novel1", "Pou4f3"]
+
+    result = run_seurat(staging, seurat_uploader, monkeypatch, {"data": SEURAT_DATA}, genes=genes)
+
+    assert result["success"] == 1, result
+    adata = read_h5ad(staging)
+    assert adata.var.index.tolist() == ["ENSMUSG00000000001", "UNMAPPED_Novel1", "ENSMUSG00000000002"]
+    assert adata.var["gene_symbol"].tolist() == genes
+    np.testing.assert_allclose(np.asarray(adata.X), SEURAT_DATA)
+    assert read_metadata(staging)["gene_mapping"] == {
+        "method": "gene_symbols", "genes": 3, "ensembl_release": 116,
+        "mapped_by_gene_table": 2, "mapped_by_mygene": 0, "unmapped": 1,
+    }
+
+
+def test_seurat_organism_without_gene_table_genes_uses_mygene(staging, seurat_uploader, gene_table, monkeypatch):
+    """An organism with no genes in gEAR's gene table is mapped through MyGene alone rather than failing."""
+    gene_table.rows.clear()
+    genes = ["Atoh1", "Otof", "Novel1"]
+
+    result = run_seurat(staging, seurat_uploader, monkeypatch, {"data": SEURAT_DATA}, genes=genes)
+
+    assert result["success"] == 1, result
+    assert read_h5ad(staging).var.index.tolist() == ["UNMAPPED_Atoh1", "ENSMUSG00000000099", "UNMAPPED_Novel1"]
+    assert read_metadata(staging)["gene_mapping"] == {
+        "method": "gene_symbols", "genes": 3, "ensembl_release": None,
+        "mapped_by_gene_table": 0, "mapped_by_mygene": 1, "unmapped": 2,
+    }
+
+
+def test_h5ad_on_ensembl_ids_without_symbols_is_explained(staging, gene_table):
+    """An h5ad indexed on Ensembl IDs with no gene symbols fails with a message saying to add a gene_symbol column, rather than turning its IDs into placeholders."""
+    write_mouse_h5ad_upload(staging, pd.DataFrame(index=["ENSMUSG00000000001", "ENSMUSG00000000002"]))
+
+    result = make_processor(staging).process("h5ad")
+
+    assert result["success"] == 0, result
+    assert "gene_symbol" in result["message"]
+    assert "unexpected internal error" not in result["message"]

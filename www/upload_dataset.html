@@ -1173,6 +1173,21 @@ Currently Gosling only supports single-organism tracks">
                     </p>
                   </div>-->
 
+                  <div id="gene-mapping-review-c" class="is-hidden mb-5" data-testid="gene-mapping-review">
+                    <h3>Gene IDs</h3>
+                    <div id="gene-mapping-notice" class="notification is-info is-light">
+                      <p id="gene-mapping-summary" data-testid="gene-mapping-summary"></p>
+                      <p id="gene-mapping-unmapped" class="mt-2 is-hidden">
+                        Genes without an Ensembl ID can still be searched by symbol, but can't be used in projections or
+                        matched to other species.
+                      </p>
+                      <p id="gene-mapping-advice" class="mt-2 is-hidden" data-testid="gene-mapping-advice">
+                        To match more genes, upload your data again with Ensembl gene IDs, for example as the gene index
+                        or as a column (such as <strong>gene_ids</strong>) in your gene table.
+                      </p>
+                    </div>
+                  </div>
+
                   <div id="sample-metadata-review-c" class="is-hidden mb-5">
                     <h3>Sample metadata</h3>
                     <p id="sample-metadata-terms-summary"></p>

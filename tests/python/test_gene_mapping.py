@@ -28,6 +28,9 @@ GENE_TABLE = {
         # Only annotated in the newest release.
         ("ENSRNOG00001160003", "Lrrc75b"),
     ],
+    # NCBI Gene IDs stored under a positive release, as chicken release 104 is in gEAR's gene table.
+    # It matches the most symbols (Myo7a is only here).
+    (RAT, 104): [("100912345", "Kpna5"), ("100912346", "Atoh1"), ("100912347", "Lrrc75b"), ("100912348", "Myo7a")],
     # GenBank-loaded rows: bin/load_genbank_gbk_annotations.py stores NCBI GeneIDs in the
     # ensembl_id column with a negative release (-1 when no release number applies).
     (RAT, -1): [("100912345", "Kpna5"), ("100912346", "Atoh1"), ("100912347", "Lrrc75b")],
@@ -152,6 +155,19 @@ class TestReleasesComeFromGeneTable:
             "Kpna5": "ENSRNOG00000940001",
             "Atoh1": "ENSRNOG00000940002",
             "Lrrc75b": "UNMAPPED_Lrrc75b",
+        }
+
+    def test_release_of_non_ensembl_ids_is_not_chosen(self, gene_table, map_symbols):
+        """A positive release whose IDs aren't Ensembl IDs (chicken 104 holds NCBI Gene IDs) is skipped, even when it matches the most genes (#1420)."""
+        gene_table((RAT, 104), (RAT, 116))
+
+        mapped = map_symbols(["Kpna5", "Atoh1", "Lrrc75b", "Myo7a"], RAT)
+
+        assert mapped == {
+            "Kpna5": "ENSRNOG00001160001",
+            "Atoh1": "ENSRNOG00001160002",
+            "Lrrc75b": "ENSRNOG00001160003",
+            "Myo7a": "UNMAPPED_Myo7a",
         }
 
     def test_organism_with_no_releases_raises(self, gene_table, map_symbols):

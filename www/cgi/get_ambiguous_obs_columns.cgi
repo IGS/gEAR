@@ -82,6 +82,8 @@ def main():
     # The most values a primary variable can have; flagged columns marked categorical are only
     # offered within it (columns named like "cluster" are flagged even with more values)
     result['primary_variable_max_values'] = MAX_CATEGORIES
+    # How the genes were matched to Ensembl IDs, when the processor had to (#1420); None otherwise
+    result['gene_mapping'] = metadata.get('gene_mapping')
     print(json.dumps(result))
 
 

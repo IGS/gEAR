@@ -11,6 +11,14 @@ import pandas as pd
 if typing.TYPE_CHECKING:
     from anndata import AnnData
 
+# An Ensembl gene ID, e.g. ENSMUSG00000026644, optionally with a version suffix (".3")
+ENSEMBL_GENE_ID_PATTERN = r"ENS[A-Z]*G\d{11}(\.\d+)?"
+
+
+class NoEnsemblMatchesError(ValueError):
+    """None of the gene symbols are in any Ensembl release loaded for the organism."""
+
+
 RELEASE_LIST_QUERY = """
     SELECT DISTINCT ensembl_release FROM gene WHERE organism_id = %s
 """
@@ -41,6 +49,36 @@ def get_ensembl_releases(cursor, organism: int) -> list[int]:
     return sorted(releases, reverse=True)
 
 
+def looks_like_ensembl_ids(values) -> bool:
+    """True when every value (missing ones excluded) is an Ensembl gene ID, with or without a version suffix."""
+    values = pd.Series(list(values), dtype=object).dropna().astype(str)
+    if values.empty:
+        return False
+    return bool(values.str.fullmatch(ENSEMBL_GENE_ID_PATTERN).all())
+
+
+def strip_ensembl_versions(values) -> pd.Index:
+    """Drop version suffixes from Ensembl gene IDs (ENSMUSG00000026644.3 -> ENSMUSG00000026644)."""
+    return pd.Index(pd.Series(list(values), dtype=object).astype(str).str.replace(r"\.\d+$", "", regex=True))
+
+
+def find_ensembl_id_column(var_df: pd.DataFrame) -> str | None:
+    """
+    Return the name of a var column that can index the genes by Ensembl ID, or None.
+
+    Scanpy and 10x files indexed on gene symbols often keep the Ensembl IDs in a column (gene_ids).
+    A column qualifies when every value is an Ensembl gene ID and the IDs, version suffixes
+    dropped, are unique; the first such column is returned.
+    """
+    for column in var_df.columns:
+        values = var_df[column]
+        if values.isna().any() or not looks_like_ensembl_ids(values):
+            continue
+        if strip_ensembl_versions(values).is_unique:
+            return column
+    return None
+
+
 def find_best_ensembl_release(
     cursor, organism: int, var_df: pd.DataFrame, verbose: bool = False
 ) -> tuple[int | None, int, pd.DataFrame | None]:
@@ -50,6 +88,10 @@ def find_best_ensembl_release(
     Every release loaded for the organism is tried. When two releases match the same
     number of genes, the newest one wins, since releases are tried newest first and a
     later release only replaces the best one when it matches strictly more genes.
+
+    A release whose IDs aren't Ensembl gene IDs is skipped. Chicken release 104 in gEAR's
+    gene table holds NCBI Gene IDs under a positive release number, and those must not be
+    used as Ensembl IDs (#1420).
 
     Returns
     -------
@@ -68,6 +110,11 @@ def find_best_ensembl_release(
 
         cursor.execute(RELEASE_GENES_QUERY, (organism, release))
         df = pd.DataFrame(cursor.fetchall(), columns=cursor.column_names)
+
+        if not looks_like_ensembl_ids(df["ensembl_id"]):
+            if verbose:
+                print("skipped, its IDs are not Ensembl gene IDs")
+            continue
 
         # A release can list more than one Ensembl ID for a gene symbol. Keep one per
         # symbol so the join below stays one row per gene.
@@ -181,7 +228,7 @@ def update_adata_with_ensembl_ids(
         cnx.close()
 
     if best_df is None:
-        raise ValueError(
+        raise NoEnsemblMatchesError(
             "No matches found for any of the Ensembl releases. Please check your input data and organism ID."
         )
 
@@ -294,6 +341,16 @@ def update_var_with_ensembl_ids(
     var_df: pd.DataFrame, organism: int, id_prefix: str, verbose: bool = False
 ) -> pd.DataFrame:
     """
+    Updates gene identifiers in a var dataframe to Ensembl IDs. See map_var_to_ensembl_ids,
+    which also returns the Ensembl release used.
+    """
+    return map_var_to_ensembl_ids(var_df, organism, id_prefix, verbose)[0]
+
+
+def map_var_to_ensembl_ids(
+    var_df: pd.DataFrame, organism: int, id_prefix: str, verbose: bool = False
+) -> tuple[pd.DataFrame, int]:
+    """
     Updates gene identifiers in a var dataframe to Ensembl IDs.
 
     Designed to work with backed-mode AnnData objects where only metadata
@@ -312,8 +369,14 @@ def update_var_with_ensembl_ids(
 
     Returns
     -------
-    pd.DataFrame
-        Updated var dataframe with Ensembl IDs as index.
+    tuple
+        (var, release): the var dataframe indexed on Ensembl IDs, and the Ensembl release whose
+        symbols matched best. Unmatched genes are indexed on id_prefix + symbol.
+
+    Raises
+    ------
+    NoEnsemblMatchesError
+        When no symbol is in any Ensembl release loaded for the organism.
     """
     import geardb
 
@@ -342,7 +405,7 @@ def update_var_with_ensembl_ids(
         cnx.close()
 
     if best_df is None:
-        raise ValueError("No Ensembl matches found for organism.")
+        raise NoEnsemblMatchesError("No Ensembl matches found for organism.")
 
     if verbose:
         print(f"Best release: {best_release}, Matches: {best_count}")
@@ -381,7 +444,7 @@ def update_var_with_ensembl_ids(
     result = pd.concat([ensembl_id_var, unmapped_var], axis=0)
     result = result.sort_values("_orig_order").drop(columns="_orig_order")
 
-    return result
+    return result, best_release
 
 def map_gene_symbols_via_mygene(
     gene_symbols: list, taxid: int, verbose: bool = False

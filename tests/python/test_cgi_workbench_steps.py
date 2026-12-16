@@ -663,7 +663,8 @@ class TestGetAmbiguousObsColumns:
         assert self.run(session_id).json() == {"success": 1, "message": "", "questionable_columns": QUESTIONABLE,
                                                 "reviewed": False, "sample_metadata_warnings": [], "ontology_terms": {},
                                                 "primary_variable_candidates": {}, "primary_variable": None,
-                                                "primary_variable_reviewed": False, "primary_variable_max_values": 30}
+                                                "primary_variable_reviewed": False, "primary_variable_max_values": 30,
+                                                "gene_mapping": None}
 
     def test_returns_primary_variable_choices(self, staged):
         session_id, share = staged
@@ -685,6 +686,15 @@ class TestGetAmbiguousObsColumns:
         body = self.run(session_id).json()
         assert body["sample_metadata_warnings"] == metadata["sample_metadata_warnings"]
         assert body["ontology_terms"] == {"cell_type": ["CL:0000601"]}
+
+    def test_returns_gene_mapping_summary(self, staged):
+        """The review step gets how the upload's genes were matched to Ensembl IDs, to tell the uploader (#1420)."""
+        session_id, share = staged
+        metadata = json.loads((share / "metadata.json").read_text())
+        metadata["gene_mapping"] = {"method": "gene_symbols", "genes": 4, "ensembl_release": 116,
+                                    "mapped_by_gene_table": 2, "mapped_by_mygene": 1, "unmapped": 1}
+        (share / "metadata.json").write_text(json.dumps(metadata))
+        assert self.run(session_id).json()["gene_mapping"] == metadata["gene_mapping"]
 
     @pytest.mark.parametrize("share_uid, logged_in, message", [
         ("", True, "session_id and share_uid are required."),
