@@ -8,6 +8,17 @@ Users can open any dataset in a Jupyter notebook (Python or R) from the dataset'
 - The hub (`jupyterhub/`, run with Docker Compose) checks the link and starts a notebook container for that user, set of datasets and language. It mounts only those `.h5ad` files, read-only, at `/data/`.
 - Each user gets a persistent home directory under `jupyterhub/userhomes/`, with the curated notebooks in `gear_notebooks/` and results in `results/`.
 
+### Turning notebooks off
+
+Notebooks are on by default. A portal that doesn't have the resources to run JupyterHub can turn them off in `gear.ini`:
+
+```ini
+[jupyterhub]
+enabled = 0
+```
+
+The "Jupyter Notebook" item then disappears from dataset menus, and the launch CGI refuses requests. The change takes effect on the next page load, with no restart. Leaving the setting out, or the whole section, keeps notebooks on, so portals whose `gear.ini` predates it are unaffected. With notebooks off, there is no need to build the images or run the hub, and the rest of this guide can be skipped.
+
 Everything in this guide is run from the `jupyterhub/` directory in the gEAR checkout unless noted otherwise. The directories it needs (`state/`, `userhomes/`, `notebooks/`, `images/`) are already part of the repository, for new installs and existing servers alike.
 
 ## 1. Install Docker
@@ -217,4 +228,5 @@ The catalog is read on every request, so catalog and notebook changes need no re
 
 - Most gEAR `.h5ad` files are already normalized. Single-cell sets are usually log-transformed; bulk sets often aren't. The curated notebooks check this before analyzing, rather than assuming raw counts.
 - Gene IDs are Ensembl IDs, with symbols in `var["gene_symbol"]`.
+- Comparing conditions in single-cell data (`pseudobulk_differential_expression`) needs a column saying which biological sample (animal, donor, replicate) each cell came from, and works best with raw counts in `X`, `layers["counts"]` or `raw`. Without a sample column the notebook stops and explains why. With normalized data only, it falls back to a limma-style moderated t-test, which has less power. Uploads that keep a sample column and raw counts get the most out of it.
 - Many files use an older AnnData layout that zellkonverter's native R reader (`readH5AD(reader = "R")`) can't read correctly, so R notebooks use the default `readH5AD()`. The Python environment that reader needs is built into the R image (`BASILISK_EXTERNAL_DIR=/opt/basilisk`), so it doesn't have to be created when a notebook runs.

@@ -9,6 +9,7 @@ import { fetchDatasetGeneSymbols, findSimilarGenes, getDatasetGeneListUrl, getGe
 import { buildGoslingSessionConfig, clearGoslingTile, describeGoslingSession, loadGoslingEmbed, renderGoslingPlot, resolveGoslingSession, saveGoslingSession } from "../helpers/gosling-fxns.js";
 import { clearSpatialViewState, downloadSpatialHTML, renderSpatialPanel } from "../helpers/spatial-fxns.js";
 import { Citation } from "./citation.js";
+import { openGroupShareModal } from "../group_share.js";
 
 /* Given a passed-in layout_id, genereate a 2-dimensional tile-based grid object.
 A TileGrid "type" of "dataset" shows a single dataset share ID, and "datasets" arranges a comma-separated
@@ -25,7 +26,9 @@ const MAX_SIMILAR_GENES = 5;
 const AUTO_LAYOUT_SINGLE_WIDTH = 4;
 const AUTO_LAYOUT_MULTI_WIDTH = 6;
 
-// Curated Jupyter notebooks (jupyterhub/notebooks/catalog.json), fetched once per page
+// Curated Jupyter notebooks (jupyterhub/notebooks/catalog.json), fetched once per page.
+// Resolves to {enabled, notebooks}; enabled is false when the portal turned notebooks
+// off in gear.ini ([jupyterhub] enabled = 0).
 let jupyterNotebookCatalogPromise = null;
 
 const getJupyterNotebookCatalog = () => {
@@ -34,7 +37,7 @@ const getJupyterNotebookCatalog = () => {
             .then((response) => response.json())
             .then((data) => {
                 if (data.error) throw new Error(data.error);
-                return data.notebooks || [];
+                return { enabled: data.enabled !== false, notebooks: data.notebooks || [] };
             })
             .catch((error) => {
                 jupyterNotebookCatalogPromise = null;    // allow a retry next time
@@ -1045,7 +1048,7 @@ class DatasetTile {
 
         let notebooks;
         try {
-            notebooks = await getJupyterNotebookCatalog();
+            ({ notebooks } = await getJupyterNotebookCatalog());
         } catch (error) {
             logErrorInConsole(error);
             list.textContent = "The notebook list could not be loaded. Please try again later.";
@@ -1442,6 +1445,17 @@ class DatasetTile {
                         createToast("This feature is not yet implemented.", "is-warning");
                     });
                     break;
+                case "share-groups":
+                    // Only the dataset's owner or a site admin can share it with groups (the server checks this too)
+                    if (dataset.is_owner || getCurrentUser()?.is_admin) {
+                        item.addEventListener("click", (event) => {
+                            event.preventDefault();
+                            openGroupShareModal("dataset", dataset.id, dataset.title);
+                        });
+                    } else {
+                        item.classList.add("is-hidden");
+                    }
+                    break;
                 case "single-cell":
                     // Redirect to single-cell analysis workbench
                     if (hasH5ad) {
@@ -1495,6 +1509,11 @@ class DatasetTile {
                             }
                             this.openJupyterNotebookBrowser(datasetShareId);
                         };
+                        // Hide the item on portals that turned notebooks off. If the
+                        // catalog can't be loaded, keep it; the browser explains the error.
+                        getJupyterNotebookCatalog()
+                            .then(({ enabled }) => { if (!enabled) item.classList.add("is-hidden"); })
+                            .catch(() => {});
                     } else {
                         item.classList.add("is-hidden");
                     }

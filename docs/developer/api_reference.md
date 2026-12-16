@@ -152,7 +152,7 @@ Response: `{success, message, plot_json}`, or `{success, message, image, image_f
 
 These render static matplotlib/scanpy embedding plots and return them as base64 images. Parameters come from `reqparse` parsers defined at the top of `resources/tsne_data.py`.
 
-- Shared keys: `plot_type` (default `tsne_static`; valid values are the registry types with a `basis` in `www/plot_types.json`: `tsne_static` (legacy alias `tsne`), `umap_static`, `pca_static`, `mg_tsne_static`, `mg_umap_static`, `mg_pca_static`), `analysis`, `x_axis` (default `tSNE_1`), `y_axis` (default `tSNE_2`), `colorize_legend_by`, `max_columns`, `expression_palette` (default `YlOrRd`), `reverse_palette`, `colors`, `order`, `flip_x`, `flip_y`, `horizontal_legend`, `marker_size`, `center_around_median`, `vmin`, `vmax`, `make_zero_gray`, `enforce_equal_aspect`, `obs_filters`, `projection_id`, `expression_min_clip`, `colorblind_mode`, `high_dpi`.
+- Shared keys: `plot_type` (default `tsne_static`; valid values are the registry types with a `basis` in `www/plot_types.json`: `tsne_static` (legacy alias `tsne`), `umap_static`, `pca_static`, `mg_tsne_static`, `mg_umap_static`, `mg_pca_static`), `analysis`, `x_axis` (default `tSNE_1`), `y_axis` (default `tSNE_2`) (two obs columns, drawn for the primary and for saved analyses alike, or an analysis embedding pair such as `X_umap_1`/`X_umap_2`), `colorize_legend_by`, `max_columns`, `expression_palette` (default `YlOrRd`), `reverse_palette`, `colors`, `order`, `flip_x`, `flip_y`, `horizontal_legend`, `marker_size`, `center_around_median`, `vmin`, `vmax`, `make_zero_gray`, `enforce_equal_aspect`, `obs_filters`, `projection_id`, `expression_min_clip`, `colorblind_mode`, `high_dpi`.
 - `TSNEData` only: `gene_symbol`, `plot_by_group`, `hide_group_nonmembers`, `skip_gene_plot`, `two_way_palette`.
 - `MGTSNEData` only: `gene_symbols` (list).
 
@@ -300,7 +300,7 @@ Returns the display record from `geardb.get_display_by_id` with HTTP 200, or `{"
 
 ### UnifiedSearch: `GET /search`
 
-The "Search gEAR" page (`www/search.html`, #1383). One call searches datasets, collections, gene lists, study pages, projections and cell-cell communication analyses. The searching is in `lib/gear/search/`: each type has a searcher with `find()` (every match the user can see) and `hydrate()` (full results, run for the returned page only), and `run_search()` combines them. Called by `apiCallsMixin.fetchUnifiedSearch` in `www/js/common.v2.js`.
+The "Search Site" page (`www/search.html`, #1383). One call searches datasets, collections, gene lists, study pages, projections and cell-cell communication analyses. The searching is in `lib/gear/search/`: each type has a searcher with `find()` (every match the user can see) and `hydrate()` (full results, run for the returned page only), and `run_search()` combines them. Called by `apiCallsMixin.fetchUnifiedSearch` in `www/js/common.v2.js`.
 
 The user comes from the `gear_session_id` cookie. Anonymous callers are allowed and see only public items. Datasets, gene lists and collections use the visibility rules in `gear.search.access`, which `search_datasets.cgi` and `search_gene_carts.cgi` also use. Projections need the user to see both the dataset and the pattern gene list. A cell-cell analysis linked to a dataset follows that dataset's access, and an unlinked one is public. Study pages are public and limited to the site's portal (`domain_label`).
 
@@ -345,6 +345,12 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 | `send_email.cgi` | Send forgot-password or user-verification email | email, scope, destination_page, verification_code_long |
 | `update_password.cgi` | Reset a user's password from a reset link; the help_id is then replaced, so each link works once | help_id, password |
 | `validate_help_id.cgi` | Validate a password-reset help_id and return the user name | help_id |
+
+### Lab groups
+
+| Script | Purpose | Key parameters |
+|--------|---------|----------------|
+| `manage_groups.cgi` | Everything on the Groups page (`groups.html`), plus the "Share with groups" dialog on Dataset Explorer, the expression page and the Gene List Manager: list the user's groups (or all of them, for site admins), create, edit, delete, make a new join code, join with a code, leave, remove a member, list the user's own items, list the groups an item can be shared with, and share or unshare a dataset, collection or gene list with a group. Owners share their own items with groups they belong to; site admins can share any item with any group. Rules are in `lib/gear/groups.py`. Returns `{"success": 1, ...}` or `{"success": 0, "error": ...}` | session_id, action (`list`, `my_items`, `item_groups`, `create`, `update`, `delete`, `new_join_code`, `join`, `leave`, `remove_member`, `share`, `unshare`), group_id, label, description, pi_user_id, join_code, member_id, item_type (`dataset`, `collection`, `gene_list`), item_id, all |
 
 ### Datasets
 

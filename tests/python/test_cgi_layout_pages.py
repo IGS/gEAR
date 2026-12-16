@@ -341,8 +341,10 @@ class TestAddDisplayToLayout:
         result = self.run(display_id="401", sql=[{"match": "FROM dataset_shares", "rows": [[1]]}])
         assert result.json() == {"success": 1, "error": ""}
         (share_check,) = result.logged("sql", "FROM dataset_shares")
-        assert share_check["params"] == ["DSP", 1]
+        assert share_check["params"] == ["DSP", 1, "DSP", 1]
         assert "is_allowed = 1" in share_check["query"]
+        # Shared with one of the user's groups counts too (lib/gear/groups.py)
+        assert "dataset_group_membership" in share_check["query"]
 
     @pytest.mark.parametrize("display_id, error", [
         ("302", "belongs to another user"),            # not the user's own nor the dataset owner's

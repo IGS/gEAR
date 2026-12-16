@@ -81,3 +81,8 @@ recommended_obs_columns = tissue_ontology,treatment,age_value,age_unit,sex_assig
 admin_user = [user]
 admin_pass = [pass]
 hostname = [host]
+
+[jupyterhub]
+;; Jupyter notebooks for datasets (see docs/developer/setup/notebooks.md)
+;; 0 - disable, 1 - enable. Notebooks are on if this is left out.
+enabled = 1

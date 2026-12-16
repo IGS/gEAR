@@ -330,3 +330,22 @@ def test_process_contact_saves_submission(tmp_path):
     [saved] = (tmp_path / "user-submitted-comments").iterdir()
     assert saved.read_text() == ("submitter: Ann\ne-mail: ann@example.org\nkeep updated: on\nsec check: None\n"
                                  "comments: Hello\n")
+
+
+# ---------------------------------------------------------------- get_dataset_list.cgi: is_owner
+
+class TestDatasetListOwnership:
+    """Expression page tiles offer "Share with groups" only on datasets the viewer owns (is_owner)."""
+
+    def test_is_owner_is_set_for_the_logged_in_user(self):
+        cgi = load_cgi("get_dataset_list.cgi", "get_dataset_list_cgi")
+        mine, theirs = types.SimpleNamespace(owner_id=7, is_owner=False), {"owner_id": 8}
+        cgi.mark_owned([mine, theirs], 7)
+        assert mine.is_owner is True
+        assert theirs["is_owner"] is False
+
+    def test_nobody_owns_anything_when_logged_out(self):
+        cgi = load_cgi("get_dataset_list.cgi", "get_dataset_list_cgi")
+        ownerless = {"owner_id": None}
+        cgi.mark_owned([ownerless], None)
+        assert ownerless["is_owner"] is False

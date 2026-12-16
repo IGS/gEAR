@@ -13,9 +13,9 @@ touched (X, raw, images, points, shapes, etc. are left alone):
     - Non-spatial: obs and uns/gear_obs_columns are rewritten in place with h5py and
       anndata's write_elem (as gear.primary_analysis does). Writing a backed AnnData with
       adata.write() would delete the raw group.
-    - Spatial: ZarrAdapter(...).get_adata() returns sdata.tables["table"] (a plain AnnData);
-      obs and uns are updated, then just that table's zarr group is written back with
-      adata.write_zarr(), leaving images/points/shapes untouched.
+    - Spatial: the same, on the SpatialData table's zarr group (tables/table). Writing the table
+      with adata.write_zarr() would drop the SpatialData attributes on the table group, after
+      which spatialdata.read_zarr fails.
 
 Expects a POST with:
     session_id
@@ -40,7 +40,6 @@ gear_root = Path(__file__).resolve().parents[2]
 lib_path = gear_root / 'lib'
 sys.path.append(str(lib_path))
 import geardb
-from gear.analysis import ZarrAdapter
 from gear.ontology import OBS_COLUMN_MAP_KEY
 from gear.utils.obs import MAX_CATEGORIES, apply_obs_dtype_choices, is_categorical_obs_column
 from werkzeug.utils import secure_filename
@@ -95,20 +94,28 @@ def apply_to_h5ad(h5ad_path, choices, primary_variable, set_primary_variable):
 
 
 def apply_to_zarr(zarr_path, choices, primary_variable, set_primary_variable):
-    """Apply the choices to a spatial upload's table. Returns an error message, or None on success."""
-    adapter = ZarrAdapter(zarr_path)
-    adata = adapter.get_adata()  # sdata.tables["table"]
-    adata.obs = apply_obs_dtype_choices(adata.obs, choices)
-    error = primary_variable_error(adata.obs, primary_variable)
+    """
+    Apply the choices to a spatial upload's table in place. Returns an error message, or None on success.
+
+    Only obs and uns/gear_obs_columns are rewritten, as in apply_to_h5ad. adata.write_zarr() would
+    replace the table group's attributes, dropping the SpatialData format version that
+    spatialdata.read_zarr needs.
+    """
+    import zarr
+    from anndata.io import read_elem, write_elem
+
+    table = zarr.open_group(zarr_path / "tables" / "table", mode="r+")
+    obs = apply_obs_dtype_choices(read_elem(table["obs"]), choices)
+    error = primary_variable_error(obs, primary_variable)
     if error:
         return error
 
+    if choices:
+        write_elem(table, "obs", obs)
     if set_primary_variable:
-        adata.uns[OBS_COLUMN_MAP_KEY] = update_obs_column_map(adata.uns.get(OBS_COLUMN_MAP_KEY), primary_variable)
-
-    # Write back just this table's zarr group -- not the whole
-    # SpatialData store, so images/points/shapes are untouched.
-    adata.write_zarr(zarr_path / "tables" / "table")
+        uns = table.require_group("uns")
+        existing = read_elem(uns[OBS_COLUMN_MAP_KEY]) if OBS_COLUMN_MAP_KEY in uns else {}
+        write_elem(uns, OBS_COLUMN_MAP_KEY, update_obs_column_map(existing, primary_variable))
     return None
 
 

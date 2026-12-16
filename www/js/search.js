@@ -494,7 +494,7 @@ const loadOrganisms = async () => {
 }
 
 const handlePageSpecificLoginUIUpdates = async (event) => {
-    document.getElementById("page-header-label").textContent = "Search gEAR";
+    document.getElementById("page-header-label").textContent = "Search Site";
 
     // Logged-out searches see only public items, so the ownership filter would do nothing
     const loggedIn = Boolean(getCurrentUser()?.session_id);

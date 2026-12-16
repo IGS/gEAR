@@ -104,6 +104,7 @@ These are cross-cutting helpers. Import the specific submodule, for example `fro
 
 | Module | Purpose | Main users |
 |--------|---------|------------|
+| `embeddings.py` | `prefer_computed_embedding()` makes scanpy draw `obsm["X_umap"]` (or `X_tsne`, `X_pca`) when the dataset also has a reduction named plain `umap`, as RDS uploads do (#1431). Call it before any `sc.pl` embedding plot | `resources/tsne_data.py`, `h5ad_generate_tsne.cgi`, `h5ad_generate_clusters.cgi`, `h5ad_generate_pca.cgi` |
 | `gene_mapping.py` | Gene symbol to Ensembl ID mapping for AnnData and var DataFrames (`update_adata_with_ensembl_ids`, `update_var_with_ensembl_ids`, `map_var_to_ensembl_ids`, which also returns the release used, and `map_gene_symbols_via_mygene`). Releases whose IDs aren't Ensembl IDs are skipped. Also `var_is_indexed_on_gene_symbols` to spot a var indexed on symbols, and `find_ensembl_id_column` / `looks_like_ensembl_ids` to spot Ensembl IDs | `anndata_processor.py`, `seuratuploader.py`, API resource `projectr.py` (maps older symbol-indexed datasets in memory), `bin/add_ensembl_id_to_h5ad_missing_release.py` |
 | `job_coordination.py` | Consumer job coordination: `log_line` (timestamped log lines), `check_and_record_attempt` / `clear_attempt_count` (retry limits), and `try_acquire_lock_file` / `release_lock_file` | `listeners/*_consumer.py` |
 | `obs.py` | Cleanup and categorisation of obs columns (`standardize_and_sanitize_obs`, `flag_ambiguous_obs_columns`, `apply_obs_dtype_choices`) | `anndata_processor.py`, `spatial_processor.py`, `apply_obs_dtype_choices.cgi` |
@@ -247,6 +248,7 @@ The v2 UI uses Bulma CSS and ES modules. Each page is assembled with Apache serv
 | `sc_workbench.html` | `js/sc_workbench.js` | `common.v2.js`, `classes/analysis.js`, `analysis-ui.js`, `dataset.js`, `gene.js`, `genecart.v2.js`, `tree.js`, `helpers/stepper-fxns.js` | Single-cell analysis workbench (QC, PCA, tSNE, clustering, markers) |
 | `upload_dataset.html` | `js/upload_dataset.js` | `common.v2.js`, `classes/trackhub.js` | Dataset and track hub upload wizard. Loads `include/trackhub/*.html` at runtime (see [upload pipeline](./upload_pipeline.md)) |
 | `user_profile.html` | `js/user_profile.js` | `common.v2.js` | Account settings |
+| `groups.html` | `js/groups.js` | `common.v2.js` | Create, join and manage lab groups, and choose which of your items each group sees. Calls `cgi/manage_groups.cgi`; rules in `lib/gear/groups.py`. Linked from the user menu in `include/header_bar.html`. `js/group_share.js` is the "Share with groups" dialog that Dataset Explorer, the Gene List Manager and the expression/projection tiles open for the owner's own items (or any item, for site admins) |
 | `create_account.html` | `js/create_account.js` | `common.v2.js` | Account registration |
 | `forgot_password.html` | `js/forgot_password.js` | `common.v2.js` | Password recovery |
 | `dominoSignal.html` | inline module only | `common.v2.js`, `classes/tree.js`, pattern-collection selector | Early prototype of a cell-cell communication page (linked from `primary_nav.html`). Not committed to git; the cell-cell communication feature is being developed separately |
