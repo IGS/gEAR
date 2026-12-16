@@ -8,6 +8,17 @@ Users can open any dataset in a Jupyter notebook (Python or R) from the dataset'
 - The hub (`jupyterhub/`, run with Docker Compose) checks the link and starts a notebook container for that user, set of datasets and language. It mounts only those `.h5ad` files, read-only, at `/data/`.
 - Each user gets a persistent home directory under `jupyterhub/userhomes/`, with the curated notebooks in `gear_notebooks/` and results in `results/`.
 
+### Turning notebooks off
+
+Notebooks are on by default. A portal that doesn't have the resources to run JupyterHub can turn them off in `gear.ini`:
+
+```ini
+[jupyterhub]
+enabled = 0
+```
+
+The "Jupyter Notebook" item then disappears from dataset menus, and the launch CGI refuses requests. The change takes effect on the next page load, with no restart. Leaving the setting out, or the whole section, keeps notebooks on, so portals whose `gear.ini` predates it are unaffected. With notebooks off, there is no need to build the images or run the hub, and the rest of this guide can be skipped.
+
 Everything in this guide is run from the `jupyterhub/` directory in the gEAR checkout unless noted otherwise. The directories it needs (`state/`, `userhomes/`, `notebooks/`, `images/`) are already part of the repository, for new installs and existing servers alike.
 
 ## 1. Install Docker
