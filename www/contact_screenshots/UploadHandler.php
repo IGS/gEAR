@@ -89,10 +89,12 @@ class UploadHandler
             // Defines which files can be displayed inline when downloaded:
             'inline_file_types' => '/\.(gif|jpe?g|png)$/i',
             // Defines which files (based on their names) are accepted for upload:
-            'accept_file_types' => '/.+$/i',
+            // Only screenshots and PDFs (matches accept="image/*,.pdf" on contact.html).
+            // Never widen this: anything served from files/ is publicly reachable.
+            'accept_file_types' => '/\.(gif|jpe?g|png|webp|pdf)$/i',
             // The php.ini settings upload_max_filesize and post_max_size
             // take precedence over the following max_file_size setting:
-            'max_file_size' => null,
+            'max_file_size' => 20 * 1024 * 1024, // 20 MiB
             'min_file_size' => 1,
             // The maximum number of files for the upload directory:
             'max_number_of_files' => null,
