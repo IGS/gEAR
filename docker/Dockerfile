@@ -32,7 +32,6 @@ RUN apt -qq update \
   tabix \
   llvm \
   apache2 \
-  php \
   mysql-client \
   libffi-dev \
   libpcre2-dev \
@@ -42,8 +41,6 @@ RUN apt -qq update \
   libicu-dev \
   libdeflate-dev \
   libssl3 \
-  libapache2-mod-php \
-  php-gd \
   libffi-dev \
   libpcre2-dev \
   fonts-roboto \
@@ -153,9 +150,10 @@ COPY ./wsgi.conf /etc/apache2/mods-available/wsgi.conf
 COPY ./wsgi.${TARGETARCH}.load /etc/apache2/mods-available/wsgi.load
 COPY ./000-default.conf /etc/apache2/sites-available/000-default.conf
 COPY ./umgear.conf /etc/apache2/sites-available/umgear.conf
-COPY ./php.ini /etc/php/8.1/apache2/php.ini
 RUN a2dissite 000-default.conf
 RUN a2ensite umgear.conf
+# Ubuntu enables mpm_event by default; gEAR runs on mpm_prefork
+RUN a2dismod mpm_event && a2enmod mpm_prefork
 RUN a2enmod rewrite cgi wsgi proxy proxy_http proxy_wstunnel include headers
 EXPOSE 80
 

@@ -128,7 +128,7 @@ Full endpoint documentation is in the [API reference](./api_reference.md).
 
 ### `www/cgi/` conventions
 
-`www/cgi/` contains **97 `.cgi` scripts**, including a `test.cgi` stub. It also holds a few non-CGI files: `process_contact.py`, three `.R` helpers (`plotCode1gene.R`, `plot_r_analysis.R`, `run_projectR.R`), `test.php` and `test.pl`. Most are Python 3 scripts that start with `#!/opt/bin/python3`. The catalog of endpoints is in the [API reference, CGI endpoints section](./api_reference.md#cgi-endpoints).
+`www/cgi/` contains **106 `.cgi` scripts**, including a `test.cgi` stub. It also holds a few non-CGI files: `process_contact.py`, three `.R` helpers (`plotCode1gene.R`, `plot_r_analysis.R`, `run_projectR.R`) and `test.pl`. Most are Python 3 scripts that start with `#!/opt/bin/python3`. The catalog of endpoints is in the [API reference, CGI endpoints section](./api_reference.md#cgi-endpoints).
 
 Three representative scripts:
 - `www/cgi/get_organism_list.cgi` is read-only and takes no parameters. It uses `geardb.OrganismCollection().get_all()` and serialises with `json.dumps(result, default=lambda o: o.__dict__)`.
@@ -215,7 +215,7 @@ This directory holds the local and dev container setup:
 - **Images:** `Dockerfile`, `Dockerfile.python` and `Dockerfile.r`, built through `docker-bake.hcl`.
 - **Compose:** `docker-compose.yml` and its `.template`.
 - **Apache:** `000-default.conf`, `apache2.conf`, `umgear.conf` and `wsgi.*.load`.
-- **Config:** `gear.ini.docker(.template)` and `php.ini`.
+- **Config:** `gear.ini.docker(.template)`.
 - **R setup:** `install_R.sh` and `install_packages.R`.
 - **Database:** sample dumps (`gear-mini.sql`, `gear-devel-*.sql`) and the `mysql/` directory.
 
@@ -253,7 +253,7 @@ The v2 UI uses Bulma CSS and ES modules. Each page is assembled with Apache serv
 | `forgot_password.html` | `js/forgot_password.js` | `common.v2.js` | Password recovery |
 | `dominoSignal.html` | inline module only | `common.v2.js`, `classes/tree.js`, pattern-collection selector | Early prototype of a cell-cell communication page (linked from `primary_nav.html`). Not committed to git; the cell-cell communication feature is being developed separately |
 | `new_page_template.html` | `js/index.js` (placeholder) | `common.v2.js` | Boilerplate for starting a new v2 page |
-| `contact.html` | `js/contact.js` | `common.v2.js` | Contact form. Submits a GitHub issue through `cgi/create_github_issue.cgi`, fills the tag picker (Tom Select) from `get_tag_list.cgi`, and uploads screenshots to `contact_screenshots/`. `cgi/process_contact.py` is not referenced |
+| `contact.html` | `js/contact.js` | `common.v2.js` | Contact form. Submits a GitHub issue through `cgi/create_github_issue.cgi`, fills the tag picker (Tom Select) from `get_tag_list.cgi`, and uploads screenshots through `store_contact_screenshot.cgi`, which saves them in `contact_screenshots/files/`. `cgi/process_contact.py` is not referenced |
 
 Other HTML lives under `www/landing/<name>/index.html` (per-project landing pages with their own `index.js`), `www/workshop/index.html` and `www/plugins/`.
 

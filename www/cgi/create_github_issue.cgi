@@ -27,7 +27,7 @@ PUBLIC_OWNER = "IGS"
 ASSIGNEES=["jorvis"]
 
 SCREENSHOT_DIR = "contact_screenshots"
-# www/contact_screenshots. The upload handler (index.php) saves files into its "files" subdirectory.
+# www/contact_screenshots. store_contact_screenshot.cgi saves files into its "files" subdirectory.
 SCREENSHOT_ROOT = Path(__file__).resolve().parents[1] / SCREENSHOT_DIR
 
 GITHUB_TIMEOUT = 15     # seconds to wait for the Github API before giving up
@@ -86,7 +86,7 @@ def link_screenshot(screenshot, screenshot_url):
     Creates a public, randomly named symlink to an uploaded screenshot.
 
     Args:
-        screenshot: file name returned by the upload handler (a name inside contact_screenshots/files).
+        screenshot: file name returned by store_contact_screenshot.cgi (a name inside contact_screenshots/files).
         screenshot_url: public base URL of the contact_screenshots directory.
 
     Returns:

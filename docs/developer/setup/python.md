@@ -43,10 +43,7 @@ fixed paths have worked fine for decades.
         libhdf5-dev \
         pkg-config \
         llvm \
-        apache2 \
-        php \
-        libapache2-mod-php \
-        php-gd
+        apache2
     sudo apt -qq clean autoclean
     sudo apt -qq autoremove -y
     sudo rm -rf /var/lib/apt/lists/*

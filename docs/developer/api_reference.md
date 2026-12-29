@@ -483,8 +483,8 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 | `process_contact.py` | Save a contact-form submission to a file | submitterName, InputEmail, keep_updated, super_impressive_security_check, comments |
 | `set_user_event_registration.cgi` | Register or unregister a user for an event. Past max_attendees the user is waitlisted; past the waitlist, "This event is full". Registering twice adds no row; an unknown event or a status other than 0/1 returns success 0 | session_id, event_id, registration_status |
 | `stats.cgi` | Report site usage statistics from Google Analytics 4 | query string: days, top_n, realtime |
+| `store_contact_screenshot.cgi` | Save a contact form screenshot (PNG, JPEG, GIF, WebP or PDF, checked by content, 10 MB limit) under a random name and return that name; no login needed | screenshot |
 | `test.cgi` | Test stub (prints a hello message) | none |
-| `test.php` | Test stub (non-Python) | none |
 | `test.pl` | Test stub (non-Python) | none |
 | `update_share_id.cgi` | Change the share ID (permalink) of an owned dataset, layout, or gene cart | session_id, share_id, new_share_id, scope |
 | `validate_share_id.cgi` | Validate a layout or dataset share ID (permalink) | session_id, share_id, scope |

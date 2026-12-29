@@ -6822,6 +6822,48 @@ paths:
                         type: array
                         items:
                           type: string
+  /cgi/store_contact_screenshot.cgi:
+    post:
+      operationId: cgiStoreContactScreenshot
+      tags:
+      - Misc
+      summary: Save a screenshot for the contact form
+      description: 'No login required. Accepts one PNG, JPEG, GIF, WebP or PDF file of up to 10 MB. The type is read
+        from the file contents, and the file is saved in contact_screenshots/files under a random name. Pass the
+        returned filename to create_github_issue.cgi as `screenshot`. Errors use HTTP 200 and `success: 0`.'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+              - screenshot
+              properties:
+                screenshot:
+                  type: string
+                  format: binary
+                  description: Image or PDF file.
+      responses:
+        '200':
+          description: Upload result (errors also use HTTP 200).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: integer
+                    enum:
+                    - 0
+                    - 1
+                  message:
+                    type: string
+                    description: Reason for a failure, otherwise empty.
+                  filename:
+                    type: string
+                    nullable: true
+                    description: Name the file was saved under, or null on failure.
   /cgi/store_expression_dataset.cgi:
     post:
       operationId: cgiStoreExpressionDataset
