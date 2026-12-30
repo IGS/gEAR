@@ -667,8 +667,7 @@ def retrieve_image_array(dataset_id, channel_name=None) -> np.ndarray | None:
         return np.load(path) if path.is_file() else None
     # If no channel name is provided, attempt to load the first available spatial image file
     candidates = sorted(img_dir.glob("spatial_img*.npy"))
-    if not candidates:
-        raise FileNotFoundError(f"No spatial image files found in {img_dir}")
+    # Some platforms (e.g. Curio, GeoMx) have no image, and the viewer then plots without one
     return np.load(candidates[0]) if candidates else None
 
 def downsample_image(arr: np.ndarray | None, max_dim: int | None) -> np.ndarray | None:
