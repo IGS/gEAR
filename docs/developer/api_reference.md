@@ -339,10 +339,10 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 | `create_account.cgi` | Create a new user account and return a session ID | first-last, email, institution, password, email_updates, colorblind_mode, verification_code_long, verification_code_short |
 | `get_session_info.v2.cgi` | Return full user record for a session | session_id |
 | `get_user_history_entries.cgi` | Return the user's most recent history entries | session_id, num_entries |
-| `login.v2.cgi` | Log in (v2 form field names) and return a session_id (-1 for both an unknown email and a wrong password) | user-email, user-password |
+| `login.v2.cgi` | Log in (v2 form field names) and return a session_id (-1 for both an unknown email and a wrong password; `password_expired` is also 1 if the password must be reset) | user-email, user-password |
 | `save_user_account_changes.cgi` | Change password (via help_id) or account settings. A changed email must look like an email address and not belong to another account (case-insensitive); a password change in `settings_change` also replaces the help_id, so earlier reset links stop working | scope, help_id, session_id, new_password, email, institution, colorblind_mode, want_updates |
 | `save_user_default_organism.cgi` | Save the user's default organism | session_id, default_org_id |
-| `send_email.cgi` | Send forgot-password or user-verification email | email, scope, destination_page, verification_code_long |
+| `send_email.cgi` | Send forgot-password or user-verification email | email, scope, verification_code_long |
 | `update_password.cgi` | Reset a user's password from a reset link; the help_id is then replaced, so each link works once | help_id, password |
 | `validate_help_id.cgi` | Validate a password-reset help_id and return the user name | help_id |
 

@@ -67,6 +67,7 @@ servercfg = {}
 analysis_base_dir = "/tmp"
 domain_url = "http://localhost"
 domain_label = "gEAR"
+domain_short_label = "gEAR"
 
 
 def _log(event, **fields):

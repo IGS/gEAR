@@ -76,16 +76,11 @@ document.getElementById('password2').addEventListener('blur', () => {
 async function sendVerificationEmail(verification_uuid) {
     console.debug("Sending verification email");
 
-    const current_url = window.location.href;
-    const current_page = current_url.lastIndexOf("/");
-    const destination_page = `${current_url.substring(0, current_page)}/forgot_password.html`;
-
     let data = {};
     try {
         ({data} = await axios.post('./cgi/send_email.cgi', convertToFormData({
             'email': document.getElementById('email').value,
-            'scope': 'forgot_password',
-            'destination_page': destination_page
+            'scope': 'forgot_password'
         })));
     } catch (error) {
         console.error(error);

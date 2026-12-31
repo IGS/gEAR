@@ -118,18 +118,37 @@ sudo mysql gear_portal < bin/migrations/390_dataset_metadata_v2.sql
 sudo mysql gear_portal < bin/migrations/lab_groups.sql
 ```
 
+Then widen the password column. This one is safe to run again:
+
+```bash
+sudo mysql gear_portal < ~/git/gEAR/bin/migrations/guser_pass_length.sql
+```
+
 Sign-ins and password reset links are stored in the database, so ones from the old server also work on the new one. Clear them before opening the site. This signs everyone out and makes reset links from older e-mails stop working:
 
 ```bash
-sudo mysql gear_portal -e "DELETE FROM user_session; UPDATE guser SET help_id = UUID()"
+sudo mysql gear_portal -e "DELETE FROM user_session; UPDATE guser SET help_id = HEX(RANDOM_BYTES(16))"
 ```
 
-If the old server may have been compromised, also look for admin and curator accounts you don't recognize, and disable the passwords of the rest. They then use "forgot password" on the new site:
+Don't use MySQL's `UUID()` for `help_id`. It is based on the time, so someone who gets their own reset link could work out other users' links.
+
+If the old server may have been compromised, look for admin and curator accounts you don't recognize, then expire all passwords as described next:
 
 ```bash
 sudo mysql gear_portal -e "SELECT id, user_name, email, is_admin, is_curator, date_created FROM guser WHERE is_admin=1 OR is_curator=1"
-sudo mysql gear_portal -e "UPDATE guser SET pass='!' WHERE is_admin=1 OR is_curator=1"
 ```
+
+### Expiring all passwords
+
+Do this if someone may have copied the database. It makes every user set a new password, removes the old password hashes, signs everyone out and cancels all reset links. All three changes are needed, because copied sessions and reset links would still let someone in. The old hashes can't be recovered afterwards.
+
+First check that the reset e-mails work: `domain_url` in `site_domain_prefs.json` must be the site's public address, because the reset links use it, and [sending e-mail](./new_server.md) must be set up. Then run:
+
+```bash
+sudo mysql gear_portal -e "START TRANSACTION; UPDATE guser SET pass = '-1', help_id = HEX(RANDOM_BYTES(16)); DELETE FROM user_session; COMMIT"
+```
+
+Users who then try to sign in are told that their password has expired and are sent to the reset form.
 
 ## Database user and gear.ini
 

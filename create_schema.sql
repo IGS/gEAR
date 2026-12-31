@@ -32,7 +32,7 @@ CREATE TABLE guser (
        user_name      VARCHAR(255),
        email          VARCHAR(255),
        institution    VARCHAR(255),
-       pass           VARCHAR(255), -- scrypt hash from gear.passwords (87 characters); older rows hold a SHA3-256 or MD5 hexdigest
+       pass           VARCHAR(255), -- scrypt hash from gear.passwords (86 characters); older rows hold a SHA3-256 or MD5 hexdigest; '-1' if the user must reset it
        colorblind_mode TINYINT(1) DEFAULT 0,
        updates_wanted TINYINT(1),
        is_admin       TINYINT(1) DEFAULT 0,

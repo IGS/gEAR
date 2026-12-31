@@ -5321,7 +5321,7 @@ paths:
       tags:
       - Account/auth
       summary: Log in (v2 field names) and return a session_id
-      description: Checks the password against sha3-256 then legacy md5 hashes and returns the user's existing
+      description: Checks the password against the stored scrypt hash (or a legacy sha3-256 or md5 one, which is then upgraded) and returns the user's existing
         session or creates one. Also returns the current layout share ID. Replaces the removed v1 login.cgi. session_id
         is -1 both when the email is unknown and when the password is wrong (HTTP 200), so
         the form cannot be used to discover registered emails; the actual reason is logged to stderr. The v2 frontend
@@ -5349,7 +5349,12 @@ paths:
                     - type: integer
                       enum:
                       - -1
-                    description: Session UUID, or -1 (email not found or wrong password).
+                    description: Session UUID, or -1 (email not found, wrong password or expired password).
+                  password_expired:
+                    type: integer
+                    enum:
+                    - 1
+                    description: Only present when the account's password was expired, so it must be reset before logging in.
                   is_admin:
                     type: integer
                     enum:
@@ -6591,7 +6596,7 @@ paths:
       - Account/auth
       summary: Send a forgot-password or account-verification email
       description: Sends mail through Gmail SMTP using credentials in gear.ini; no login required. `forgot_password`
-        emails a `<destination_page>?help_id=...` link if the address is registered; `user_verification` emails
+        emails a `<domain_url>/forgot_password.html?help_id=...` link (domain_url is from site_domain_prefs.json) if the address is registered; `user_verification` emails
         the short form of `verification_code_long`. Any failure (including unknown email) returns success 0 with
         a generic delivery error; SMTP error details are logged to stderr only.
       requestBody:
@@ -6613,9 +6618,6 @@ paths:
                   enum:
                   - forgot_password
                   - user_verification
-                destination_page:
-                  type: string
-                  description: Base URL of the reset page (forgot_password).
                 verification_code_long:
                   type: string
                   description: Long verification code (user_verification).

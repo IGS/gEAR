@@ -2,6 +2,7 @@
 
 import hashlib
 import uuid
+from pathlib import Path
 
 import pytest
 from gear import passwords
@@ -139,6 +140,14 @@ class TestLogin:
         assert body["gear_default_domain"] == "My profile" and body["default_profile_share_id"] == "LAYOUT1"
         assert result.writes() == []
 
+    @pytest.mark.parametrize("password", [PASSWORD, "", None, "-1"])
+    def test_expired_password_asks_for_a_reset(self, password):
+        """No password works for an expired account, and the user is told why."""
+        result = self.run(stored_hash=passwords.RESET_REQUIRED, password=password)
+        assert result.json() == {"session_id": -1, "is_admin": 0, "password_expired": 1}
+        assert result.writes() == []
+        assert "password expired" in result.stderr
+
     @pytest.mark.parametrize("stored_hash", [SCRYPT, SHA3, MD5], ids=["scrypt", "sha3", "md5"])
     @pytest.mark.parametrize("password", ["wrong", "", None, SHA3, MD5, SCRYPT])
     def test_wrong_password(self, password, stored_hash):
@@ -174,3 +183,20 @@ class TestVerificationCode:
     def test_check(self, short_form, expected):
         import geardb
         assert geardb.check_verification_code("a1b2-c3d4-e5f6-0789", short_form) is expected
+
+
+class TestForgotPasswordEmail:
+    MAILER = {"gear.mailer": Path(__file__).resolve().parent / "fakes" / "auth_mailer.py"}
+
+    def run(self, **form):
+        db = {"sql": [{"match": "SELECT help_id FROM guser", "rows": [["H1"]]}]}
+        return run_cgi("send_email.cgi", form={"email": "alice@example.org", "scope": "forgot_password", **form},
+                       db=db, fake_modules=self.MAILER)
+
+    @pytest.mark.parametrize("form", [{}, {"destination_page": "https://evil.example/x.html"}])
+    def test_link_always_points_to_this_site(self, form):
+        """The link holds the reset secret, so the request must not choose where it goes."""
+        result = self.run(**form)
+        assert result.json()["success"] == 1
+        assert "http://localhost/forgot_password.html?help_id=H1" in result.stderr
+        assert "evil.example" not in result.stderr

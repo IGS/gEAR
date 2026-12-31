@@ -10,6 +10,8 @@ Where the session_id is one of the following:
   -1 - The e-mail wasn't found, or the password was incorrect. Both get the same
        response so the login form can't be used to find registered e-mails; the
        actual reason is logged to stderr.
+       If the account's password was expired (see gear.passwords.RESET_REQUIRED), the
+       result also has password_expired: 1, so the user can be sent to the reset form.
    ? - Any other value is the session ID
 
 """
@@ -47,6 +49,7 @@ def main():
     user_name = None
     is_admin = None
     password_correct = False
+    password_expired = False
     stored_pass = None
 
     session_qry = "SELECT session_id FROM user_session WHERE user_id = %s"
@@ -56,6 +59,7 @@ def main():
     cursor.execute(user_qry, (user_email,))
     for row in cursor:
         user_email_found = True
+        password_expired = passwords.reset_required(row[2])
 
         # Accepts scrypt hashes, and the unsalted SHA3-256 or MD5 hashes of older accounts
         if passwords.verify_password(user_pass, row[2]):
@@ -103,6 +107,11 @@ def main():
             result['is_admin'] = is_admin
             result['gear_default_domain']  = profile
             result['default_profile_share_id']  = profile_share_id
+            print(json.dumps(result))
+        elif password_expired:
+            print("login.v2.cgi: login failed for {}: password expired, reset required".format(user_email), file=sys.stderr)
+            result['session_id'] = -1
+            result['password_expired'] = 1
             print(json.dumps(result))
         else:
             # If the password was invalid, return -1

@@ -419,6 +419,7 @@ const initCommonUI = async () => {
 
         // reset any UI elements
         document.getElementById('user-password-help').classList.add('is-hidden');
+        document.getElementById('user-password-expired').classList.add('is-hidden');
 
         // try to log in
         doLogin();
@@ -617,8 +618,11 @@ const doLogin = async (doReload=true) => {
     const data = await apiCallsMixin.login(formdata);
 
     if (data.session_id == 0 || data.session_id == -1) {
-        // E-mail not found or password incorrect (the server does not say which)
-        document.getElementById('user-password-help').classList.remove('is-hidden');
+        // Either the password expired and must be reset, or the e-mail was not found or the password
+        //  was incorrect (the server does not say which)
+        const passwordExpired = Boolean(data.password_expired);
+        document.getElementById('user-password-expired').classList.toggle('is-hidden', !passwordExpired);
+        document.getElementById('user-password-help').classList.toggle('is-hidden', passwordExpired);
 
     } else if (data.session_id.toString().length > 10) {
         // Looks like we got a session ID

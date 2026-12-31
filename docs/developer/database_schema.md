@@ -120,9 +120,11 @@ Most child tables use `ON DELETE CASCADE`, so deleting a `guser` removes their d
 
 ## Password hashes
 
-`guser.pass` holds the output of `gear.passwords.hash_password()` (`lib/gear/passwords.py`): a salted scrypt hash stored as `scrypt$<n>$<r>$<p>$<salt>$<key>` (87 characters with the current settings). The cost settings are part of the value, so they can be raised in `passwords.py` without invalidating stored passwords.
+`guser.pass` holds the output of `gear.passwords.hash_password()` (`lib/gear/passwords.py`): a salted scrypt hash stored as `scrypt$<n>$<r>$<p>$<salt>$<key>` (86 characters with the current settings). The cost settings are part of the value, so they can be raised in `passwords.py` without invalidating stored passwords.
 
-Accounts older than this hold an unsalted SHA3-256 (64 characters) or MD5 (32 characters) hexdigest. These still work. `www/cgi/login.v2.cgi` replaces one with a scrypt hash the next time its user logs in, which is the only time the plaintext password is available. Accounts that never log in again keep their old hash; the only way to remove those is to clear `pass` and have the user reset their password.
+Accounts older than this hold an unsalted SHA3-256 (64 characters) or MD5 (32 characters) hexdigest. These still work. `www/cgi/login.v2.cgi` replaces one with a scrypt hash the next time its user logs in, which is the only time the plaintext password is available. Accounts that never log in again keep their old hash; the only way to remove those is to expire them (below).
+
+A `pass` of `-1` means the password has expired. No password matches it, and signing in tells the user to use the password reset form. To expire everyone's password, see [Expiring all passwords](./setup/mysql.md#expiring-all-passwords).
 
 ### Updating an existing server
 
@@ -131,6 +133,8 @@ The column was `VARCHAR(64)`, which is too short for a scrypt hash. Run this on 
 ```sql
 ALTER TABLE guser MODIFY pass VARCHAR(255);
 ```
+
+`bin/migrations/guser_pass_length.sql` does this.
 
 If the code is deployed first:
 

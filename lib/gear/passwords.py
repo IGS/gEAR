@@ -19,10 +19,14 @@ import os
 
 ALGORITHM = "scrypt"
 
-# OWASP's recommended minimum for scrypt. Memory use is about 128 * n * r bytes (128 MB here).
-SCRYPT_N = 2**17
+# Stored in guser.pass instead of a hash when the user has to set a new password. No password matches it.
+RESET_REQUIRED = "-1"
+
+# One of OWASP's recommended minimum settings for scrypt. Memory use is about 128 * n * r bytes: 32 MB here,
+#  rather than the 128 MB of the equivalent n=2**17, p=1, so many logins at once don't exhaust the server.
+SCRYPT_N = 2**15
 SCRYPT_R = 8
-SCRYPT_P = 1
+SCRYPT_P = 3
 SALT_BYTES = 16
 KEY_BYTES = 32
 
@@ -109,6 +113,11 @@ def verify_unknown_user(password) -> None:
     response time of a login attempt doesn't show whether an e-mail address is registered.
     """
     _scrypt(password or "", b"\0" * SALT_BYTES, SCRYPT_N, SCRYPT_R, SCRYPT_P, KEY_BYTES)
+
+
+def reset_required(stored_hash) -> bool:
+    """True if the account's password was expired, so the user has to set a new one before logging in."""
+    return stored_hash == RESET_REQUIRED
 
 
 def needs_rehash(stored_hash) -> bool:

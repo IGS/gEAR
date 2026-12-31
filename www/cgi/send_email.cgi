@@ -23,6 +23,10 @@ domain_home_url = geardb.domain_url + "/index.html"
 domain_logo = geardb.domain_url + "/img/by_domain/" + domain_label + "/logo_standard.png"
 domain_short_label = geardb.domain_short_label
 
+# The reset link holds a secret (help_id), so its address must come from this site's own configuration.
+#  If the request could choose it, anyone could have a user's link point to their own server.
+password_reset_url = geardb.domain_url.rstrip("/") + "/forgot_password.html"
+
 
 def main():
     print('Content-Type: application/json\n\n')
@@ -37,14 +41,12 @@ def main():
     #print("Got e-mail: {0}".format(email))
     #print("Got scope: {0}".format(scope))
 
-    destination_page = form.getfirst('destination_page')
-
     if scope == 'forgot_password':
         user_help_id = get_help_id(cursor, email) # return 'False' or help_id string
         if user_help_id:
             #email was found.
             # url to change password
-            url = destination_page + '?help_id=' + user_help_id
+            url = password_reset_url + '?help_id=' + user_help_id
 
             subject = 'Reset {} Password'.format(domain_short_label)
 
