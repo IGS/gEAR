@@ -5,8 +5,7 @@ elements of gEAR before making a release into production.
 
 ## Server-side tests
 
-None yet written. The /tests directory does have a collection of Excel sheets which can
-be used to test the interface.
+Run the pytest suite in `tests/python/`. See [Testing](../testing.md).
 
 ## Interface tests
 

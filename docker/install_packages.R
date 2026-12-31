@@ -5,7 +5,9 @@ options(warn = 2) # Treat warnings as errors (i.e. missing Ubuntu modules)
 # Tell pak to prefer binary packages
 # NOTE: Unset pkg.sysreqs if on server, as apt update will fail otherwise
 options(pkg.sysreqs = FALSE)
-options(repos = c(CRAN = "https://packagemanager.posit.co/cran/__linux__/jammy/latest"))
+# Binary packages are built per Ubuntu release, so use this machine's (e.g. jammy for 22.04, noble for 24.04)
+codename <- system(". /etc/os-release && echo $VERSION_CODENAME", intern = TRUE)
+options(repos = c(CRAN = paste0("https://packagemanager.posit.co/cran/__linux__/", codename, "/latest")))
 #options(Ncpus = 1)
 
 Sys.setenv(PKG_INCLUDE_LINKINGTO = "TRUE")  # Set this environment variable to avoid issues with packages that link to other packages
@@ -29,6 +31,7 @@ packages_list <- list(c(
         , 'bioc::anndataR'
         , 'Huber-group-EMBL/remart'
         , "SJDgroup/SJD"
+        , "BH@1.87.0-1" # BiocParallel does not compile with newer Boost headers
         )
 )
 

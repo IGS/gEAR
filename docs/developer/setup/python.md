@@ -2,7 +2,7 @@
 
 ## Overview
 
-These are instructions for setting up the Python environment, tested on Ubuntu 22.04.  Why not virtualenv or any
+These are instructions for setting up the Python environment, tested on Ubuntu 24.04.  Why not virtualenv or any
 other isolated python environment?  You could, but for a committed
 webserver that's an unnecessary layer.  Also, maybe I'm old-school, but
 fixed paths have worked fine for decades.
@@ -22,6 +22,8 @@ fixed paths have worked fine for decades.
         liblzma-dev \
         libbz2-dev \
         zlib1g-dev \
+        libzstd-dev \
+        uuid-dev \
         libpng-dev \
         libtiff5-dev \
         libjpeg-dev \
@@ -43,6 +45,7 @@ fixed paths have worked fine for decades.
         libhdf5-dev \
         pkg-config \
         llvm \
+        cmake \
         apache2
     sudo apt -qq clean autoclean
     sudo apt -qq autoremove -y
@@ -51,7 +54,7 @@ fixed paths have worked fine for decades.
     export PYTHONV=3.14.4
     export PYTHON_MINORV=3.14
 
-    sudo mkdir /opt/Python-${PYTHONV}
+    sudo mkdir -p /opt/Python-${PYTHONV}
     sudo chown $USER /opt/Python-${PYTHONV}
     cd /tmp
     wget https://www.python.org/ftp/python/${PYTHONV}/Python-${PYTHONV}.tar.xz
@@ -63,20 +66,22 @@ fixed paths have worked fine for decades.
         LDFLAGS="-L/usr/lib/x86_64-linux-gnu" \
         CPPFLAGS="-I/usr/include" \
         PKG_CONFIG_PATH="/usr/lib/x86_64-linux-gnu/pkgconfig"
+    make -j$(nproc)
     make install
     cd /tmp
     rm -rf Python-${PYTHONV}*
 
-    export LD_LIBRARY_PATH="/opt/Python-${PYTHONV}/lib:${LD_LIBRARY_PATH}"
+    # Let other programs, such as Apache, find Python's shared library
+    sudo ln -sf /opt/Python-${PYTHONV}/lib/libpython${PYTHON_MINORV}.so.1.0 /usr/lib/
+    sudo ldconfig
+
+    sudo mkdir -p /opt/bin
+    sudo ln -sfn /opt/Python-${PYTHONV}/bin/python3 /opt/bin/python3
+
+    # Should print the version and "modules ok"
+    /opt/bin/python3 -c "import sys, ssl, sqlite3, lzma, bz2, ctypes, readline, zlib; print(sys.version); print('modules ok')"
 
     cd /opt/Python-${PYTHONV}/bin
-    sudo ln -s /opt/Python-${PYTHONV}/lib/libpython${PYTHON_MINORV}.so.1.0 /usr/lib/
-
-    sudo mkdir /opt/bin
-    sudo rm /opt/bin/python3 # if it exists.
-    sudo ln -s /opt/Python-${PYTHONV}/bin/python3 /opt/bin/
-
-    sudo apt install r-base r-base-dev hdf5-helpers hdf5-tools libhdf5-dev zlib1g-dev libblas-dev liblapack-dev libxml2-dev cmake apache2 apache2-dev
 
     # Disable user-installs to guarantee packages go into /opt/Python...
     export PIP_USER=0
@@ -84,18 +89,26 @@ fixed paths have worked fine for decades.
 
 ## pip install option A (reqs file)
 
-Check the requirement.txt file in <git_repo_root>/docker for the latest packages that have been tested locally. They work in a Dockerized ubuntu environment so should be able to work on the VMs. You can run `./pip3 install -r requirements.txt` as a shortcut.
+The requirements files hold the versions that have been tested. They are split up by service, and a server that runs everything needs all of them. From `/opt/Python-${PYTHONV}/bin`, with `<gear_root>` as the path to your gEAR checkout:
 
-Previously only the "docker" path requirements.txt was necessary, but now that the pip installations are broken up amongst the various services, more requirements.txt files will be necessary to get a comprehensive package installation onto the monolith VM. For this reason, you may elect to use option B instead.
+```bash
+    ./python3 -m pip install --upgrade pip
+    ./python3 -m pip install -r <gear_root>/docker/requirements.txt -r <gear_root>/services/spatial/requirements.txt -r <gear_root>/listeners/requirements.txt
+```
 
-`./pip3 install -r <git_repo_root/docker/requirements.txt`
-`./pip3 install -r <git_repo_root/services/spatial/requirements.txt`
-`./pip3 install -r <git_repo_root/services/projectr/requirements.txt`
+If projectR or Seurat conversion will run on this server, [set up R](./r_rpy2.md) next. That guide then installs `services/projectr/requirements.txt`, which includes `rpy2` and needs R to be there first.
+
+Check that the main packages load:
+
+```bash
+    /opt/bin/python3 -c "import numpy, pandas, scanpy, anndata, spatialdata, mysql.connector, flask, mod_wsgi; print('packages ok')"
+```
 
 Packages used only by the `bin/` utility scripts are kept apart in `docker/requirements-bin.txt`. They are optional; see [Optional packages for bin/ scripts](#optional-packages-for-bin-scripts).
 
 ## pip install option B (manual)
 
+This list includes `rpy2`, so [set up R](./r_rpy2.md) first, or leave `rpy2` out.
 
 NOTE: Some of the packages will indirectly install dask-expr, which is currently broken for spatialdata, with no intention of fixing. So it is necessary to uninstall dask-expr to avoid issues with spatialdata (<https://github.com/scverse/spatialdata/pull/570>)
 
@@ -184,18 +197,23 @@ Several of these packages are used by only one older script that may be obsolete
 
 Do not forget to change out the old Python version in various files (i.e. systemd files, apache, etc.)
 
-### Apache
+### After changing the Python version
 
-If you update python versions, you need to update the wsgi_module path in the apache.conf to reflect the current python version.  Also restart the apache service.  Also update `WSGIPythonHome` in the apache.conf as well.
+Several places name the Python version. After installing a new one:
+
+* Point `/opt/bin/python3` at it. The systemd units use that path.
+* Regenerate Apache's `wsgi.load` with the new version's `mod_wsgi-express`, then restart Apache. See [Connect Apache to Python](./apache.md#connect-apache-to-python).
+* Restart the consumers and `spatial-panel.service`.
 
 ## Gotchas
 
-Scanpy (or dependencies like numba) assumes it can write in several directories which the web server won't be able to write to by default, so this can be fixed with:
+numba (used by scanpy) saves compiled code, by default in the folder it is installed in. The web server can't write there, and fails with `cannot cache function ... no locator available`. Don't make Python's folders writable to fix this, because anyone who broke into the website could then change the code that Python runs. Give numba and matplotlib a folder of their own instead:
 
 ```bash
-    cd /opt/Python-${PYTHONV}/lib/python${PYTHON_MINORV}/site-packages/
-    find ./ -name __pycache__ -exec chmod 777 {} \;
+    sudo install -d -o www-data -g www-data -m 750 /var/cache/gear /var/cache/gear/numba /var/cache/gear/matplotlib
 ```
+
+`NUMBA_CACHE_DIR` and `MPLCONFIGDIR` point to it. They are set in three places: [Apache](./apache.md#cache-folders), the [RabbitMQ consumers](../services/rabbitmq_consumers.md#installing-services) and `systemd/spatial-panel.service`.
 
 kaleido (Plotly image export) also needs a Chromium that the Apache user can run. Installing the package is not enough; see [Plotly image export](./plotly_image_export.md).
 

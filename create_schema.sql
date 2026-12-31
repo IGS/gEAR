@@ -45,10 +45,9 @@ CREATE TABLE guser (
 ) ENGINE=INNODB;
 
 -- password is a hashlib md5 hexdigest
+-- '-1' never matches a password hash, so nobody can sign in to this account
 INSERT INTO guser (id, user_name, email, institution, pass, updates_wanted, is_admin)
-       VALUES (0, 'gEAR admin', 'admin@localhost', 'UMaryland', 'fcdf1dc2c1ef7dec3dbb1a6e2c5e3c8a', 0, 1);
-INSERT INTO guser (email, user_name, institution, pass, updates_wanted, is_admin)
-       VALUES('jorvis@gmail.com', 'Joshua Orvis', 'IGS', 'e81e78d854d86edc38ba45c443662aee', 0, 1);
+       VALUES (0, 'gEAR admin', 'admin@localhost', 'UMaryland', '-1', 0, 1);
 
 -- Group is a reserved word, so we get gEAR Group (ggroup)
 --  Lab groups: the creator manages the group, others join with its join_code (lib/gear/groups.py),
@@ -416,10 +415,6 @@ CREATE TABLE layout (
 
 -- Adding this here so we miss a chicken/egg problem, since both reference each other
 ALTER TABLE guser ADD CONSTRAINT FOREIGN KEY fk_guser_layout(layout_id) REFERENCES layout(id) ON DELETE CASCADE;
-
-INSERT INTO layout VALUES (0, 0, NULL, "Hearing (default)", 1);
-INSERT INTO layout VALUES (10000, 0, NULL, "Brain development (default)", 0);
-INSERT INTO layout VALUES (10001, 0, NULL, "Huntingtons disease (default)", 0);
 
 /* Soom to delete */
 CREATE TABLE layout_members (

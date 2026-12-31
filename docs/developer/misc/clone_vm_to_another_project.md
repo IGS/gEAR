@@ -8,6 +8,8 @@ To clone a VM across GCP projects, the best practice for a "golden VM" pattern i
 
 Creating a Custom Image captures the boot disk state and allows you to spin up multiple identical instances across projects.
 
+**Before making the image:** it copies everything on the boot disk, including `gear.ini`, SSH keys, tokens and the database. Remove those from the template VM first, and create new ones on each copy. Never make an image from a server that may have been compromised. To build a server from nothing instead, see [New server setup](../setup/new_server.md).
+
 ### Common values
 
 SOURCE_ZONE=us-east1-b
@@ -58,6 +60,8 @@ gcloud projects add-iam-policy-binding SOURCE_PROJECT_ID \
 
 ### 4. Create the New VM in the Target Project
 
+Use a [service account with limited access](../setup/new_server.md#service-account-with-limited-access) in the target project. Without `--service-account`, the VM uses the project's default account, which often has far more access than gEAR needs.
+
 Reference the image in the source project using its full resource path (`projects/SOURCE_PROJECT_ID/global/images/IMAGE_NAME`):
 
 ```bash
@@ -65,6 +69,8 @@ gcloud compute instances create cloned-vm-instance \
     --project=TARGET_PROJECT_ID \
     --zone=TARGET_ZONE \
     --machine-type=MACHINE_TYPE \
+    --service-account=LIMITED_SERVICE_ACCOUNT \
+    --scopes=cloud-platform \
     --image=projects/SOURCE_PROJECT_ID/global/images/golden-vm-image
 
 ```

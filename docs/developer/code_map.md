@@ -12,6 +12,7 @@ Related pages: [API reference](./api_reference.md), [upload pipeline](./upload_p
 | `www/` | Apache web root: HTML pages, `js/`, `css/`, `include/` partials, `cgi/`, `api/` (Flask), `plugins/` |
 | `listeners/` | RabbitMQ consumer daemons and their Dockerfiles |
 | `services/` | Separate services: `projectr/`, `spatial/`, `nemoanalytics-import-builder/` |
+| `apache/` | Apache site config for servers. See [Apache setup](./setup/apache.md) |
 | `systemd/` | Unit files for the consumers and the spatial Panel server |
 | `docker/` | Docker and Compose files for local/dev deployments, Apache config, sample SQL dumps |
 | `bin/` | Maintenance, loader and one-off migration scripts |

@@ -49,7 +49,6 @@ A few settings come from environment variables, not `gear.ini`:
 | `ENVIRONMENT` | `lib/gear/trackhub.py`, `www/api/resources/{gosling_spec,spatialpanel,track_hub}.py`, `www/cgi/finalize_uploaded_expression_dataset.cgi` | `development` changes the URL/host handling for local Docker. Set in `docker/docker-compose.yml.template` |
 | `DEBUG` | `www/api/api.py`, `services/projectr/main.py` | Flask debug mode |
 | `PORT` | `services/projectr/main.py` | Cloud Run listen port (default 8080) |
-| `GITHUB_ACCESS_TOKEN` | `www/cgi/create_github_issue.cgi` | Token used to open GitHub issues |
 | `GEAR_STATS_ALLOWED_ORIGIN` | `www/cgi/stats.cgi` | Optional CORS origin. The GA4 property ID is hard-coded in that file |
 
 The standalone Cloud Run service (`services/projectr/`) does not read `gear.ini`.
@@ -88,7 +87,7 @@ MySQL/MariaDB connection. See [MySQL setup](./setup/mysql.md).
 
 | Key | Meaning | Example | Read by |
 |---|---|---|---|
-| `access_token` | API access token for the user to create github issues under | `abc123` | `www/cgi/create_github_issue.cgi` |
+| `access_token` | Token the contact form uses to open GitHub issues. Use a fine-grained token limited to the repositories that receive them, with **Issues: Read and write** | `abc123` | `www/cgi/create_github_issue.cgi` |
 
 ### `[content]`
 
@@ -235,4 +234,4 @@ See the [Cache busting guide](./misc/cache_busting_guide.md) for details.
 
 ---
 
-Last updated: September 2026
+Last updated: December 2026

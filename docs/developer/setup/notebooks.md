@@ -115,6 +115,12 @@ hub.umgear.org  ->  same public IP as umgear.org
 
 ### Apache
 
+Get a certificate for the hub's hostname. This uses the port 80 site from [the Apache setup](./apache.md#turn-on-the-site):
+
+```bash
+sudo certbot certonly --webroot -w /var/lib/letsencrypt/webroot -d hub.umgear.org --deploy-hook "systemctl reload apache2"
+```
+
 Create `/etc/apache2/sites-available/hub-ssl.conf`, adjusting the hostname and certificate paths:
 
 ```apache
@@ -122,8 +128,8 @@ Create `/etc/apache2/sites-available/hub-ssl.conf`, adjusting the hostname and c
   ServerName hub.umgear.org
 
   SSLEngine on
-  SSLCertificateFile /etc/apache2/ssl_umgear/umgear_ca_bundle.crt
-  SSLCertificateKeyFile /etc/apache2/ssl_umgear/server.key
+  SSLCertificateFile /etc/letsencrypt/live/hub.umgear.org/fullchain.pem
+  SSLCertificateKeyFile /etc/letsencrypt/live/hub.umgear.org/privkey.pem
 
   ProxyPreserveHost On
   ProxyRequests Off

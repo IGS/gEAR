@@ -167,5 +167,5 @@ When adding or updating documentation:
 
 ---
 
-**Last Updated**: September 2026
+**Last Updated**: December 2026
 **Maintainer**: @adkinsrs maintains infrastructure documentation

@@ -65,33 +65,36 @@ cloud_run_enabled = 1
 ;; 0 - disable RabbitMQ, 1 - enable. Disabling could lead to potential server crashes if many jobs are run simultaneously
 queue_enabled = 0
 queue_host = localhost
+;; Google sign-in for Cloud Run; use 0 when projectR runs on this server
+auth_enabled = 1
 ```
 
 The upload consumers read `queue_enabled` / `queue_host` from `[dataset_uploader]`. The Spatial Panel service has no `gear.ini` section; see [spatial.md](./spatial.md#configuration).
 
 ## Deployment Options
 
-### Option 1: Cloud Run (Recommended for Production)
+### Option 1: Cloud Run
 
 - Deploy ProjectR as Cloud Run service
 - No local R installation needed
 - Auto-scaling
 - RabbitMQ is recommended (see Option 2 for configuration option)
-- Configuration: `cloud_run_enabled = 1`
+- The VM's service account needs permission to call the Cloud Run service (`roles/run.invoker`)
+- Configuration: `cloud_run_enabled = 1`, `auth_enabled = 1`
 
-### Option 2: Local with RabbitMQ (Development)
+### Option 2: Local with RabbitMQ
 
 - Run ProjectR consumers via systemd
 - Requires local R installation
-- Good for development/testing
-- Configuration: `queue_enabled = 1`
+- Good when the server has enough memory for the projections, and for development
+- Configuration: `cloud_run_enabled = 0`, `queue_enabled = 1`, `auth_enabled = 0`
 
 ### Option 3: In-Process (Quick Testing)
 
 - Run ProjectR directly in Apache process
 - Simple but blocks request thread
 - Only for testing
-- Configuration: `cloud run enabled = 0; queue_enabled = 0`
+- Configuration: `cloud_run_enabled = 0`, `queue_enabled = 0`, `auth_enabled = 0`
 
 ## Quick Start
 

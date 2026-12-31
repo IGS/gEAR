@@ -14,9 +14,9 @@ This directory contains guides for setting up and configuring a gEAR server inst
 ### Component Setup
 
 - **[MySQL Database](./mysql.md)** - MySQL installation and configuration
-- **[Apache Web Server](./apache.md)** - Apache setup with mod_wsgi
+- **[Apache Web Server](./apache.md)** - Apache setup with HTTPS and mod_wsgi
 - **[Python Environment](./python.md)** - Python packages and dependencies
-- **[Plotly Image Export](./plotly_image_export.md)** - Chromium for kaleido, used by "Download image" and display thumbnails
+- **[Plotly Image Export](./plotly_image_export.md)** - Chrome for kaleido, used by "Download image" and display thumbnails
 - **[R and rpy2](./r_rpy2.md)** - R installation for ProjectR (if running locally)
 - **[RabbitMQ](./rabbitmq.md)** - Message broker for async job processing
 
@@ -32,19 +32,18 @@ This directory contains guides for setting up and configuring a gEAR server inst
 For a new server installation:
 
 1. Start with [New Server Setup](./new_server.md)
-2. Follow the component guides in order:
-   - MySQL → Python → Apache → RabbitMQ (optional) → R (optional)
-3. Configure `gear.ini` from template
-4. Set up systemd services for background workers
-5. Load annotation data and test datasets
+2. It links to the component guides in the order they need to be done:
+   - MySQL and `gear.ini` → Python → R (optional) → RabbitMQ and its workers (optional) → Apache → spatial viewer → image export
+3. Fill in the rest of `gear.ini` and `www/site_domain_prefs.json` (see [configuration.md](../configuration.md))
+4. Load annotation data and test datasets
 
 ## System Requirements
 
 ### Minimum Requirements
 
-- **OS**: Ubuntu 22.04 LTS (recommended)
+- **OS**: Ubuntu 24.04 LTS (recommended)
 - **CPU**: 2 vCPUs (4+ recommended for production)
-- **RAM**: 16GB (48GB+ recommended for production)
+- **RAM**: 16GB (32GB+ to run projectR and the upload workers on the same server)
 - **Storage**: 100GB+ SSD
 
 ### Recommended for Production
@@ -57,11 +56,13 @@ For a new server installation:
 
 - `gear.ini.template` - Main configuration template (see [configuration.md](../configuration.md))
 - `docker/gear.ini.docker.template` - Docker-specific configuration
+- `apache/gear.conf`, `apache/gear-http.conf` - Apache site (see [apache.md](./apache.md))
+- `systemd/` - Background services (see [systemd.md](./systemd.md))
 - `create_schema.sql` - Database schema
 
 ## Data Directories
 
-After setup, ensure these directories exist and have proper permissions:
+After setup, these directories must exist and be writable by the `www-data` group. See [Data folders](./new_server.md#data-folders) for the commands; don't use `chmod 777`.
 
 ```
 www/
@@ -70,6 +71,9 @@ www/
 ├── analyses/           # Analysis results
 ├── carts/              # Gene lists
 ├── projections/        # ProjectR results
+├── datasets_epigenetic/   # Track hub files
+├── datasets_uploaded/     # Original uploaded files
+├── contact_screenshots/   # Contact form attachments
 ├── uploads/files/      # Upload staging area
 ├── cache/spatial_panel/   # Spatial Panel CSV/image cache
 └── img/dataset_previews/  # Dataset preview images
@@ -79,7 +83,7 @@ www/
 
 ### Apache won't start
 
-- Check Apache error logs: `/var/log/apache2/error.log`
+- Check Apache error logs: `/var/log/apache2/gear_error.log` and `/var/log/apache2/error.log`
 - Verify mod_wsgi is installed: `apache2ctl -M | grep wsgi`
 - Check gear.ini permissions and syntax
 
@@ -105,26 +109,11 @@ www/
 
 ### Data Transfer
 
-Transfer these directories from old to new instance:
-
-```bash
-$HOME/git/gEAR/www/datasets
-$HOME/git/gEAR/www/analyses
-```
+See [Data transfer](./new_server.md#data-transfer) for the folders to copy.
 
 ### Database Migration
 
-1. Export database from old instance:
-
-   ```bash
-   mysqldump -u root -p gear_portal > gear_backup.sql
-   ```
-
-2. Import on new instance:
-
-   ```bash
-   mysql -u root -p gear_portal < gear_backup.sql
-   ```
+See [Restoring a copy from another server](./mysql.md#restoring-a-copy-from-another-server). It includes clearing the old sign-ins and password reset links.
 
 ## Docker Alternative
 
@@ -141,7 +130,7 @@ For development, strongly recommended to use Docker instead of a full server set
 - Update system packages: `sudo apt update && sudo apt upgrade`
 - Monitor disk space (datasets can grow large)
 - Review Apache/MySQL logs for errors
-- Backup database regularly
+- Backup database regularly, and check that disk snapshots are being made (see [Daily snapshots](./new_server.md#daily-snapshots))
 
 ### Updating gEAR
 

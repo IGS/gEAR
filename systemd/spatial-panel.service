@@ -1,15 +1,26 @@
 [Unit]
-Description="Panel app deployment to display spatial transcriptomics plots"
+Description=Panel app deployment to display spatial transcriptomics plots
 Documentation=https://github.com/IGS/gEAR/blob/main/docs/developer/services/spatial.md https://github.com/IGS/gEAR/blob/main/docs/developer/setup/new_server.md
+After=network.target
 
 [Service]
 Type=simple
-Environment=APACHE_STARTED_BY_SYSTEMD=true
+# Never run as root, and listen only on this machine: Apache proxies /panel to it.
+User=www-data
+Group=www-data
+WorkingDirectory=<gear_root>/services/spatial
+Environment=HOME=/var/cache/gear
 Environment=BOKEH_RESOURCES=cdn
 Environment=PYTHONPATH=<gear_root>/services/spatial
-ExecStart=/opt/Python-3.14.4/bin/panel serve <gear_root>/services/spatial/panel_app.py <gear_root>/services/spatial/panel_app_expanded.py --plugins=download_plugin --address=0.0.0.0 --port=5006 --num-procs=4 --allow-websocket-origin="<domain url>" --global-loading-spinner
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=NUMBA_CACHE_DIR=/var/cache/gear/numba
+Environment=MPLCONFIGDIR=/var/cache/gear/matplotlib
+# <domain> is the portal's host name only, without https://
+ExecStart=/opt/bin/python3 -m panel serve panel_app.py panel_app_expanded.py --plugins=download_plugin --address=127.0.0.1 --port=5006 --num-procs=4 --global-loading-spinner --use-xheaders --allow-websocket-origin=<domain>
 KillMode=mixed
 PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full
 Restart=always
 RestartSec=2s
 

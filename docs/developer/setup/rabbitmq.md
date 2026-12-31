@@ -2,30 +2,55 @@
 
 RabbitMQ is needed to act as a message broker, so that some of the load is taken off of the Flask instance when performing API requests.  In particular, this is relevant to the projectR API calls, where some of the dataset operations can be memory-intensive. By putting this responsibility outside of the Apache worker, we can hopefully prevent Apache from crashing, and better control the load of memory-intensive requests
 
-To install RabbitMQ on your server, run the script here (and be sure to click the tab on this page for your specific OS version):
+## Installation
 
-https://www.rabbitmq.com/docs/install-debian#apt-quick-start-cloudsmith
+Ubuntu's own package works, and gets security updates along with the rest of the system:
 
-Test installation worked by checking `which rabbitmq-server`
+```bash
+sudo apt install rabbitmq-server
+```
+
+These settings make it accept connections only from this server, and keep it from handing a long job to a second worker after 30 minutes (see [Preventing runaway memory](#preventing-runaway-memory)). Run this once:
+
+```bash
+sudo tee -a /etc/rabbitmq/rabbitmq.conf <<'EOF'
+listeners.tcp.1 = 127.0.0.1:5672
+consumer_timeout = 43200000
+EOF
+sudo systemctl restart rabbitmq-server
+```
+
+Check it. Expect `{ok,43200000}` and `127.0.0.1:5672`:
+
+```bash
+sudo rabbitmqctl eval 'application:get_env(rabbit, consumer_timeout).'
+sudo ss -ltnp | grep 5672
+```
+
+RabbitMQ also listens on ports 25672 and 4369 for its own use. Block them from outside with the firewall. gEAR connects with RabbitMQ's default `guest` account, so port 5672 should never be reachable from outside either.
 
 ## Using the messaging broker
 
 There is a module at `<root>/lib/gearqueue.py` that contains a class to connect to the RabbitMQ messaging broker. This script uses a python module called "pika" under the hood.
 
-## Creating a log file to view RabbitMQ logs
+## Creating the log folder
 
-As root, I would create a file in `/var/log/gEAR_queue` named `<service>.log` where `<service>` is the name of the RabbitMQ consumer service (i.e. projectr). The `/var/log/gEAR_queue` directory is owned by www-data:www-data with 750 permissions and the service log file within should be 644 permissions.
+Each consumer writes to `/var/log/gEAR_queue/<queue_name>.log`. The folder must exist and belong to `www-data`, which the consumers run as:
+
+```bash
+sudo install -d -o www-data -g www-data -m 750 /var/log/gEAR_queue
+```
 
 ## Running a particular consumer
 
-NOTE: This is automatically handled in the projectr_consumer system.d service file
+The systemd services do this for you. See [Installing Services](../services/rabbitmq_consumers.md#installing-services).
 
-First, make sure a directory is present under /var/log/gEAR_queue (you may have to create this as root). If you are not going to run the consumer listener as root, ensure the user has the same group-write privileges as the directory.
+To run one by hand, for example to debug it, use the `www-data` account. Never run a consumer as root: a mistake in the code, or a harmful upload, would then have full control of the server. The scripts are in `<root>/listeners/`:
 
-The consumer scripts are stored at `<root>/listeners/<files>`.  Let it run in the background (preferably with `nohup`)
-
-Example script, run by root:
-`sudo nohup /opt/bin/python3 ./listeners/projectr_consumer.py >>/var/log/gEAR_queue/projectr.log 1>/dev/null 2>>/var/log/gEAR_queue/projectr.log`
+```bash
+sudo -u www-data env NUMBA_CACHE_DIR=/var/cache/gear/numba MPLCONFIGDIR=/var/cache/gear/matplotlib \
+    /opt/bin/python3 ./listeners/projectr_consumer.py
+```
 
 Executing a script multiple times will spawn off more workers.
 
@@ -66,15 +91,7 @@ worker while the first is still processing it — neither knows about the other,
 and each successive redelivery adds its own full memory footprint on top of the others still in
 flight. This has been observed in practice with large Seurat/RDS conversions (which can easily run
 past 30 minutes): memory climbing in a staircase pattern as a second, then third worker picks up
-the same job. **Set this explicitly** — create the file if it doesn't already exist:
-
-```bash
-sudo tee -a /etc/rabbitmq/rabbitmq.conf <<'EOF'
-consumer_timeout = 43200000
-EOF
-sudo systemctl restart rabbitmq-server
-```
-
+the same job. This is why `consumer_timeout` is set to 43200000 milliseconds under [Installation](#installation)
 (12 hours, comfortably above any realistic job duration; adjust down once real run durations are
 known.) Confirm it took effect with
 `sudo rabbitmqctl eval 'application:get_env(rabbit, consumer_timeout).'`. The per-job locks above
@@ -152,6 +169,11 @@ slice unit and reload before (or alongside) the per-service drop-ins:
 
 ```bash
 sudo cp systemd/gear-consumers.slice /etc/systemd/system/
+
+# Limits for this server. This example suits a 32 GB VM.
+sudo mkdir -p /etc/systemd/system/gear-consumers.slice.d
+printf '[Slice]\nMemoryHigh=18G\nMemoryMax=20G\n' | sudo tee /etc/systemd/system/gear-consumers.slice.d/size.conf
+
 sudo systemctl daemon-reload
 # Workers only move into the slice when they start, so restart them all
 sudo systemctl restart gear-consumers.target
@@ -160,7 +182,9 @@ systemctl show gear-consumers.slice -p MemoryHigh -p MemoryMax
 
 The `MemoryHigh=44G`/`MemoryMax=48G` in the checked-in unit are illustrative starting points for a
 61GB VM (leaving headroom for Apache/MySQL/OS) — verify against the real non-consumer baseline
-usage on the actual VM and adjust; not a final answer. Confirm it's active and grouping workers with
+usage on the actual VM and adjust; not a final answer. Put your own limits in the drop-in file above
+rather than editing the unit, so that copying in a newer unit doesn't undo them. With a low limit, a
+large Seurat upload can fail: a 3GB file needs about 22GB. Confirm it's active and grouping workers with
 `systemctl status gear-consumers.slice` and `systemd-cgtop`.
 
 ## Troubleshooting

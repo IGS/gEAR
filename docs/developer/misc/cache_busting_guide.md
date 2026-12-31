@@ -89,7 +89,7 @@ To cover them, Apache sends `Cache-Control: no-cache` for every `.js`, `.css` an
 - `?v=<cache_version>` makes entry scripts and page CSS load fresh right after a deploy.
 - `Cache-Control: no-cache` makes every other static file get revalidated, so imported modules are never stale.
 
-The header is set in `docker/umgear.conf` for the Docker image. Other servers need the same block in their https site, `umgear-ssl.conf` (see [Apache setup](../setup/apache.md#cache-control-for-static-js-css-and-json)). Check it with `curl -sI <site>/js/classes/tilegrid.js | grep -i cache-control`.
+The header is set in `docker/umgear.conf` for the Docker image and in `apache/gear.conf` for servers (see [Apache setup](../setup/apache.md#cache-control-for-static-js-css-and-json)). Check it with `curl -sI <site>/js/classes/tilegrid.js | grep -i cache-control`.
 
 Code that fetches static JSON at runtime can ask for the same behavior per request with `fetch(url, { cache: "no-cache" })`, as `www/js/helpers/plot-types.js` does for `/plot_types.json`.
 

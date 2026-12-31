@@ -1,5 +1,7 @@
 # ProjectR Container service
 
+This page covers running projectR on Google Cloud Run. To run it on the gEAR server itself, see [Running projectR on this server](../setup/r_rpy2.md#running-projectr-on-this-server).
+
 This directory is meant to house the code to run projectR inside of a container. This container can then be deployed to a Google Cloud service, such as Google Cloud Run
 
 Details - https://cloud.google.com/run/docs/quickstarts/build-and-deploy/deploy-python-service
@@ -30,7 +32,7 @@ Navigate to https://console.cloud.google.com/run?enableapi=true&_ga=2.240046915.
 2. For "CPU Allocation and Pricing", leave as "CPU is only allocated during request processing".
 3. For "Autoscaling", leave as is.
 4. For Ingress, leave as "Allow all traffic"
-5. For Authentication, leave as "Require authentication". The gEAR VMs have Google Auth support with IAM credentials baked in, so code should work
+5. For Authentication, leave as "Require authentication". gEAR signs in with the service account of the VM it runs on. A new server's account has no access by default, so grant it the "Cloud Run Invoker" role (`roles/run.invoker`) on this service
   a. There is a "projectr-service-staging" endpoint that has reduced capacity that is set up for public authentication. This can be used by local (Docker) setups.
 6. Click "Container, Connections, Security" dropdown.  Each of those are their own separate tab
 7. Change memory to 16Gb.  Unfortunately this means we need to set 4 CPUs as well. Most projectR runs should never hit 16Gb due to chunking the file, but it's possible.

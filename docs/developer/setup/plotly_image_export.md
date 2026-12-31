@@ -17,7 +17,7 @@ When any of these is missing, "Download image" on a Plotly tile fails with an HT
 
 ## Server setup
 
-These steps are written for Ubuntu (the Chromium install was tested on 22.04). They assume Python is installed at `/opt/Python-${PYTHONV}` as described in [the Python setup](./python.md).
+These steps are written for Ubuntu 24.04. They assume Python is installed at `/opt/Python-${PYTHONV}` as described in [the Python setup](./python.md).
 
 ```bash
 export PYTHONV=3.14.4
@@ -36,37 +36,42 @@ Keep the version in step with `docker/requirements.txt`.
 
 ### 2. Install Chrome in a shared location
 
-plotly includes a command, `plotly_get_chrome`, that downloads a build of Chrome (Chrome for Testing) that kaleido is tested with. By default it installs into the home directory of the user who runs it (with `sudo`, under `/root/.local/share/`), which the Apache user cannot see. So give it a shared directory with `--path`, and link the browser into `/usr/bin`:
+plotly includes a command, `plotly_get_chrome`, that downloads a build of Chrome (Chrome for Testing) that kaleido is tested with. By default it installs into the home directory of the user who runs it (with `sudo`, under `/root/.local/share/`), which the Apache user cannot see. So give it a shared directory with `--path`, and add a small start script in `/usr/bin`:
 
 ```bash
 sudo mkdir -p /opt/chrome
 sudo /opt/Python-${PYTHONV}/bin/plotly_get_chrome -y --path /opt/chrome   # prints the Chrome path
-sudo ln -sf /opt/chrome/chrome-linux64/chrome /usr/bin/google-chrome
-sudo chmod -R a+rX /opt/chrome
+sudo chown -R root:root /opt/chrome
+sudo chmod -R a+rX,go-w /opt/chrome
+
+sudo install -d -o www-data -g www-data -m 750 /var/cache/gear /var/cache/gear/chrome
+sudo rm -f /usr/bin/google-chrome
+sudo tee /usr/bin/google-chrome <<'EOF'
+#!/bin/sh
+if [ ! -w "${HOME:-/nonexistent}" ]; then
+  export XDG_CONFIG_HOME=/var/cache/gear/chrome XDG_CACHE_HOME=/var/cache/gear/chrome
+fi
+exec /opt/chrome/chrome-linux64/chrome "$@"
+EOF
+sudo chmod 755 /usr/bin/google-chrome
 ```
 
-If the printed path differs from `/opt/chrome/chrome-linux64/chrome`, use the printed one in the `ln` command. `/usr/bin/google-chrome` is one of the paths kaleido searches, so the link works no matter which user or `PATH` Apache runs with.
+Chrome doesn't start unless it can write its settings somewhere, and `www-data` can't write to its own home folder (`/var/www`). The script gives it a folder in that case. `/usr/bin/google-chrome` is one of the paths kaleido searches, so it is found no matter which user or `PATH` Apache runs with. If the printed path differs from `/opt/chrome/chrome-linux64/chrome`, use the printed one in the script.
 
-Chrome also needs system libraries that a server usually does not have. List the missing ones:
+Chrome also needs system libraries and fonts that a server usually does not have. On Ubuntu 24.04:
+
+```bash
+sudo apt-get update
+sudo apt-get install fonts-liberation libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libxkbcommon0 \
+  libatspi2.0-0t64 libgbm1 libasound2t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2
+```
+
+On Ubuntu 22.04, leave out the `t64` suffixes. Then check that nothing is missing. This should print nothing:
 
 ```bash
 ldd /opt/chrome/chrome-linux64/chrome | grep "not found"
 ```
-
-Then install the packages that provide them. On Ubuntu 22.04 these were:
-
-```bash
-sudo apt-get update
-sudo apt-get install libatk1.0-0 libatk-bridge2.0-0 libcups2 libxkbcommon0 libatspi2.0-0 libgbm1 libasound2
-```
-
-On Ubuntu 24.04, several packages have a `t64` suffix:
-
-```bash
-sudo apt-get install libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libxkbcommon0 libatspi2.0-0t64 libgbm1 libasound2t64
-```
-
-Run the `ldd` command again until it prints nothing. If it lists a library not covered here, `apt-file search <library>.so` finds the package. Then check that Chrome starts as the Apache user. It should print `<html><head></head><body><p>ok</p></body></html>`:
+ If it lists a library not covered here, `apt-file search <library>.so` finds the package. Then check that Chrome starts as the Apache user. It should print `<html><head></head><body><p>ok</p></body></html>`:
 
 ```bash
 sudo -u www-data HOME=/var/www /usr/bin/google-chrome --headless --no-sandbox --disable-gpu \
@@ -146,13 +151,13 @@ See [Docker](./docker.md) for the build steps.
 
 ## Troubleshooting
 
-The traceback for a failed download is in the Apache error log (`/var/log/apache2/error.log`, or the site's own error log, e.g. `ssl_umgear_error.log`). Match its last line:
+The traceback for a failed download is in the Apache error log (`/var/log/apache2/error.log`, or the site's own error log, e.g. `gear_error.log`). Match its last line:
 
 | Error | Cause | Fix |
 | --- | --- | --- |
 | `ValueError: Image export using the "kaleido" engine requires the Kaleido package` | kaleido is not installed, or Apache was not restarted after installing it | [Step 1](#1-install-kaleido), then restart Apache |
 | `ChromeNotFoundError` | No browser kaleido can find. Usually Chrome was installed with `plotly_get_chrome` without `--path`, into another user's home directory | [Step 2](#2-install-chrome-in-a-shared-location) |
-| `BrowserFailedError: ... close immediately ...`, and the shell check in step 5 also fails | The browser cannot start: usually missing system libraries | Run `ldd` on the browser and install what is missing; then run it by hand as `www-data` with `--headless` (see [step 2](#2-install-chrome-in-a-shared-location)) to see its error |
+| `BrowserFailedError: ... close immediately ...`, and the shell check in step 5 also fails | The browser cannot start: usually missing system libraries, or no folder it can write its settings to | Run `ldd` on the browser and install what is missing. Check that `/usr/bin/google-chrome` is the script from step 2 and `/var/cache/gear/chrome` belongs to `www-data`. Then run it by hand as `www-data` with `--headless` (see [step 2](#2-install-chrome-in-a-shared-location)) to see its error |
 | `BrowserFailedError: ... close immediately ...`, but the shell check in step 5 passes | The API's `sys.executable` is not the gEAR Python | Make sure the server has the current `www/api/api.wsgi`; see [Why api.wsgi sets sys.executable](#why-apiwsgi-sets-sysexecutable) |
 | `BrowserFailedError` naming a browser you did not install in step 2 | kaleido picked a leftover browser | [Step 3](#3-check-which-browser-kaleido-uses) |
 

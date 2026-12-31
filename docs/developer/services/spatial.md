@@ -76,25 +76,30 @@ Delete a dataset's cache directory to force regeneration.
 
 ### Systemd (servers)
 
-`systemd/spatial-panel.service` runs:
+`systemd/spatial-panel.service` runs `panel_app.py` and `panel_app_expanded.py` as `www-data`, listening only on `127.0.0.1:5006`. Visitors reach it through Apache. Don't run it as root or on `0.0.0.0`.
 
-```
-/opt/Python-3.14.4/bin/panel serve <gear_root>/services/spatial/panel_app.py \
-    <gear_root>/services/spatial/panel_app_expanded.py \
-    --plugins=download_plugin --address=0.0.0.0 --port=5006 --num-procs=4 \
-    --allow-websocket-origin="<domain url>" --global-loading-spinner
-```
-
-with `PYTHONPATH=<gear_root>/services/spatial` and `BOKEH_RESOURCES=cdn`. Replace `<gear_root>` and `<domain url>` (and adjust the Python path) before installing:
+Install it from the gEAR root, with your portal's host name (without `https://`) as `DOMAIN`:
 
 ```bash
-sudo cp systemd/spatial-panel.service /etc/systemd/system/
-# edit placeholders in /etc/systemd/system/spatial-panel.service
+DOMAIN=portal.example.org
+
+sudo install -d -o www-data -g www-data -m 750 /var/cache/gear /var/cache/gear/numba /var/cache/gear/matplotlib
+sed "s|<gear_root>|$PWD|g; s|<domain>|$DOMAIN|g" systemd/spatial-panel.service | sudo tee /etc/systemd/system/spatial-panel.service > /dev/null
 sudo systemctl daemon-reload
 sudo systemctl enable --now spatial-panel.service
 ```
 
-The Python used must have the packages in `services/spatial/requirements.txt`. Apache must proxy `/panel` and `/panel/ws` to port 5006 (see `docker/umgear.conf` for the directives).
+It takes up to a minute to start. Then check it. Expect `200`, `www-data` and `127.0.0.1:5006`:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://$DOMAIN/panel/ws/panel_app
+ps -o user= -p "$(systemctl show -p MainPID --value spatial-panel)"
+sudo ss -ltnH 'sport = :5006' | awk '{print $4}'
+```
+
+`www-data` must be able to write to `www/cache/spatial_panel` (see [Data folders](../setup/new_server.md#data-folders)).
+
+The Python used must have the packages in `services/spatial/requirements.txt`. Apache must proxy `/panel` and `/panel/ws` to port 5006 (`apache/gear.conf` does this; see [Apache](../setup/apache.md)).
 
 ### Docker Compose
 
@@ -130,7 +135,7 @@ docker build -t adkinsrs/spatial_panel_app:latest .
 There is no Panel-specific section in `gear.ini`. Relevant settings:
 
 - The Panel URL is derived from the domain URL (`geardb._read_domain_url()`) plus `/panel/ws/<app>`. With `ENVIRONMENT=development`, the API uses `http://localhost:8080`.
-- `--allow-websocket-origin` in the systemd unit or Dockerfile must match the public domain.
+- `--allow-websocket-origin` in the systemd unit or Dockerfile must match the public host name.
 
 ## Loading Spatial Datasets
 
@@ -159,7 +164,7 @@ sudo journalctl -u spatial-panel.service -f
 docker compose logs panel -f            # Docker
 ```
 
-Health check: open `http://localhost:5006/panel_app` with no arguments; it should display "OK".
+Health check: open `https://<your domain>/panel/ws/panel_app` (`http://localhost:5006/panel_app` in Docker) with no arguments; it should display "OK".
 
 Common problems:
 
@@ -191,7 +196,7 @@ DATE=$(date +%Y-%m-%d) docker buildx bake --allow=fs.read=.. panel
 docker compose pull panel && docker compose up -d panel
 
 # Server: install into the Python used by the unit, then restart
-/opt/Python-3.14.4/bin/pip install -r services/spatial/requirements.txt
+/opt/bin/python3 -m pip install -r services/spatial/requirements.txt
 sudo systemctl restart spatial-panel.service
 ```
 

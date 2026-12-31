@@ -23,7 +23,7 @@ A machine-readable OpenAPI 3.0.3 description of every REST route and CGI script,
 `www/api/api.wsgi` puts its own directory on `sys.path` and exposes `from api import app as application` for mod_wsgi. The Apache config in [setup/apache.md](./setup/apache.md) mounts it at the `/api` prefix:
 
 ```
-WSGIDaemonProcess api user=www-data group=www-data processes=16 threads=2
+WSGIDaemonProcess api user=www-data group=www-data processes=8 threads=2
 WSGIScriptAlias /api /var/www/api/api.wsgi
 ```
 

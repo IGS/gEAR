@@ -126,11 +126,9 @@ When adding a new consumer, add its target to `Wants=` in `gear-consumers.target
 
    ```bash
    sudo apt install rabbitmq-server
-   sudo systemctl enable rabbitmq-server
-   sudo systemctl start rabbitmq-server
    ```
 
-   See also: [../setup/rabbitmq.md](../setup/rabbitmq.md)
+   Then change its settings as described in [RabbitMQ setup](../setup/rabbitmq.md#installation).
 
 2. **Python Dependencies**
 
@@ -172,7 +170,19 @@ sudo cp *-consumer@.service *-consumer.target gear-consumers.target gear-consume
 # interpreter path (/opt/bin/python3) in each *@.service file.
 sudo sed -i 's|<gear_root>|/path/to/gEAR|g' /etc/systemd/system/*-consumer@.service
 
-# Size MemoryHigh/MemoryMax in gear-consumers.slice for the VM (see ../setup/rabbitmq.md).
+# Give numba and matplotlib a folder they can write to. Without it, some workers crash
+# with "cannot cache function ... no locator available".
+sudo install -d -o www-data -g www-data -m 750 /var/cache/gear /var/cache/gear/numba /var/cache/gear/matplotlib
+for s in anndata-upload gosling-upload projectr spatial-upload; do
+  sudo mkdir -p /etc/systemd/system/$s-consumer@.service.d
+  printf '[Service]\nEnvironment=NUMBA_CACHE_DIR=/var/cache/gear/numba\nEnvironment=MPLCONFIGDIR=/var/cache/gear/matplotlib\n' |
+    sudo tee /etc/systemd/system/$s-consumer@.service.d/cache.conf
+done
+
+# Set the workers' total memory limit for this server. The default is 48 GB; this example
+# suits a 32 GB VM (see ../setup/rabbitmq.md).
+sudo mkdir -p /etc/systemd/system/gear-consumers.slice.d
+printf '[Slice]\nMemoryHigh=18G\nMemoryMax=20G\n' | sudo tee /etc/systemd/system/gear-consumers.slice.d/size.conf
 
 sudo systemctl daemon-reload
 
@@ -182,7 +192,13 @@ sudo systemctl enable gear-consumers.target
 sudo systemctl start gear-consumers.target
 ```
 
-The log directory `/var/log/gEAR_queue/` must exist and be writable by `www-data` before the workers start. See [RabbitMQ setup](../setup/rabbitmq.md).
+The log directory `/var/log/gEAR_queue/` must exist and be writable by `www-data` before the workers start. See [RabbitMQ setup](../setup/rabbitmq.md#creating-the-log-folder). `www-data` must also be able to read `gear.ini`; if it can't, the workers fail with `KeyError: 'dataset_uploader'`.
+
+After about 30 seconds, each queue should have as many consumers as shown in the [Queue Summary](#queue-summary):
+
+```bash
+sudo rabbitmqctl list_queues name consumers
+```
 
 ## Starting and Stopping
 
@@ -350,7 +366,7 @@ What each kind of change needs:
 | Change memory limits in `gear-consumers.slice` | Copy the file and `daemon-reload`. Check the limits with `systemctl show gear-consumers.slice -p MemoryHigh -p MemoryMax`. |
 | Change the `[Install]` section (`WantedBy=`) | Copy the files, `daemon-reload`, then `sudo systemctl reenable <unit>`. |
 
-Per-server memory overrides in drop-in directories (`/etc/systemd/system/<family>@.service.d/memory.conf`, see [RabbitMQ setup](../setup/rabbitmq.md#preventing-runaway-memory)) are separate files, so copying in new base unit files does not overwrite them.
+Per-server settings in drop-in directories (`cache.conf` and `memory.conf` in `/etc/systemd/system/<family>@.service.d/`, and `gear-consumers.slice.d/size.conf`; see [RabbitMQ setup](../setup/rabbitmq.md#preventing-runaway-memory)) are separate files, so copying in new base unit files does not overwrite them.
 
 #### Changing the user a consumer runs as
 
