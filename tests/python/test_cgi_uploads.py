@@ -218,6 +218,17 @@ class TestGetUploadsInProgress:
         (upload,) = run_cgi("get_uploads_in_progress.cgi", query={"session_id": session_id}).json()["uploads"]
         assert upload["status"] == "datafile uploaded" and upload["load_step"] == "process-dataset"
 
+    def test_failed_processing_is_listed_as_an_error(self, upload_session):
+        """#1400: resuming an upload whose processing failed lands on the error, where it can be retried."""
+        session_id, path = upload_session
+        share = path / "share5"
+        share.mkdir()
+        (share / "metadata.json").write_text(json.dumps({"dataset_uid": "DS-5", "dataset_type": "single-cell-rnaseq"}))
+        (share / "share5.rds").write_bytes(b"x")
+        (share / "status.json").write_text(json.dumps({"status": "error", "message": "Bad file"}))
+        (upload,) = run_cgi("get_uploads_in_progress.cgi", query={"session_id": session_id}).json()["uploads"]
+        assert upload["status"] == "error" and upload["load_step"] == "process-dataset"
+
     def test_no_upload_directory(self):
         body = run_cgi("get_uploads_in_progress.cgi", query={"session_id": "pytest-no-such-session"}).json()
         assert body == {"success": 1, "uploads": [], "message": ""}
@@ -234,6 +245,7 @@ class TestProcessUploadedExpressionDataset:
         **SPATIAL_FAKE,
         "gear.anndata_processor": FAKES_DIR / "uploads_processors.py",
         "gear.spatial_processor": FAKES_DIR / "uploads_processors.py",
+        "gearqueue": FAKES_DIR / "uploads_processors.py",  # used if the local gear.ini enables the queue
     }
 
     def run(self, upload_session, dataset_type, dataset_format="h5ad", spatial_format=None):
@@ -264,3 +276,5 @@ class TestProcessUploadedExpressionDataset:
         result, metadata = self.run(upload_session, "spatial", dataset_format="spatial", spatial_format="visium")
         assert result.json()["success"] == 1, result.stderr[-2000:]
         assert metadata["perform_primary_analysis"] is False
+        # Saved so the dataset's assay can be filled in from the platform (#390)
+        assert metadata["spatial_format"] == "visium"

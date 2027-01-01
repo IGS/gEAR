@@ -37,7 +37,7 @@ lib_path = os.path.abspath(os.path.join('..', '..', 'lib'))
 sys.path.append(lib_path)
 
 import geardb
-from gear.utils.fulltext import to_boolean_mode_query
+from gear.search.fulltext import to_boolean_mode_query
 
 def main():
     cnx = geardb.Connection()
@@ -81,6 +81,7 @@ def main():
         result['datasets'] = get_permalink_dataset(cursor, permalink_id)
         cursor.close()
         cnx.close()
+        mark_owned(result['datasets'], current_user_id)
         print(json.dumps(result))
         return
 
@@ -91,6 +92,7 @@ def main():
                 result['datasets'].extend(get_permalink_dataset(cursor, share_id))
         cursor.close()
         cnx.close()
+        mark_owned(result['datasets'], current_user_id)
         print(json.dumps(result))
         return
 
@@ -177,6 +179,16 @@ def main():
                  AND d.owner_id != %s
                 AND load_status = 'completed'
             """ + search_term_qry
+            # Shared with one of the user's groups (lib/gear/groups.py)
+            query_group = """
+              SELECT dgm.dataset_id as id
+              FROM dataset_group_membership dgm
+              JOIN user_group_membership ugm ON ugm.group_id = dgm.group_id
+              JOIN dataset d ON d.id = dgm.dataset_id
+              WHERE ugm.user_id = %s
+                AND d.marked_for_removal = 0
+                AND load_status = 'completed'
+            """ + search_term_qry
 
         else:
             raise Exception("Dataset list requested but scope ({0}) wasn't recognized.".format(scope));
@@ -221,6 +233,12 @@ def main():
             cursor.execute(query_public, qry_params)
             for row in cursor:
                 matching_dataset_ids.append(row[0])
+
+            # and those shared with the user's groups, which may also be public or shared
+            cursor.execute(query_group, qry_params)
+            for row in cursor:
+                if row[0] not in matching_dataset_ids:
+                    matching_dataset_ids.append(row[0])
 
         datasets_coll = geardb.DatasetCollection()
         result['datasets'].extend(
@@ -268,7 +286,23 @@ def main():
         datasets_sorted = sorted(result['datasets'], key=itemgetter('title'))
         result['datasets'] = datasets_sorted
 
+    mark_owned(result['datasets'], current_user_id)
     print(json.dumps(result))
+
+
+def mark_owned(datasets, user_id):
+    """
+    Set is_owner on each dataset for the logged-in user, so pages can offer owner-only actions
+    (such as sharing with groups). The server checks ownership again for those actions.
+    """
+    for ds in datasets:
+        owner_id = ds.get('owner_id') if isinstance(ds, dict) else getattr(ds, 'owner_id', None)
+        owned = user_id is not None and owner_id == user_id
+        if isinstance(ds, dict):
+            ds['is_owner'] = owned
+        else:
+            ds.is_owner = owned
+
 
 def get_default_layout(cursor, domain_label):
     """
@@ -298,69 +332,6 @@ def get_default_layout(cursor, domain_label):
     dsc.get_by_dataset_ids(ids=layout.dataset_ids(), get_links=True)
 
     return dsc.datasets
-
-def get_users_datasets(cursor, user_id):
-    """
-    Return summary dicts for all datasets owned by a user.
-
-    Datasets marked for removal are skipped.
-    """
-    qry = """
-       SELECT d.id, d.title, o.label, d.pubmed_id, d.geo_id, d.is_public, d.ldesc,
-       d.dtype, d.schematic_image, d.share_id, d.math_default,
-       d.marked_for_removal, d.date_added, d.load_status, d.plot_default,
-       IFNULL(GROUP_CONCAT(t.label), 'NULL') as tags, o.id
-         FROM dataset d
-              JOIN organism o ON d.organism_id=o.id
-              LEFT JOIN dataset_tag dt ON dt.dataset_id = IFNULL(d.id, 'NULL')
-              LEFT JOIN tag t ON t.id = IFNULL(dt.tag_id, 'NULL')
-        WHERE d.owner_id = %s
-        GROUP BY d.id, d.title, o.label, d.pubmed_id, d.geo_id, d.is_public, d.ldesc,
-        d.dtype, d.schematic_image, d.share_id, d.math_default,
-        d.marked_for_removal, d.date_added, d.load_status, d.plot_default, o.id
-    """
-    cursor.execute(qry, (user_id,))
-    datasets = list()
-
-    for row in cursor:
-        # skip datasets marked_for_removal
-        if row[11] == 1:
-            continue
-        else:
-            if row[5] == 1:
-                access_level = 'Public'
-            else:
-                access_level = 'Private'
-
-            date_added = row[12].isoformat()
-
-            if row[15] == 'NULL':
-                tag_list = None
-            else:
-                tag_list = row[15].replace(',', ', ')
-
-            datasets.append({
-                'dataset_id': row[0],
-                'title': row[1],
-                'organism': row[2],
-                'organism_id': row[16],
-                'pubmed_id': row[3],
-                'geo_id': row[4],
-                'access': access_level,
-                'ldesc': row[6],
-                'dtype': row[7],
-                'user_id': user_id,
-                'user_name': 'You',
-                'schematic_image': row[8],
-                'share_id': row[9],
-                'math_format': row[10],
-                'date_added': date_added,
-                'load_status': row[13],
-                'plot_format': row[14],
-                'tags': tag_list
-            })
-
-    return datasets
 
 def get_permalink_dataset(cursor, permalink_id):
     """

@@ -27,6 +27,7 @@ lib_path = os.path.abspath(os.path.join('..', '..', 'lib'))
 sys.path.append(lib_path)
 import geardb
 from gear.analysis import get_analysis, test_analysis_for_zarr
+from gear.expression_scale import analysis_expression_scale, save_figure, with_scale
 
 # this is needed so that we don't get TclError failures in the underlying modules
 matplotlib.use('Agg')
@@ -167,6 +168,16 @@ def main():
     # sc.settings.figdir = 'whateverpathyoulike' # scanpy issue #73
     os.chdir(os.path.dirname(dest_datafile_path))
 
+    # The violins show adata.X (use_raw=False); their y-axis names its scale (#1407)
+    expression_scale = analysis_expression_scale(ds.log_transformation, adata)
+    result["expression_scale"] = expression_scale
+
+    def save_violins(axs, group, suffix):
+        """Label and save the violins scanpy drew for one group, where save= would have put them."""
+        for ax in axs:
+            ax.set_ylabel(with_scale("expression", expression_scale))
+            save_figure(ax.figure, f"rank_genes_groups_{cluster_method}_{group}{suffix}")
+
     adata.X = sparse.csc_matrix(adata.X)
 
     """
@@ -182,13 +193,14 @@ def main():
 
     try:
         # Try 1.7.2 way first
-        ax = sc.pl.rank_genes_groups_violin(adata, groups=query_cluster, use_raw = False,
-                                            gene_symbols="gene_symbol", n_genes=n_genes, save="_comp_violin.png")
+        axs = sc.pl.rank_genes_groups_violin(adata, groups=query_cluster, use_raw = False,
+                                            gene_symbols="gene_symbol", n_genes=n_genes, show=False)
     except Exception:
         # Use gene names if that doesn't work
         gene_names = adata.var.loc[adata.uns["rank_genes_groups"]['names'][query_cluster]]["gene_symbol"][:n_genes].tolist()
-        ax = sc.pl.rank_genes_groups_violin(adata, groups=query_cluster, use_raw = False,
-                                            gene_symbols="gene_symbol", gene_names=gene_names, save="_comp_violin.png")
+        axs = sc.pl.rank_genes_groups_violin(adata, groups=query_cluster, use_raw = False,
+                                            gene_symbols="gene_symbol", gene_names=gene_names, show=False)
+    save_violins(axs, query_cluster, "_comp_violin")
 
     result["success"] = 1
     result["cluster_label"] = cluster_method
@@ -213,13 +225,14 @@ def main():
                                      gene_symbols='gene_symbol', n_genes=n_genes, save="_comp_ranked_rev.png")
 
         try:
-            ax = sc.pl.rank_genes_groups_violin(adata, groups=reference_cluster, use_raw = False,
-                                                gene_symbols="gene_symbol", n_genes=n_genes, save="_comp_violin_rev.png")
+            axs = sc.pl.rank_genes_groups_violin(adata, groups=reference_cluster, use_raw = False,
+                                                gene_symbols="gene_symbol", n_genes=n_genes, show=False)
         except Exception:
             gene_names = adata.var.loc[adata.uns["rank_genes_groups"]['names'][reference_cluster]]["gene_symbol"][:n_genes].tolist()
 
-            ax = sc.pl.rank_genes_groups_violin(adata, groups=reference_cluster, use_raw = False,
-                                                gene_symbols="gene_symbol", gene_names=gene_names, save="_comp_violin_rev.png")
+            axs = sc.pl.rank_genes_groups_violin(adata, groups=reference_cluster, use_raw = False,
+                                                gene_symbols="gene_symbol", gene_names=gene_names, show=False)
+        save_violins(axs, reference_cluster, "_comp_violin_rev")
 
     if not method == 'logreg':
         # Yuk.

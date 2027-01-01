@@ -23,7 +23,7 @@ A machine-readable OpenAPI 3.0.3 description of every REST route and CGI script,
 `www/api/api.wsgi` puts its own directory on `sys.path` and exposes `from api import app as application` for mod_wsgi. The Apache config in [setup/apache.md](./setup/apache.md) mounts it at the `/api` prefix:
 
 ```
-WSGIDaemonProcess api user=www-data group=www-data processes=16 threads=2
+WSGIDaemonProcess api user=www-data group=www-data processes=8 threads=2
 WSGIScriptAlias /api /var/www/api/api.wsgi
 ```
 
@@ -35,7 +35,7 @@ There is no token auth layer. Handlers identify the user by the gEAR session ID 
 
 | Source | Used by |
 |---|---|
-| Cookie `gear_session_id` (`request.cookies.get("gear_session_id")`) | Most resources: `PlotlyData`, `MGPlotlyData`, `TSNEData`, `MGTSNEData`, `SpatialScanpyData`, `H5ad`, `GeneSymbols`, `Aggregations`, `Analyses`, `Orthologs`, `ProjectR`, `TrackHubCopy`, `DatasetProcessingStatus` |
+| Cookie `gear_session_id` (`request.cookies.get("gear_session_id")`) | Most resources: `PlotlyData`, `MGPlotlyData`, `TSNEData`, `MGTSNEData`, `H5ad`, `GeneSymbols`, `Aggregations`, `Analyses`, `Orthologs`, `ProjectR`, `TrackHubCopy`, `DatasetProcessingStatus`, `UnifiedSearch` |
 | JSON body key `session_id` | `AvailableDisplayTypes`, `MGAvailableDisplayTypes` |
 | Form field `session_id` | `TopPCAGenes` |
 
@@ -44,8 +44,9 @@ Most read endpoints do not reject anonymous callers. They pass the session ID (p
 ### Response conventions
 
 - Most handlers return HTTP 200 with a `success` key: `1` means success, `2` means success with a warning in `message` (seen in `PlotlyData`, `MGPlotlyData`, `SvgData`), and `-1` or `0` means failure. Callers must check `success`, not only the HTTP status.
-- Some newer handlers set real HTTP status codes (`Orthologs`, `GoslingSpec`, `TrackHubCopy`, `DatasetProcessingStatus`, `DatasetDisplay`, `ProjectRStatus`).
+- Some newer handlers set real HTTP status codes (`Orthologs`, `GoslingSpec`, `TrackHubCopy`, `DatasetProcessingStatus`, `DatasetDisplay`, `ProjectRStatus`, `UnifiedSearch`).
 - `flask_restful.abort(...)` is used for 400, 403 and 404 in `resources/projectr.py`.
+- Never return `str(e)` from a catch-all `except Exception`: exception text from h5py, anndata, zarr or RabbitMQ can name server paths or hosts. Log it with `log_exception(context)` and return a fixed message such as `DATASET_LOAD_ERROR`. Only exceptions raised with a message written for the user (`PlotError`, `parse_color_bounds`' `ValueError`, `ProjectionError` in `projectr.py`, `MissingGeneSymbolsError` in `orthologs.py`) pass their text through. Keep request parameters out of the log context, so they cannot forge log lines.
 
 ### Shared helpers (`www/api/resources/common.py`)
 
@@ -58,6 +59,8 @@ Most read endpoints do not reject anonymous callers. They pass the session ID (p
 | `clip_expression_values(adata, min_clip, max_clip)` | Clips `adata.X`. Backs the `expression_min_clip` parameter. |
 | `parse_color_bounds(vmin, vmax, zero_is_unset=False)` | Converts user-defined colorscale bounds to floats (`None`/`""` means unset, and so does 0 with `zero_is_unset`, which the SVG endpoint uses). Raises `ValueError` with a user-facing message for non-numbers or `vmax <= vmin`. Used by the Plotly, multigene Plotly, tSNE/UMAP, SVG and spatial panel endpoints. |
 | `order_by_time_point(obs_df)` | Orders the `time_point` category by the `time_point_order` column, then drops that column. |
+| `log_exception(context)` | Prints `context` and the current exception's traceback to stderr (the Apache error log). Use it in an `except` block that returns a fixed message instead of `str(e)`. |
+| `DATASET_LOAD_ERROR` | `"Could not load this dataset."`, the message returned when a dataset or analysis fails to load for an unexpected reason. |
 | `ANNOTATION_BEDDB_UID`, `HIGLASS_URL` | Assembly-to-HiGlass-tileset map and HiGlass server base URL, used by `higlass.py`. |
 | `PROJECTIONS_BASE_DIR` | `www/projections`. |
 
@@ -65,7 +68,7 @@ All helpers normalize the `analysis` argument with `gear.analysis.normalize_anal
 
 ## Route summary
 
-`www/api/api.py` makes 24 `api.add_resource` calls (25 URL patterns, because `PlotlyData` has two). Paths are relative to the `/api` prefix. The Methods column lists the HTTP methods the Resource class defines.
+`www/api/api.py` makes 25 `api.add_resource` calls (26 URL patterns, because `PlotlyData` has two). Paths are relative to the `/api` prefix. The Methods column lists the HTTP methods the Resource class defines.
 
 | Route | Methods | Handler class | Module |
 |---|---|---|---|
@@ -77,7 +80,6 @@ All helpers normalize the `analysis` argument with `gear.analysis.normalize_anal
 | `/plot/<dataset_id>/mg_tsne` | POST | `MGTSNEData` | `resources/tsne_data.py` |
 | `/plot/<dataset_id>/gosling` | GET (POST, PUT, DELETE are stubs) | `GoslingSpec` | `resources/gosling_spec.py` |
 | `/plot/<dataset_id>/spatialpanel` | POST | `SpatialPanel` | `resources/spatialpanel.py` |
-| `/plot/<dataset_id>/spatial_scanpy` | POST | `SpatialScanpyData` | `resources/spatial_scanpy_data.py` |
 | `/higlass/genes/<gene_symbol>` | GET | `HiGlassGene` | `resources/higlass.py` |
 | `/projectr/<dataset_id>` | POST | `ProjectR` | `resources/projectr.py` |
 | `/projectr/<dataset_id>/output_file` | POST | `ProjectROutputFile` | `resources/projectr.py` |
@@ -92,14 +94,17 @@ All helpers normalize the `analysis` argument with `gear.analysis.normalize_anal
 | `/h5ad/<dataset_id>/genes` | GET | `GeneSymbols` | `resources/gene_symbols.py` |
 | `/import/trackhub/<share_uid>/copy` | POST | `TrackHubCopy` | `resources/track_hub.py` |
 | `/import/dataset/<share_uid>/status` | POST | `DatasetProcessingStatus` | `resources/dataset_processing.py` |
+| `/import/dataset/<share_uid>/reset` | POST | `DatasetUploadReset` | `resources/dataset_processing.py` |
+| `/import/dataset/<share_uid>/metadata` | GET | `DatasetUploadMetadata` | `resources/dataset_processing.py` |
 | `/analysis/plotTopGenesPCA` | POST | `TopPCAGenes` | `resources/top_pca_genes.py` |
 | `/displays/<display_id>` | GET | `DatasetDisplay` | `resources/dataset_display.py` |
+| `/search` | GET | `UnifiedSearch` | `resources/search.py` |
 
 ## Plot resources
 
 ### PlotlyData: `POST /plot/<dataset_id>` and `/plot/<dataset_id>/plotly`
 
-Builds a single-gene Plotly figure with `gear.plotting`. Supported `plot_type` values include `bar`, `violin`, `box`, `strip`, `scatter`, `scattergl`, `line` and `contour`. `tsne_dynamic` and `tsne/umap_dynamic` are aliases for `scatter`.
+Builds a single-gene Plotly figure with `gear.plotting`. Supported `plot_type` values include `bar`, `violin`, `box`, `strip`, `scatter`, `scattergl`, `scatter3d` and `line`. `tsne_dynamic` and `tsne/umap_dynamic` are aliases for `scatter`.
 
 JSON body keys:
 
@@ -108,21 +113,22 @@ JSON body keys:
 | `gene_symbol` | Required. |
 | `plot_type` | See above. |
 | `analysis` | Analysis dict or ID. Omit to use the primary dataset. |
-| `x_axis`, `y_axis` (default `raw_value`), `z_axis` | Obs columns. `x_axis` and `y_axis` may also be an analysis embedding axis (`X_tsne_1/2`, `X_umap_1/2`, `X_pca_1/2`), read from the matching `adata.obsm` array; each axis is resolved on its own. For `contour`, `z_axis` defaults to `raw_value`. |
+| `x_axis`, `y_axis` (default `raw_value`), `z_axis` | Obs columns. `x_axis` and `y_axis` may also be an analysis embedding axis (`X_tsne_1/2`, `X_umap_1/2`, `X_pca_1/2`), read from the matching `adata.obsm` array; each axis is resolved on its own. `z_axis` is required for `scatter3d` and may be an obs column, `raw_value` or an embedding axis. Other plot types ignore it. |
 | `point_label`, `color_name`, `colors`, `color_palette`, `reverse_palette`, `colorblind_mode` | Color settings. |
-| `facet_row`, `facet_col`, `order`, `size_by_group`, `marker_size` (default 3), `jitter` | Layout settings. |
+| `facet_row`, `facet_col` (ignored for `scatter3d`), `order`, `size_by_group`, `marker_size` (default 3), `jitter` | Layout settings. |
 | `x_min`, `x_max`, `y_min`, `y_max`, `x_title`, `y_title`, `vlines` | Axis settings. |
-| `hide_x_labels`, `hide_y_labels`, `hide_legend` | Booleans. |
+| `z_min`, `z_max`, `z_title` | Z-axis settings for `scatter3d`. On 3-D axes a range applies only when both min and max are set. `z_title` defaults like `y_title`. |
+| `hide_x_labels`, `hide_y_labels`, `hide_z_labels`, `hide_legend` | Booleans. `hide_z_labels` applies to `scatter3d` only. |
 | `obs_filters` | Dict of obs column to list of allowed values. |
 | `projection_id` | Plot a projectR pattern instead of a gene (see [ProjectR](#projectr-resources)). |
 | `expression_min_clip` | Lower clip for expression values. |
-| `vmin`, `vmax` | Colorscale bounds for a numeric color series (or the contour `z`). They bound the colorbar only; the data is not clipped. Numbers or numeric strings; `null` or `""` uses the data minimum or maximum. `vmax` must be greater than `vmin`, otherwise `success: -1`. Ignored for categorical colors. |
+| `vmin`, `vmax` | Colorscale bounds for a numeric color series. They bound the colorbar only; the data is not clipped. Numbers or numeric strings; `null` or `""` uses the data minimum or maximum. `vmax` must be greater than `vmin`, otherwise `success: -1`. Ignored for categorical colors. |
 | `return_image` | If true, return a base64 PDF instead of JSON. |
 | `custom_props` | Extra kwargs passed to the plotting function. |
 
 Response: `success`, `message`, `gene_symbol`, `plot_json` (the Plotly figure), the plot settings echoed back (`x_axis`, `y_axis`, `z_axis`, axis limits and titles, `vlines`, `point_label`, `size_by_group`, `marker_size`, `jitter`, `hide_*`, `color_name`, `facet_row`, `facet_col`), plus `plot_colors`, `plot_palette`, `reverse_palette`, `obs_filters` and `plot_order`. With `return_image` the response is `{success, message, image, image_format: "pdf"}`.
 
-Errors (HTTP 200, `success: -1`): no JSON body, missing gene symbol, dataset not found, h5ad file not found, `PlotError` from plotting, or any other exception (as `"Encountered error: ..."`).
+Errors (HTTP 200, `success: -1`): no JSON body, missing gene symbol, `scatter3d` without a valid `z_axis`, dataset not found, h5ad file not found, `PlotError` from plotting, any other load error (`"Could not load this dataset."`), or any other exception while plotting (`"Could not build this plot."`). The tracebacks of the last two go to the server log.
 
 ### MGPlotlyData: `POST /plot/<dataset_id>/mg_plotly`
 
@@ -146,7 +152,7 @@ Response: `{success, message, plot_json}`, or `{success, message, image, image_f
 
 These render static matplotlib/scanpy embedding plots and return them as base64 images. Parameters come from `reqparse` parsers defined at the top of `resources/tsne_data.py`.
 
-- Shared keys: `plot_type` (default `tsne_static`; valid values are the keys of `PLOT_TYPE_TO_BASIS`: `tsne_static`, `tsne`, `umap_static`, `pca_static`, `mg_tsne_static`, `mg_umap_static`, `mg_pca_static`), `analysis`, `x_axis` (default `tSNE_1`), `y_axis` (default `tSNE_2`), `colorize_legend_by`, `max_columns`, `expression_palette` (default `YlOrRd`), `reverse_palette`, `colors`, `order`, `flip_x`, `flip_y`, `horizontal_legend`, `marker_size`, `center_around_median`, `vmin`, `vmax`, `make_zero_gray`, `enforce_equal_aspect`, `obs_filters`, `projection_id`, `expression_min_clip`, `colorblind_mode`, `high_dpi`.
+- Shared keys: `plot_type` (default `tsne_static`; valid values are the registry types with a `basis` in `www/plot_types.json`: `tsne_static` (legacy alias `tsne`), `umap_static`, `pca_static`, `mg_tsne_static`, `mg_umap_static`, `mg_pca_static`), `analysis`, `x_axis` (default `tSNE_1`), `y_axis` (default `tSNE_2`) (two obs columns, drawn for the primary and for saved analyses alike, or an analysis embedding pair such as `X_umap_1`/`X_umap_2`), `colorize_legend_by`, `max_columns`, `expression_palette` (default `YlOrRd`), `reverse_palette`, `colors`, `order`, `flip_x`, `flip_y`, `horizontal_legend`, `marker_size`, `center_around_median`, `vmin`, `vmax`, `make_zero_gray`, `enforce_equal_aspect`, `obs_filters`, `projection_id`, `expression_min_clip`, `colorblind_mode`, `high_dpi`.
 - `TSNEData` only: `gene_symbol`, `plot_by_group`, `hide_group_nonmembers`, `skip_gene_plot`, `two_way_palette`.
 - `MGTSNEData` only: `gene_symbols` (list).
 
@@ -164,13 +170,17 @@ Response: `success` (`2` if the symbol maps to several Ensembl IDs), `message`, 
 
 ### GoslingSpec: `GET /plot/<dataset_id>/gosling`
 
-Fetches a UCSC-style track hub and builds a Gosling visualization spec (BAM, BED, bigWig, bigInteract, VCF and HiC tracks).
+Fetches a UCSC-style track hub and builds a Gosling visualization spec (bigBed, bigWig, bigInteract, VCF and HiC tracks, and multiWig containers). The hub's tracks are turned into Gosling tracks by the [hub2gos](https://pypi.org/project/hub2gos/) package (pinned in `docker/requirements.txt`); `gosling_spec.py` adds gEAR's layout around them (gene annotation, genome-wide and chromosome views, Panel A and Panel B). BAM tracks are refused (`REFUSED_TRACK_TYPES`) because they are too resource-intensive. VCF variants are drawn as one row of points at `POS`, with a tooltip of `POS`, `REF`, `ALT` and `MUTTYPE`.
 
-Query args: `gene`, `assembly` and `hub_url` (all required), `zoom` (`"true"` or `"false"`), and `colorblind_mode` (`"true"` or `"false"`). Colorblind mode uses `cividis` for the Hi-C colorscale and colorcet glasbey_cool colors for gene strands and, in place of the hub's colors, for every data track (assigned in hub order).
+Query args: `gene`, `assembly` and `hub_url` (all required), `zoom` (`"true"` or `"false"`), `colorblind_mode` (`"true"` or `"false"`), and the optional saved panel ranges `panel_a` and `panel_b`.
+
+`panel_a` and `panel_b` open Panel A (the left panel) and Panel B (the right panel) at a saved range instead of around the gene. Each is `chromosome:start-end`, with no assembly prefix. `panel_b` is used only when `zoom` is `"true"`. The chromosome must be in the assembly, the end is clamped to the chromosome's size, and the start is raised to at least 1. A range that is malformed, names an unknown chromosome, or has a start that is not below its end is ignored, and that panel centers on the gene instead. A valid range is set as that panel's exact `xDomain`, with no padding, and overrides the gene-centered domain.
+
+Colorblind mode uses `cividis` for the Hi-C colorscale and colorcet glasbey_cool colors for gene strands and, in place of the hub's colors, for every data track (assigned in hub order).
 
 `hub_url` must be http or https, and its host must be the configured domain's hostname or a subdomain of it (in development, also `umgear.org`, `web`, `localhost` and `127.0.0.1`). An IP address is allowed only if it is listed exactly; other private, loopback or link-local addresses, and other public IPs, are rejected.
 
-Response: `{success, spec, position, message, hic_found}`. `position` is `chr:start-end`, or `NA` if the gene was not located. Errors: 400 for a missing parameter, a rejected `hub_url`, or a hub fetch/parse failure; 404 if the dataset is not found. `post`, `put` and `delete` exist on the class but are empty stubs.
+Response: `{success, spec, position, message, hic_found, regions, skipped}`. `hic_found` is true when a Hi-C track is drawn (a hidden one doesn't count); the region view then gets wider padding around the gene. `position` is `assembly.chr:start-end` (the gene's coordinates), or `NA` if the gene was not located. `regions` is `{left, right}`: the saved ranges that were applied to Panel A and Panel B, as `chromosome:start-end` after clamping, or `null` for a panel that centers on the gene. `skipped` lists the hub tracks that were left out, once even when both panels are drawn. Each entry has `track`, `label`, `type`, `reason`, `message` (a sentence for the hub's author) and `parent` (the multiWig container, if any). `reason` is `refused_type` (e.g. BAM), `unsupported_type`, `url_check` (Gosling can't stream the data URL) or `empty_container` (a multiWig with no drawable tracks). Tracks with `visibility hide` are left out on purpose and are not listed. Errors: 400 for a missing parameter, a rejected `hub_url`, or a hub fetch/parse failure; 404 if the dataset is not found. `post`, `put` and `delete` exist on the class but are empty stubs.
 
 ### SpatialPanel: `POST /plot/<dataset_id>/spatialpanel`
 
@@ -180,15 +190,7 @@ JSON body keys: `gene_symbol` (a gene, or a pattern name when projecting), `proj
 
 Side effects: writes `<gene_symbol>.csv` (or `<projection_id>_<gene_symbol>.csv`), `spatial_img_<channel>.npy`, `spatial_props.json` and, on image failure, `image_extraction_error.log` under `www/cache/spatial_panel/<dataset_id>/`.
 
-Response: `{script, success, message}`. Failures return `success: 0` with the error in `message`. `dataset_id` and `projection_id` must be plain file names (unchanged by `secure_filename`), and `gene_symbol` is required and may not contain a path separator. These checks run before the cache directory is created.
-
-### SpatialScanpyData: `POST /plot/<dataset_id>/spatial_scanpy`
-
-Runs a quick scanpy pipeline (filter, normalize, log1p, PCA, neighbors, UMAP) on a spatial analysis and renders a comparison figure.
-
-JSON body keys: `gene_symbols` (required), `analysis`, `projection_id`, `colorblind_mode`, `high_dpi`.
-
-Response: `{success, message, image}`. The image is base64 WebP, or PNG when `high_dpi` is true.
+Response: `{script, success, message}`, plus `expression_scale` on success (null for a projection or an unknown scale; its label is passed to the Panel app as `scale_label`). Failures return `success: 0` with the error in `message`. `dataset_id` and `projection_id` must be plain file names (unchanged by `secure_filename`), and `gene_symbol` is required and may not contain a path separator. These checks run before the cache directory is created.
 
 ## HiGlass
 
@@ -233,10 +235,10 @@ These back the dataset curator, the multigene viewer and the expression pages. M
 
 | Resource | Input | Response keys |
 |---|---|---|
-| `H5ad` `GET /h5ad/<dataset_id>` | query `analysis_id` | `success`, `num_obs`, `obs_columns` (includes `X_tsne_1/2`, `X_umap_1/2`, `X_pca_1/2` when present in `obsm`; excludes replicate columns and `time_point_order`), `obs_levels` (categorical columns with at most 50 levels, including `NA` if nulls exist), `obs_levels_truncated` (categorical columns with more than 50 levels), `has_replicates` |
-| `GeneSymbols` `GET /h5ad/<dataset_id>/genes` | query `analysis` | `success`, `gene_symbols` |
+| `H5ad` `GET /h5ad/<dataset_id>` | query `analysis_id` | `success`, `num_obs`, `obs_columns` (includes `X_tsne_1/2`, `X_umap_1/2`, `X_pca_1/2` when present in `obsm`; excludes replicate columns, `time_point_order` and columns holding only missing value words like `not applicable` or `N/A`), `obs_levels` (categorical columns with at most 50 levels, including `NA` if nulls exist), `obs_levels_truncated` (categorical columns with more than 50 levels), `has_replicates` |
+| `GeneSymbols` `GET /h5ad/<dataset_id>/genes` | query `analysis_id` (or the older `analysis`), `format` (`json`, the default, or `text`) | `success`, `gene_symbols`; with `format=text`, a plain-text list of unique symbols, one per line, sorted case-insensitively |
 | `Analyses` `GET /h5ad/<dataset_id>/analyses` | cookie session | `success`, `public`, `private`: analyses (from `AnalysisCollection.get_all_by_dataset_id`) with tSNE or UMAP computed, serialized without `session_id`. `private` is empty for anonymous users. |
-| `Aggregations` `POST /h5ad/<dataset_id>/aggregations` | reqparse `analysis_id`, `filters` (dict of column to values) | `success`, `aggregations` (list of `{name, count, items: [{name, count}]}` per categorical obs column, with zero-count categories kept and `nan` renamed `Data not available`), `total_count` |
+| `Aggregations` `POST /h5ad/<dataset_id>/aggregations` | reqparse `analysis_id`, `filters` (dict of column to values) | `success`, `aggregations` (list of `{name, count, items: [{name, count}]}` per categorical obs column, except columns holding only missing value words like `not applicable` or `N/A`, with zero-count categories kept and `nan` renamed `Data not available`), `total_count` |
 | `AvailableDisplayTypes` `POST /h5ad/<dataset_id>/availableDisplayTypes` | JSON `dataset_id`, `session_id`, `analysis_id` | Flat dict of booleans: `scatter`, `tsne_static`, `umap_static`, `pca_static`, `tsne/umap_dynamic`, `bar`, `violin`, `line`, `svg` |
 | `MGAvailableDisplayTypes` `POST /h5ad/<dataset_id>/mg_availableDisplayTypes` | JSON `dataset_id`, `session_id`, `analysis_id` | Flat dict of booleans: `dotplot`, `heatmap`, `mg_violin`, `volcano` (needs 2 or more categorical columns), `quadrant` (needs 3 or more), `mg_pca_static`, `mg_tsne_static`, `mg_umap_static` |
 | `AvailableAnalysisTools` `GET /h5ad/<share_uid>/availableAnalysisTools` | path share UID | `success`, `share_id`, `available_analysis_tools`: `{dataset-curator, multigene-viewer, compare-tool, sc-workbench}` mapped to booleans from the module-level `tools` table keyed on dataset type |
@@ -278,6 +280,14 @@ The single status-polling endpoint for expression, spatial and track hub uploads
 
 The handler returns the staging `status.json` with HTTP 200 and sets `progress` to 100 when the status is complete. While the status is `processing` (and the format is not `gosling`), it checks that the recorded `job_id` exists, or else that the legacy `process_id` is still alive (`ps -p`). If both checks fail, it returns HTTP 400 with `status: "error"`. Other errors are returned as `{success: false, message, status: "error", progress: 0}` with HTTP 400 (`share_uid` with characters other than letters, digits, `_` and `-`), 401 (missing, malformed or unknown session) or 404 (no status file).
 
+### DatasetUploadReset: `POST /import/dataset/<share_uid>/reset`
+
+Clears a failed upload so the user can upload a corrected file, or the data in another format, to the same submission without entering the metadata again (#1400). It removes everything in the staging folder except `metadata.json`, and removes the keys processing writes from `metadata.json`. It only runs when `status.json` is `error` or `uploaded` (or missing), the user owns the upload (`owner_id` in `metadata.json`), and no worker holds the job's `.job.lock`. Responses: 200 `{success: true, message}`, or `{success: false, problem}` with 400 (invalid share ID), 401 (session), 403 (another user's upload), 404 (no upload), 409 (queued, processing, complete or locked) or 500.
+
+### DatasetUploadMetadata: `GET /import/dataset/<share_uid>/metadata`
+
+Returns the metadata saved for an upload in progress, so the uploader can fill in the metadata form again ("Back to metadata", #1400). The response is `{success: true, metadata, user_pii_affirmed}`, where `metadata` holds only the metadata template's fields (`lib/gear/metadata_fields.py`) found in `metadata.json`, not the owner or the uploader's bookkeeping. Only the upload's owner gets it. Errors are `{success: false, problem}` with 400 (invalid share ID), 401 (session), 403 (another user's upload), 404 (no upload) or 500 (unreadable metadata).
+
 ## Other resources
 
 ### TopPCAGenes: `POST /analysis/plotTopGenesPCA`
@@ -287,6 +297,34 @@ Used by the single-cell workbench. The request is **form-encoded**: `dataset_id`
 ### DatasetDisplay: `GET /displays/<display_id>`
 
 Returns the display record from `geardb.get_display_by_id` with HTTP 200, or `{"message": "Display not found"}` with 404.
+
+### UnifiedSearch: `GET /search`
+
+The "Search Site" page (`www/search.html`, #1383). One call searches datasets, collections, gene lists, study pages, projections and cell-cell communication analyses. The searching is in `lib/gear/search/`: each type has a searcher with `find()` (every match the user can see) and `hydrate()` (full results, run for the returned page only), and `run_search()` combines them. Called by `apiCallsMixin.fetchUnifiedSearch` in `www/js/common.v2.js`.
+
+The user comes from the `gear_session_id` cookie. Anonymous callers are allowed and see only public items. Datasets, gene lists and collections use the visibility rules in `gear.search.access`, which `search_datasets.cgi` and `search_gene_carts.cgi` also use. Projections need the user to see both the dataset and the pattern gene list. A cell-cell analysis linked to a dataset follows that dataset's access, and an unlinked one is public. Study pages are public and limited to the site's portal (`domain_label`).
+
+Query args (all optional):
+
+| Arg | Notes |
+|---|---|
+| `q` | Keywords. Matched like the Dataset Explorer: any term matches, words of 3 or more characters also match as prefixes, and quoted text matches only as a phrase (`gear.search.fulltext`). Empty lists everything the filters allow. |
+| `types` | Comma-separated: `dataset`, `collection`, `genelist`, `study`, `projection`, `ccc`. Empty, or all six, means every type. |
+| `organism_ids` | Comma-separated organism IDs. Results with no known organism are left out when set. |
+| `ownership` | Comma-separated: `yours`, `shared`, `group`, `public`. Ignored for anonymous callers. Unrecognized values match nothing. Study pages and unlinked cell-cell analyses count as `public`; projections are filtered by their dataset. |
+| `date_added` | `week`, `month` or `year`. Collections and cell-cell analyses have no date, so they are left out when set. |
+| `sort` | `relevance` (default), `title` or `date`. Relevance scales each score by the best score of its own type, and ties take turns between types, newest first. Without keywords, relevance is newest first. |
+| `page`, `limit` | Page number (from 1) and page size (default 20, at most 100). |
+
+Response (HTTP 200): `{success: 1, problem: "", counts, results, pagination}`.
+
+- `counts` has `all` plus one count per type. Counts apply the keywords and the other filters but not `types`, so each type button can show a number.
+- `pagination` has the same keys as the search CGIs: `total_results`, `current_page`, `limit`, `total_pages`, `next_page`, `prev_page`.
+- Each result has `type`, `id`, `share_id` (null for study pages and cell-cell analyses), `title`, `desc`, `access` (`Yours`, `Public`, `Shared with you` or `Group-affiliated`), `organism`, `date` (ISO date or null), `subline`, `meta` (list of `[label, value]`), `chips`, `links` (`{label, url}`), `actions` (`primary` and optional `secondary` as `{label, url}`, plus `share_url`) and `extra`. `extra` depends on the type: `preview_image_url` for datasets, `datasets` and `dataset_count` for collections, `genes` and `gene_count` for gene lists, `thumbnail_url` and `collections` for study pages, `runs` (`{label, url}`) for projections, and `dataset` for cell-cell analyses.
+
+Errors: HTTP 400 `{success: 0, problem}` for a bad argument (for example `"Unknown result type: ..."` or `"Page must be a whole number greater than 0"`), before any database work. HTTP 500 `{success: 0, problem: "The search could not be run. Please try different search terms."}` when a searcher fails; the details go to the server log only.
+
+Side effect: a logged-in user's new keyword search is added to their history as `unified_search` ("Results matching '<q>'", linking to `/search.html?q=<q>`). Pages after the first, and reruns with the same keywords as the user's latest history entry (filter or sort changes), are not added. A failure to write the history entry does not fail the search.
 
 ## CGI endpoints
 
@@ -301,12 +339,18 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 | `create_account.cgi` | Create a new user account and return a session ID | first-last, email, institution, password, email_updates, colorblind_mode, verification_code_long, verification_code_short |
 | `get_session_info.v2.cgi` | Return full user record for a session | session_id |
 | `get_user_history_entries.cgi` | Return the user's most recent history entries | session_id, num_entries |
-| `login.v2.cgi` | Log in (v2 form field names) and return a session_id (-1 for both an unknown email and a wrong password) | user-email, user-password |
+| `login.v2.cgi` | Log in (v2 form field names) and return a session_id (-1 for both an unknown email and a wrong password; `password_expired` is also 1 if the password must be reset) | user-email, user-password |
 | `save_user_account_changes.cgi` | Change password (via help_id) or account settings. A changed email must look like an email address and not belong to another account (case-insensitive); a password change in `settings_change` also replaces the help_id, so earlier reset links stop working | scope, help_id, session_id, new_password, email, institution, colorblind_mode, want_updates |
 | `save_user_default_organism.cgi` | Save the user's default organism | session_id, default_org_id |
-| `send_email.cgi` | Send forgot-password or user-verification email | email, scope, destination_page, verification_code_long |
+| `send_email.cgi` | Send forgot-password or user-verification email | email, scope, verification_code_long |
 | `update_password.cgi` | Reset a user's password from a reset link; the help_id is then replaced, so each link works once | help_id, password |
 | `validate_help_id.cgi` | Validate a password-reset help_id and return the user name | help_id |
+
+### Lab groups
+
+| Script | Purpose | Key parameters |
+|--------|---------|----------------|
+| `manage_groups.cgi` | Everything on the Groups page (`groups.html`), plus the "Share with groups" dialog on Dataset Explorer, the expression page and the Gene List Manager: list the user's groups (or all of them, for site admins), create, edit, delete, make a new join code, join with a code, leave, remove a member, list the user's own items, list the groups an item can be shared with, and share or unshare a dataset, collection or gene list with a group. Owners share their own items with groups they belong to; site admins can share any item with any group. Rules are in `lib/gear/groups.py`. Returns `{"success": 1, ...}` or `{"success": 0, "error": ...}` | session_id, action (`list`, `my_items`, `item_groups`, `create`, `update`, `delete`, `new_join_code`, `join`, `leave`, `remove_member`, `share`, `unshare`), group_id, label, description, pi_user_id, join_code, member_id, item_type (`dataset`, `collection`, `gene_list`), item_id, all |
 
 ### Datasets
 
@@ -343,7 +387,7 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 |---|---|---|
 | `add_display_to_layout.cgi` | Add a dataset display to a layout the user owns. The display must be the user's own or the dataset owner's, on a dataset the user can see. It keeps the default size and goes after the last tile in the last row if it fits in the 12 columns, else at the start of a new row below every tile | session_id, layout_share_id, display_id |
 | `add_layout.cgi` | Create a new, empty layout for the user | session_id, layout_name |
-| `get_user_layouts.cgi` | Return layouts visible to the user, grouped by category with folders | session_id, layout_share_id, no_domain, include_members |
+| `get_user_layouts.cgi` | Return layouts visible to the user, grouped by category with folders; for a logged-in user, `recent_layouts` lists up to 10 collections they viewed most recently (from `user_history`), newest first | session_id, layout_share_id, no_domain, include_members |
 | `get_users_layout_members.cgi` | Return the display members of a layout | session_id, layout_share_id |
 | `remove_dataset_from_layout.cgi` | Remove a dataset from a layout | session_id, dataset_id, layout_share_id |
 | `remove_display_from_layout.cgi` | Remove a display from a layout | session_id, display_id, layout_share_id |
@@ -382,7 +426,7 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 | `copy_dataset_analysis.cgi` | Copy or move a stored analysis between analysis classes (unsaved/saved/public) | session_id, dataset_id, source_analysis_id, source_analysis_type, dest_analysis_id, dest_analysis_type |
 | `delete_dataset_analysis.cgi` | Delete one of the user's own analyses (`user_saved` or `user_unsaved`, by plain UUID only) | session_id, dataset_id, analysis_id, analysis_type |
 | `get_PCs_from_anndata.cgi` | Return principal component loadings (varm) for an analysis as JSON | session_id, dataset_id, analysis_id, analysis_type |
-| `get_analysis_image.cgi` | Stream a plot image generated by an analysis step; with colorblind_mode, serves `<analysis_name>_colorblind.png` when the step saved one | session_id, dataset_id, analysis_id, analysis_type, analysis_name, colorblind_mode |
+| `get_analysis_image.cgi` | Stream a plot image generated by an analysis step; with colorblind_mode, serves `<analysis_name>_colorblind.png` when the step saved one. Sends `Content-Disposition: inline; filename="<image name>_<analysis_id>.png"` so saved images are distinguishable | session_id, dataset_id, analysis_id, analysis_type, analysis_name, colorblind_mode |
 | `get_dataset_comparison.cgi` | Compare expression between two conditions (fold change, p-values, filters) | dataset_id, compare_key, condition_x, condition_y, obs_filters, fold_change_cutoff, std_dev_num_cutoff, log_transformation, statistical_test |
 | `get_h5ad_dataset_list.cgi` | List H5AD datasets viewable by the user (public/user/shared) for the workbench | session_id, share_id |
 | `get_stored_analysis.cgi` | Return the JSON for one stored analysis (without its session ID), with vetting derived from its owner (`gear`, `owner` or `community`) | session_id, dataset_id, analysis_id, analysis_type |
@@ -393,8 +437,8 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 | `h5ad_generate_clusters.cgi` | Run Leiden/Louvain clustering and rename/merge/drop clusters | analysis_id, analysis_type, dataset_id, session_id, resolution, compute_clusters, cluster_info, plot_tsne, plot_umap, colorblind_mode |
 | `h5ad_generate_marker_gene_visualization.cgi` | Plot dotplot and stacked violin for chosen marker genes | analysis_id, analysis_type, dataset_id, session_id, marker_genes, colorblind_mode |
 | `h5ad_generate_pca.cgi` | Compute and plot PCA and PCA variance ratio | analysis_id, analysis_type, dataset_id, session_id, compute_pca, genes_to_color |
-| `h5ad_generate_tsne.cgi` | Compute neighbors/tSNE/UMAP and render plots | analysis_id, analysis_type, dataset_id, session_id, n_pcs, n_neighbors, random_state, genes_to_color, use_scaled, compute_neighbors, compute_tsne, compute_umap, plot_tsne, plot_umap, colorblind_mode |
-| `h5ad_identify_variable_genes.cgi` | Normalize/log and flag highly variable genes | analysis_id, analysis_type, dataset_id, session_id, norm_counts_per_cell, flavor, n_top_genes, min_mean, max_mean, min_dispersion, regress_out, scale_unit_variance, save_dataset |
+| `h5ad_generate_tsne.cgi` | Compute neighbors/tSNE/UMAP and render plots | analysis_id, analysis_type, dataset_id, session_id, n_pcs, n_neighbors, random_state, genes_to_color, compute_neighbors, compute_tsne, compute_umap, plot_tsne, plot_umap, colorblind_mode |
+| `h5ad_identify_variable_genes.cgi` | Normalize/log (unless already logged) and flag highly variable genes; suggests the top 5 by normalized dispersion among genes detected in at least 1% of cells | analysis_id, analysis_type, dataset_id, session_id, norm_counts_per_cell, flavor, n_top_genes, min_mean, max_mean, min_dispersion, save_dataset |
 | `h5ad_preview_primary_filter.cgi` | Check that pre-generated pre-filter composition plots exist | analysis_id, analysis_type, dataset_id, session_id |
 | `h5ad_qc_by_mito.cgi` | QC cells by mitochondrial gene content and optionally filter | analysis_id, analysis_type, dataset_id, session_id, genes_prefix, filter_mito_perc, filter_mito_count, save_dataset |
 | `save_dataset_analysis.cgi` | Save the JSON state of one of the user's own analyses (`user_saved` or `user_unsaved`, by plain UUID only) | session_id, dataset_id, analysis_id, analysis_type, analysis_vetting, state, label |
@@ -403,16 +447,16 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 
 | Script | Purpose | Key parameters |
 |---|---|---|
-| `apply_obs_dtype_choices.cgi` | Apply user-chosen categorical/continuous dtypes to flagged obs columns of a staged upload | session_id, share_uid, choices (JSON) |
+| `apply_obs_dtype_choices.cgi` | Apply user-chosen categorical/continuous dtypes to flagged obs columns of a staged upload, and set its primary variable | session_id, share_uid, choices (JSON) and/or primary_variable |
 | `check_dataset_processing_status.cgi` | Report processing status/progress of an uploading dataset. Not used by the frontend; kept for manual checks because it takes `session_id` as a parameter instead of a cookie, e.g. `curl "https://<host>/cgi/check_dataset_processing_status.cgi?session_id=$SID&share_uid=$SHARE"` | session_id, share_uid |
 | `delete_upload_in_progress.cgi` | Delete a user's in-progress upload directory | session_id, share_uid, dataset_id |
 | `finalize_uploaded_expression_dataset.cgi` | Finalize an upload: load metadata to MySQL and migrate H5AD/source files | session_id, share_uid, dataset_uid, dataset_format, dataset_visibility, user_pii_affirmed, perform_analysis_migration |
-| `get_ambiguous_obs_columns.cgi` | Return obs columns flagged as possibly mis-typed for the upload review step | session_id, share_uid |
+| `get_ambiguous_obs_columns.cgi` | Return obs columns flagged as possibly mis-typed, sample metadata results and primary variable candidates for the upload review step | session_id, share_uid |
 | `get_metadata_from_geo.cgi` | Fetch series metadata from GEO for a GEO ID | geo_id |
 | `get_uploads_in_progress.cgi` | List the user's incomplete uploads | session_id |
 | `process_uploaded_expression_dataset.cgi` | Queue an uploaded expression dataset for processing via RabbitMQ | session_id, share_uid, dataset_uid, dataset_format, spatial_format, dataset_type |
 | `store_expression_dataset.cgi` | Save the uploaded expression data file for processing | session_id, share_uid, dataset_format, spatial_format, expected_size |
-| `store_expression_metadata.cgi` | Save uploader metadata form to metadata.json | session_id, share_uid, dataset_uid, title, summary, dataset_type, taxon_id, organism, contact_*, geo_id, pubmed_id, ... |
+| `store_expression_metadata.cgi` | Save uploader metadata form to metadata.json; refused once the upload is queued, processing or complete | session_id, share_uid, dataset_uid, title, summary, dataset_type, taxon_id, organism, contact_*, geo_id, pubmed_id, ... |
 | `upload_expression_metadata.cgi` | Parse an uploaded metadata file and return it as JSON | session_id, metadata-dataset-id, metadata-file-input |
 
 ### Projection
@@ -429,15 +473,18 @@ Legacy endpoints in `www/cgi/`, served directly by Apache at `/cgi/<name>`. Most
 |---|---|---|
 | `create_github_issue.cgi` | Create a GitHub issue from a site comment/feedback form | comment_title, comment, comment_tag, submitter_firstname, submitter_lastname, submitter_email, private_check, screenshot |
 | `get_citation_from_pubmed_id.cgi` | Fetch a formatted citation for a PubMed ID (cached, throttled); HTTP 400 for a missing or non-numeric ID | pubmed_id |
+| `get_device_suggestions.cgi` | Every device suggestion for the uploader, loaded once: devices gEAR datasets already use, then EFO's Xenium and CosMx instruments and the other OBI sequencers, microarrays, array readers and microscopes (from OLS, cached 30 days in `www/cache/ontology/`) | session_id (optional) |
 | `get_event_registration_list.cgi` | Report event attendance and the user's registration/waitlist status | session_id, min_event_id, max_event_id |
+| `get_method_suggestions.cgi` | Library construction, RNA extraction and microarray hybridization values already given for public datasets and the user's own, most used first (values up to 200 characters, 100 per field), for the uploader's suggestions | session_id (optional) |
 | `get_organism_list.cgi` | List organisms in the database | (none) |
+| `get_pi_name_suggestions.cgi` | PI names already given for public datasets and the user's own, each with its most common institute, for the uploader's PI suggestions | session_id (optional) |
 | `get_tag_list.cgi` | Return tags for comment-form autocomplete | (none) |
 | `load_comment.cgi` | Store a user question/comment and tags in the database | submitter_firstname, submitter_lastname, submitter_email, comment_title, comment, comment_tag, super_impressive_security_check |
 | `process_contact.py` | Save a contact-form submission to a file | submitterName, InputEmail, keep_updated, super_impressive_security_check, comments |
 | `set_user_event_registration.cgi` | Register or unregister a user for an event. Past max_attendees the user is waitlisted; past the waitlist, "This event is full". Registering twice adds no row; an unknown event or a status other than 0/1 returns success 0 | session_id, event_id, registration_status |
 | `stats.cgi` | Report site usage statistics from Google Analytics 4 | query string: days, top_n, realtime |
+| `store_contact_screenshot.cgi` | Save a contact form screenshot (PNG, JPEG, GIF, WebP or PDF, checked by content, 10 MB limit) under a random name and return that name; no login needed | screenshot |
 | `test.cgi` | Test stub (prints a hello message) | none |
-| `test.php` | Test stub (non-Python) | none |
 | `test.pl` | Test stub (non-Python) | none |
 | `update_share_id.cgi` | Change the share ID (permalink) of an owned dataset, layout, or gene cart | session_id, share_id, new_share_id, scope |
 | `validate_share_id.cgi` | Validate a layout or dataset share ID (permalink) | session_id, share_id, scope |

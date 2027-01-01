@@ -11,6 +11,10 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+# Never run as root: the consumer appends to /var/log/gEAR_queue/projectr.log, a
+# www-data-owned directory, so www-data could symlink that log to any root-owned file.
+User=www-data
+Group=www-data
 Environment=APACHE_STARTED_BY_SYSTEMD=true
 ExecStart=/opt/bin/python3 <gear_root>/listeners/projectr_consumer.py
 # Joins the aggregate memory budget shared across all gEAR consumer families -- see

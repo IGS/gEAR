@@ -8,7 +8,7 @@ See also: [Setup overview](./setup/README.md), [RabbitMQ setup](./setup/rabbitmq
 
 ### `gear.ini`
 
-`gear.ini` sits at the repository root (for example `/opt/gEAR/gear.ini`). Git ignores it (see `.gitignore`). Make it by copying `gear.ini.template`, or `docker/gear.ini.docker.template` for Docker (which `docker/Dockerfile` copies in as `gear.ini.docker`), then fill in the placeholders. Never commit a filled-in `gear.ini`.
+`gear.ini` sits at the repository root (for example `/opt/gEAR/gear.ini`). Git ignores it (see `.gitignore`). Make it by copying `gear.ini.template`, or `docker/gear.ini.docker.template` for Docker, then fill in the placeholders. `docker/Dockerfile` copies the unfilled Docker template into the image as `gear.ini`, so the published image holds no secrets. docker-compose.yml mounts your checkout over it, so the running container uses the `gear.ini` in your checkout. Never commit a filled-in `gear.ini`.
 
 **Canonical loader: `lib/gear/serverconfig.py`**
 
@@ -34,7 +34,7 @@ enabled = servercfg.getboolean("projectR_service", "queue_enabled", fallback=Fal
 |---|---|---|
 | `www/api/resources/track_hub.py` | `Path(__file__).parents[3] / 'gear.ini'` | Module-level `_config` |
 | `www/cgi/process_uploaded_expression_dataset.cgi` | `gear_root / 'gear.ini'` | Module-level `_config` |
-| `www/cgi/send_email.cgi`, `www/cgi/get_users_layout_members.cgi`, `www/cgi/get_shared_info.cgi` | `'../../gear.ini'` (relative to the CWD, which is `www/cgi`) | `get_shared_info.cgi` reads the file but uses no keys |
+| `www/cgi/get_users_layout_members.cgi`, `www/cgi/get_shared_info.cgi` | `'../../gear.ini'` (relative to the CWD, which is `www/cgi`) | `get_shared_info.cgi` reads the file but uses no keys |
 | `tests/*.py` (Selenium/SeleniumBase tests) | `'../gear.ini'` | Must be run from `tests/` |
 | Many `bin/*.py` loaders (e.g. `load_gene_ontology.py`, `rescore_*`, `add_datasets_to_group.py`) | `'gear.ini'` or `'../gear.ini'` | Depends on the CWD. Only `[database]` is read |
 
@@ -49,7 +49,6 @@ A few settings come from environment variables, not `gear.ini`:
 | `ENVIRONMENT` | `lib/gear/trackhub.py`, `www/api/resources/{gosling_spec,spatialpanel,track_hub}.py`, `www/cgi/finalize_uploaded_expression_dataset.cgi` | `development` changes the URL/host handling for local Docker. Set in `docker/docker-compose.yml.template` |
 | `DEBUG` | `www/api/api.py`, `services/projectr/main.py` | Flask debug mode |
 | `PORT` | `services/projectr/main.py` | Cloud Run listen port (default 8080) |
-| `GITHUB_ACCESS_TOKEN` | `www/cgi/create_github_issue.cgi` | Token used to open GitHub issues |
 | `GEAR_STATS_ALLOWED_ORIGIN` | `www/cgi/stats.cgi` | Optional CORS origin. The GA4 property ID is hard-coded in that file |
 
 The standalone Cloud Run service (`services/projectr/`) does not read `gear.ini`.
@@ -78,14 +77,17 @@ MySQL/MariaDB connection. See [MySQL setup](./setup/mysql.md).
 
 | Key | Meaning | Example | Read by |
 |---|---|---|---|
-| `address` | Sender address for outgoing mail (SMTP via `smtp.gmail.com:587`) | `[gear_email]` | `www/cgi/send_email.cgi` |
-| `password` | SMTP password (app password) for that address | `<redacted>` | `www/cgi/send_email.cgi` |
+| `address` | Sender address for outgoing mail | `[gear_email]` | `lib/gear/mailer.py` |
+| `password` | SMTP password (a Gmail app password) for that address | `<redacted>` | `lib/gear/mailer.py` |
+| `smtp_server` | Optional `host:port` of the SMTP server. Must accept STARTTLS (port 587, not 465) | `smtp.gmail.com:587` (default) | `lib/gear/mailer.py` |
+
+`lib/gear/mailer.py` sends account e-mails (`www/cgi/send_email.cgi`) and curator notices. Failures are logged to stderr (the Apache error log for CGIs) with the SMTP step that failed. A failure while logging in usually means the app password was revoked: Gmail revokes app passwords when the account password changes or 2-Step Verification is turned off. Create a new one and update `password` on every server.
 
 ### `[github]`
 
 | Key | Meaning | Example | Read by |
 |---|---|---|---|
-| `access_token` | API access token for the user to create github issues under | `abc123` | `www/cgi/create_github_issue.cgi` |
+| `access_token` | Token the contact form uses to open GitHub issues. Use a fine-grained token limited to the repositories that receive them, with **Issues: Read and write** | `abc123` | `www/cgi/create_github_issue.cgi` |
 
 ### `[content]`
 
@@ -200,13 +202,15 @@ Checked by grepping tracked code under `lib/`, `www/`, `listeners/`, `services/`
 
 ## `www/site_domain_prefs.json`
 
-This file holds branding and feature switches for each deployment (for example umgear.org or a NeMO portal). It is tracked in git, and each deployment edits it in place. A `site_domain_prefs.json.bak` file sits next to it. There are no `site_domain_prefs.<domain>.json` variants in the repository.
+This file holds branding and feature switches for each deployment (for example umgear.org or a NeMO portal). Git ignores it, like `gear.ini`. Make it by copying `www/site_domain_prefs.json.template`, then replace the placeholder values. Never commit a filled-in `site_domain_prefs.json`.
 
 | Key | Meaning | Read by |
 |---|---|---|
-| `domain_label` | Internal domain ID (`gear`, `nemo`, ...). Used for per-domain images under `img/by_domain/<label>/` and for domain-specific UI | `lib/geardb.py` (`geardb.domain_label`), `www/cgi/send_email.cgi`, `www/js/common.js`, `www/js/common.v2.js` |
-| `domain_short_display_label` | Short brand name shown in the UI and in e-mails (for example `gEAR`) | `lib/geardb.py` (`geardb.domain_short_label`), `www/js/common*.js`, `www/index.html`, `www/include/navigation_bar.html` |
-| `domain_tagline` | Tagline under the brand name | `www/js/common.v2.js` |
+| `domain_label` | Internal domain ID (`gear`, `nemo`, ...). Used for per-domain images under `img/by_domain/<label>/` and for domain-specific UI | `lib/geardb.py` (`geardb.domain_label`), `www/cgi/send_email.cgi`, `www/js/common.js`, `www/js/common.v2.js`, `www/js/intro.js` |
+| `domain_short_display_label` | Short brand name shown in the UI and in e-mails (for example `gEAR`) | `lib/geardb.py` (`geardb.domain_short_label`), `www/js/common*.js`, `www/js/intro.js`, `www/index.html`, `www/include/navigation_bar.html` |
+| `domain_tagline` | Tagline under the brand name | `www/js/common.v2.js`, `www/js/intro.js` |
+| `default_demo_gene` | Gene used as an example search. The intro page's fallback when `intro_example_genes` is unset | `www/js/intro.js` |
+| `intro_example_genes` | Optional. Example searches shown as "Try:" links under the intro page search box. Each entry is one gene or a comma-separated set, searched together (for example `["Sox2", "Myo7a,Pou4f3,Gfi1"]`) | `www/js/intro.js` |
 | `citations` | List of `{lines: [...], links: [{label, url}]}` shown in the "cite us" UI | `www/js/common.v2.js` |
 | `domain_url` | Public base URL of the site | `lib/geardb.py` (`geardb.domain_url`), `www/cgi/send_email.cgi`, `www/cgi/finalize_uploaded_expression_dataset.cgi`, `www/api/resources/{gosling_spec,spatialpanel,track_hub}.py`, `bin/migrate_epiviz_to_gosling.py` |
 | `enabled_plugins` | Map of plugin name to the list of pages it loads on. See [Plugins](./services/plugins.md) | `www/js/common.js`, `www/js/common.v2.js` |
@@ -230,4 +234,4 @@ See the [Cache busting guide](./misc/cache_busting_guide.md) for details.
 
 ---
 
-Last updated: September 2026
+Last updated: December 2026

@@ -235,8 +235,8 @@ def test_horizontal_legend_reads_left_to_right(n_items, num_cols):
 def validation(monkeypatch):
     """Stub the dataset and analysis lookups behind validate_args; returns a record of the calls."""
     state = types.SimpleNamespace(
-        datasets={"DS1": types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq"),
-                  "SP1": types.SimpleNamespace(id="SP1", dtype="spatial")},
+        datasets={"DS1": types.SimpleNamespace(id="DS1", dtype="single-cell-rnaseq", log_transformation=None),
+                  "SP1": types.SimpleNamespace(id="SP1", dtype="spatial", log_transformation=None)},
         adata=build_adata(),
         analysis_error=None,
         adata_error=None,
@@ -386,8 +386,9 @@ def test_analysis_axes_come_from_obsm(x_axis, y_axis, obsm_key, message):
     assert adata.obsm[obsm_key] is embedding
 
 
-def test_secondary_analysis_is_not_checked():
-    adata = tsne_data.validate_analysis_inputs(build_adata(), "A1", "DS1", "X_tsne_1", "X_tsne_2")
+@pytest.mark.parametrize("x_axis, y_axis", [("X_tsne_1", "X_tsne_2"), ("UMAP_1", "UMAP_2")])
+def test_secondary_analysis_keeps_its_embedding_without_obs_columns(x_axis, y_axis):
+    adata = tsne_data.validate_analysis_inputs(build_adata(), "A1", "DS1", x_axis, y_axis)
     assert len(adata.obsm) == 0
 
 

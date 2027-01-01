@@ -123,7 +123,8 @@ def test_analyses_unknown_dataset_is_error_with_200(analyses_client):
 
 @pytest.fixture
 def tools_client(monkeypatch):
-    dtypes = {"S-SC": "single-cell-rnaseq", "S-SN": "single-nucleus-rnaseq", "S-BULK": "bulk-rnaseq", "S-SVG": "svg-expression", "S-ODD": "epiviz"}
+    dtypes = {"S-SC": "single-cell-rnaseq", "S-SN": "single-nucleus-rnaseq", "S-BULK": "bulk-rnaseq", "S-SVG": "svg-expression", "S-ODD": "epiviz",
+              "S-NEMO-SC": "scRNAseq", "S-NEMO-BULK": "Bulk RNAseq"}
     monkeypatch.setattr(available_analysis_tools.geardb, "get_dtype_by_share_id", lambda share_id: dtypes.get(share_id))
     return make_client(available_analysis_tools.AvailableAnalysisTools, "/h5ad/<share_uid>/availableAnalysisTools")
 
@@ -134,6 +135,9 @@ def tools_client(monkeypatch):
     ("S-BULK", {"dataset-curator": True, "multigene-viewer": True, "compare-tool": True, "sc-workbench": False}),
     ("S-SVG", {"dataset-curator": True, "multigene-viewer": False, "compare-tool": False, "sc-workbench": False}),
     ("S-ODD", {"dataset-curator": False, "multigene-viewer": False, "compare-tool": False, "sc-workbench": False}),
+    # Legacy free-text dtypes from NeMO Analytics
+    ("S-NEMO-SC", {"dataset-curator": True, "multigene-viewer": True, "compare-tool": True, "sc-workbench": True}),
+    ("S-NEMO-BULK", {"dataset-curator": True, "multigene-viewer": True, "compare-tool": True, "sc-workbench": False}),
 ])
 def test_available_analysis_tools_by_dtype(tools_client, share_id, expected):
     result = ok_json(tools_client.get(f"/h5ad/{share_id}/availableAnalysisTools"))
@@ -186,7 +190,7 @@ def test_gene_symbols_missing_symbols_become_none(genes_client, monkeypatch, sym
 
 @pytest.mark.parametrize("error, message", [
     (FileNotFoundError("gone"), "No file found for this dataset"),
-    (ValueError("bad analysis"), "bad analysis"),
+    (ValueError("bad analysis"), "Could not load the genes for this dataset."),
 ])
 def test_gene_symbols_loader_errors(genes_client, monkeypatch, error, message):
     record_loaders(monkeypatch, gene_symbols, error=error)
@@ -245,6 +249,20 @@ def test_h5ad_without_replicates_or_embeddings(h5ad_client, monkeypatch):
     result = ok_json(h5ad_client.get("/h5ad/SP1"))
     assert result["obs_columns"] == ["cluster"]
     assert result["has_replicates"] == 0
+
+
+def test_h5ad_hides_columns_of_only_missing_values(h5ad_client, monkeypatch):
+    """A column saying only that the data is missing (like "not applicable") has nothing to plot."""
+    obs = pd.DataFrame({
+        "age_value": pd.Categorical(["not applicable", "Not Applicable"]),
+        "treatment": ["not collected", ""],
+        "sex_assigned_at_birth": pd.Categorical(["female", "not collected"]),
+        "cluster": pd.Categorical(["a", "b"]),
+    }, index=["c0", "c1"])
+    record_loaders(monkeypatch, h5ad, anndata.AnnData(X=np.ones((2, 1), dtype=np.float32), obs=obs))
+    result = ok_json(h5ad_client.get("/h5ad/DS1"))
+    assert result["obs_columns"] == ["sex_assigned_at_birth", "cluster"]
+    assert set(result["obs_levels"]) == {"sex_assigned_at_birth", "cluster"}
 
 
 def test_h5ad_spatial_uses_spatial_loader(h5ad_client, monkeypatch):
@@ -340,7 +358,7 @@ def write_svg_h5ad(path, with_cell_type=True, symbols=("G1", "G2")):
 @pytest.fixture
 def svg_client(tmp_path, monkeypatch):
     h5_path = tmp_path / "DS1.h5ad"
-    dataset = types.SimpleNamespace(id="DS1", get_file_path=lambda: str(h5_path))
+    dataset = types.SimpleNamespace(id="DS1", log_transformation=None, get_file_path=lambda: str(h5_path))
     monkeypatch.setattr(svg_data.geardb, "get_dataset_by_id", lambda dataset_id: dataset if dataset_id == "DS1" else None)
     client = make_client(svg_data.SvgData, "/plot/<dataset_id>/svg")
     client.h5_path = h5_path

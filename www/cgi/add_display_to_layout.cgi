@@ -133,16 +133,23 @@ def display_permission_error(user, display_id):
 
 def user_can_access_dataset(user, dataset):
     """
-    Return True if the dataset is public, owned by the user, or shared with them.
+    Return True if the dataset is public, owned by the user, shared with them, or shared with one
+    of their groups.
     """
     if dataset.is_public == 1 or dataset.owner_id == user.id:
         return True
 
-    # Same rule as DatasetCollection.get_shared_with_user()
+    # Same rules as DatasetCollection.get_shared_with_user() and the "group" rule in gear.search.access
     cnx = geardb.Connection()
     cursor = cnx.get_cursor()
-    qry = "SELECT 1 FROM dataset_shares WHERE dataset_id = %s AND user_id = %s AND is_allowed = 1"
-    cursor.execute(qry, (dataset.id, user.id))
+    qry = """
+        SELECT 1 FROM dataset_shares WHERE dataset_id = %s AND user_id = %s AND is_allowed = 1
+        UNION
+        SELECT 1 FROM dataset_group_membership dgm
+               JOIN user_group_membership ugm ON ugm.group_id = dgm.group_id
+         WHERE dgm.dataset_id = %s AND ugm.user_id = %s
+    """
+    cursor.execute(qry, (dataset.id, user.id, dataset.id, user.id))
     is_shared = cursor.fetchone() is not None
     cursor.close()
     cnx.close()

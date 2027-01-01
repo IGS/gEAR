@@ -150,6 +150,11 @@ def main():
                         if sp_result.returncode != 0:
                                 result['uploads'][-1]['status'] = 'error'
 
+                elif processing_status == 'error':
+                    # Resumes on the error, where a corrected file can be uploaded (#1400)
+                    result['uploads'][-1]['status'] = 'error'
+                    result['uploads'][-1]['load_step'] = 'process-dataset'
+
                 elif processing_status == 'complete':
                     result['uploads'][-1]['status'] = 'processed'
 

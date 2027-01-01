@@ -129,6 +129,8 @@ def main() -> tuple:
         )
 
         metadata["dataset_format"] = dataset_format
+        # The dataset's assay term is filled in from the spatial platform when it's saved
+        metadata["spatial_format"] = spatial_format
         metadata["perform_primary_analysis"] = perform_primary_analysis
 
         with open(metadata_file, 'w') as f:

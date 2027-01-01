@@ -204,3 +204,19 @@ def test_successful_synchronous_import(env):
     (stanza,) = call["track_stanzas"]
     assert stanza["id"] == "t1"
     assert stanza["uploadedFileName"] == "my_track_1.bw"
+
+
+def test_queue_error_text_is_logged_not_returned(env, monkeypatch, capsys):
+    """Regression for code-scanning alert 422: an error queueing the job gives a fixed message; the exception goes to the server log only."""
+    server_path = "/var/www/uploads/files/secret/hub.txt"
+
+    def fail(*args, **kwargs):
+        raise OSError(f"Error connecting to RabbitMQ: Permission denied: '{server_path}'")
+
+    monkeypatch.setattr(env.module, "queue_trackhub_job", fail)
+    write_metadata(env, {"dataset_uid": "D1"})
+    status, body = post(env, files={FILE_FIELD: ("t1.bw", b"BIGWIG")})
+    assert status == 500
+    assert body["success"] is False
+    assert server_path not in json.dumps(body)
+    assert server_path in capsys.readouterr().err

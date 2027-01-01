@@ -1,0 +1,15 @@
+# User uploads land here. Nothing in this directory may ever execute.
+# (Only takes effect where AllowOverride permits it; the Apache conf
+# gear-uploads-noexec.conf is the authoritative control on servers.)
+Options -ExecCGI -Indexes
+RemoveHandler .php .phtml .phar .cgi .pl .py .sh
+RemoveType .php .phtml .phar
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php7.c>
+    php_flag engine off
+</IfModule>
+<FilesMatch "\.(?i:ph(p[0-9]?|tml|ar|ps)|cgi|pl|py|sh|s?html?|svg|js)$">
+    Require all denied
+</FilesMatch>

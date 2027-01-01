@@ -25,6 +25,11 @@ Returns {'user_layouts': [
          'shared_layouts': [
                         {'id': 1212, 'label': 'Layout 7', ... }
                        ],
+         # Logged-in users only: the collections they viewed most recently (searched genes in or ran
+         #  a projection on), newest first, from their user history
+         'recent_layouts': [
+                        {'id': 312, 'label': 'Layout 3', ... }
+                       ],
          # key: id, value = folder name
          'folder_names': {},
          # key: id, value = parent_folder_id
@@ -60,6 +65,28 @@ import os, sys
 lib_path = os.path.abspath(os.path.join('..', '..', 'lib'))
 sys.path.append(lib_path)
 import geardb
+from gear.userhistory import UserHistory
+
+# Collections listed under "Recently viewed"
+RECENT_LAYOUT_COUNT = 10
+
+def get_recent_layouts(user, include_datasets):
+    """
+    The collections the user viewed most recently, newest first, for "Recently viewed".
+
+    This list is optional, so if the user history can't be read it is left empty and the
+    other categories are still returned.
+    """
+    try:
+        share_ids = UserHistory(user_id=user.id).get_recent_layout_share_ids(n=RECENT_LAYOUT_COUNT)
+    except Exception as e:
+        print(f"get_user_layouts.cgi: could not read recently viewed collections: {e}", file=sys.stderr)
+        return []
+
+    if not share_ids:
+        return []
+    return geardb.LayoutCollection(include_datasets=include_datasets).get_by_share_ids(share_ids)
+
 
 def remove_shared_layouts(result):
     """
@@ -106,6 +133,7 @@ def main():
                'group_layouts': [],
                'shared_layouts': [],
                'public_layouts': [],
+               'recent_layouts': [],
                'folders': [],
                'selected': None }
 
@@ -118,6 +146,7 @@ def main():
     if user:
         result['user_layouts'] = geardb.LayoutCollection(include_datasets=bool_include_members).get_by_user(user)
         result['group_layouts'] =  geardb.LayoutCollection(include_datasets=bool_include_members).get_by_users_groups(user)
+        result['recent_layouts'] = get_recent_layouts(user, bool_include_members)
 
     # NOTE: "null" values can happen but will be queried out in the SQL (unless there is a actual "null" share_id)
     if layout_share_id:
@@ -147,7 +176,7 @@ def main():
                 break
 
     # for each layout, determine if the user is the owner
-    for ltype in ['user', 'domain', 'group', 'shared', 'public']:
+    for ltype in ['user', 'domain', 'group', 'shared', 'public', 'recent']:
         for l in result[ltype + '_layouts']:
             l.is_owner = True if user and l.user_id == user.id else False
             # delete user_id and layout_id from the layout object

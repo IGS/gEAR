@@ -198,8 +198,6 @@ export const setActiveDCCategory = (category) => {
 
     document.querySelector('#dropdown-content-dc').innerHTML = '';
 
-    let recentChosen = false;
-
     switch (category) {
         case 'domain':
             data = datasetCollectionState.data.domain_layouts;
@@ -208,8 +206,8 @@ export const setActiveDCCategory = (category) => {
             data = datasetCollectionState.data.user_layouts;
             break;
         case 'recent':
-            //data = datasetCollectionState.data.recent_layouts;
-            recentChosen = true;
+            // Collections the user viewed most recently, newest first (from their user history)
+            data = datasetCollectionState.data.recent_layouts;
             break;
         case 'group':
             data = datasetCollectionState.data.group_layouts;
@@ -219,22 +217,19 @@ export const setActiveDCCategory = (category) => {
             break;
     }
 
-    if (recentChosen) {
-        // prevent from breaking
-        return;
-    }
-
     if (!data) {
         // User may be logged out and selected "saved"
         return;
     }
 
-    // sort the data by label before iterating
-    data.sort((a, b) => {
-        if (a.label.toUpperCase() < b.label.toUpperCase()) {return -1}
-        if (a.label.toUpperCase() > b.label.toUpperCase()) {return 1}
-        return 0;
-    });
+    // Sort by label before iterating, except "Recently viewed", which stays newest first
+    if (category !== 'recent') {
+        data.sort((a, b) => {
+            if (a.label.toUpperCase() < b.label.toUpperCase()) {return -1}
+            if (a.label.toUpperCase() > b.label.toUpperCase()) {return 1}
+            return 0;
+        });
+    }
 
     for (const entry of data) {
         const row = dc_item_template.content.cloneNode(true);

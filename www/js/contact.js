@@ -17,7 +17,7 @@ const REQUIRED_FIELDS = [
   { id: "super-impressive-security-check", message: "Please enter the correct answer (7 x 4).", isValid: (input) => input.value.trim() === SECURITY_CHECK_ANSWER },
 ];
 
-/** Name of the screenshot file after a successful upload to contact_screenshots/, or null if none. */
+/** Name the server gave the screenshot after a successful upload, or null if none. */
 let screenshot = null;
 
 /** Tom Select instance for the tags multi-select. */
@@ -299,21 +299,19 @@ document.getElementById("screenshot").addEventListener("change", async (event) =
   uploadStatusElt.textContent = "Uploading...";
   uploadStatusElt.classList.remove("is-hidden");
 
-  // The upload handler (blueimp jQuery-File-Upload PHP) expects multipart form data in the "files[]" field
   const uploadData = new FormData();
-  uploadData.append("files[]", file);
+  uploadData.append("screenshot", file);
 
   try {
-    const { data } = await axios.post("contact_screenshots/", uploadData);
-    const uploaded = data?.files?.[0];
+    const { data } = await axios.post("./cgi/store_contact_screenshot.cgi", uploadData);
 
-    if (!uploaded || uploaded.error) {
-      throw new Error(uploaded?.error || "No file information returned by the upload handler");
+    if (!data.success) {
+      showUploadFailure(`${file.name} was not uploaded. ${data.message}`);
+      return;
     }
 
-    // Collect name of screenshot. Should be just one file
-    screenshot = uploaded.name;
-    uploadStatusElt.textContent = `${screenshot} uploaded successfully!`;
+    screenshot = data.filename;
+    uploadStatusElt.textContent = `${file.name} uploaded successfully!`;
     uploadStatusElt.classList.add("has-text-success");
   } catch (error) {
     logErrorInConsole(error);

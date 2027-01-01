@@ -12,6 +12,12 @@ variable "DATE" {
     default = "devel"
 }
 
+# Set to "true" to add the optional bin/ script packages (docker/requirements-bin.txt) to python-base:
+# INSTALL_BIN_DEPS=true docker buildx bake --allow=fs.read=.. python-base
+variable "INSTALL_BIN_DEPS" {
+    default = "false"
+}
+
 group "all" {
   targets = [
     "python-base",
@@ -54,6 +60,9 @@ target "python-base" {
     inherits = ["_common"]
     context = "."
     dockerfile = "Dockerfile.python"
+    args = {
+        INSTALL_BIN_DEPS = "${INSTALL_BIN_DEPS}"
+    }
     tags = ["${REGISTRY}/gear-python-base:${TAG}", "${REGISTRY}/gear-python-base:${DATE}"]
 }
 

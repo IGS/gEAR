@@ -250,12 +250,13 @@
                   <span class="has-text-weight-medium column">Report output as </span>
                   <div class="control is-expanded column">
                     <div class="select is-fullwidth">
-                      <select class="js-compare-log-base" id="log-base" aria-label="Report output format">
+                      <select class="js-compare-log-base" id="log-base" aria-label="Report output format" aria-describedby="log-base-note" data-testid="log-base-select">
                         <option value="raw">None - Raw values</option>
                         <option value="2" selected="selected">Log2</option>
                         <option value="10">Log10</option>
                       </select>
                     </div>
+                    <p id="log-base-note" class="help is-hidden" data-testid="log-base-note" aria-live="polite"></p>
                   </div>
                 </div>
                 <div class="content columns">
@@ -405,13 +406,19 @@
                   <div class="field is-narrow">
                     <div class="control">
                       <label class="radio" disabled>
-                        <input type="radio" name="genecart_type" value="unweighted" disabled>
+                        <input type="radio" name="genecart_type" value="unweighted" disabled data-testid="genecart-type-unweighted">
                         Unweighted (saves only selected genes)
                       </label>
                     </div>
                     <div class="control">
+                      <label class="radio" disabled>
+                        <input type="radio" name="genecart_type" value="weighted-selected" disabled data-testid="genecart-type-weighted-selected">
+                        Weighted (saves only selected genes, with their fold changes)
+                      </label>
+                    </div>
+                    <div class="control">
                       <label class="radio">
-                        <input type="radio" name="genecart_type" value="weighted" checked>
+                        <input type="radio" name="genecart_type" value="weighted" checked data-testid="genecart-type-weighted">
                         Weighted (saves all genes from dataset)
                       </label>
                     </div>

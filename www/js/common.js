@@ -380,14 +380,10 @@ $(document).on('click', 'button#submit_forgot_pass_email', function(e) {
 
     const email = $('input#forgot_pass_email').val();
 
-    //send a trimmed current url. Helps to be more dynamic for easier testing
-    const current_url = window.location.href;
-    const current_page = current_url.lastIndexOf("/");
-    const destination_page = `${current_url.substring(0, current_page)}/index.html`;
     $.ajax({
         url: './cgi/send_email.cgi',
         type: 'POST',
-        data: { 'email': email, 'scope': 'forgot_password', 'destination_page': destination_page },
+        data: { 'email': email, 'scope': 'forgot_password' },
         dataType: 'json'
     }).done((data) => {
             $('#submit_wait_c').hide();

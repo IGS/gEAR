@@ -82,3 +82,32 @@ def test_get_organism_name_by_id_uses_organism_attributes(organisms):
     """Regression for #865: get_organism_name_by_id reads Organism.label, returning "" for an unknown id."""
     assert orthology.get_organism_name_by_id(1) == "Mouse"
     assert orthology.get_organism_name_by_id(99) == ""
+
+
+# ---------------------------------------------------------------- #1416 several IDs for one gene
+
+# Since #1416 the orthology script writes a row for each Ensembl ID gEAR knows for a gene, so
+# one ortholog pair can appear on several rows with the same symbols.
+ORTHOMAP_ROWS_WITH_ID_VARIANTS = [
+    ("ENSMUSG01", "Atoh1", "ENSRNOG00000000101", "Atoh1", 10),
+    ("ENSMUSG01", "Atoh1", "ENSRNOG00000000001", "Atoh1", 10),
+    ("ENSMUSG02", "Pou4f3", "ENSRNOG00000000002", "Pou4f3", 10),
+]
+
+
+@pytest.fixture
+def orthomap_file_with_id_variants(tmp_path, monkeypatch):
+    orthomap_df = pd.DataFrame(ORTHOMAP_ROWS_WITH_ID_VARIANTS, columns=ORTHOMAP_COLUMNS)
+    monkeypatch.setattr(orthology, "create_orthology_df", lambda _path: orthomap_df.copy())
+    return tmp_path / "orthomap.1.ensembl__6.ensembl.hdf5"
+
+
+def test_map_single_gene_lists_each_ortholog_once(orthomap_file_with_id_variants):
+    """Regression for #1416: map_single_gene lists an ortholog symbol once, even when the map has a row for each of its IDs."""
+    assert orthology.map_single_gene("Atoh1", orthomap_file_with_id_variants) == ["Atoh1"]
+
+
+def test_map_multiple_genes_lists_each_ortholog_once(orthomap_file_with_id_variants):
+    """Regression for #1416: map_multiple_genes lists each ortholog symbol once, even when the map has a row for each of its IDs."""
+    mapped = orthology.map_multiple_genes(["atoh1", "Pou4f3"], orthomap_file_with_id_variants)
+    assert mapped == {"atoh1": ["Atoh1"], "Pou4f3": ["Pou4f3"]}

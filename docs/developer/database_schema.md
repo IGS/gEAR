@@ -23,8 +23,8 @@ The schema predates the current UI wording. Code and tables use the old names:
 | `organism` | Supported organisms (Mouse=1, Human=2, Zebrafish=3, Chicken=5, Rat=6, Marmoset=7, Roundworm=8). IDs are hard-coded in annotation loaders; do not renumber. |
 | `guser` | User accounts: name, email, institution, password hash (`pass`), `is_admin`, `is_curator`, `colorblind_mode`, `default_org_id` -> `organism`, `layout_id` -> `layout` (user's current collection), `help_id`. |
 | `user_session` | Session IDs issued at login (`www/cgi/login.v2.cgi`); `user_id` -> `guser`. Looked up by `geardb.get_user_from_session_id()`. |
-| `ggroup` | User-created groups; `creator_id` -> `guser`. |
-| `user_group_membership` | User <-> group membership. |
+| `ggroup` | Lab groups (`lib/gear/groups.py`, managed on `groups.html`). `creator_id` -> `guser` manages the group (as do site admins); `label`, `description`, `join_code` (unique; anyone who enters it joins), optional `pi_user_id` -> `guser` (a member), `date_created`. |
+| `user_group_membership` | User <-> group membership, unique per pair, with `date_joined`. Being a member shows you only what other members shared with the group (`dataset_group_membership`, `layout_group_membership`, `gene_cart_group_membership`), not everything they own. |
 | `event` | Workshop/event definitions with capacity and waitlist size (seeded with ARO 2023 sessions). |
 | `event_registration` | User registrations for events (`www/cgi/set_user_event_registration.cgi`, `get_event_registration_list.cgi`). |
 
@@ -32,16 +32,17 @@ The schema predates the current UI wording. Code and tables use the old names:
 
 | Table | Purpose |
 |-------|---------|
-| `dataset` | One row per dataset. `id` is a UUID string that also names the files on disk (`www/datasets/<id>.h5ad`). Key columns: `owner_id` -> `guser`, `organism_id` -> `organism`, `title`, `ldesc`, `dtype` (values used by the uploader: `single-cell-rnaseq`, `single-nucleus-rnaseq`, `bulk-rnaseq`, `microarray`, `spatial`, `gosling`; legacy default `svg-expression`), `share_id`, `is_public`, `is_downloadable`, `load_status` (`pending`/`loading`/`completed`/`failed`), `has_h5ad`, `marked_for_removal`, GEO/PubMed IDs, sequencing metadata, contact fields, `annotation_source`/`annotation_release`, `user_pii_affirmed`. FULLTEXT indexes on title/ldesc(/geo_id/pubmed_id) back dataset search. Column lengths are mirrored in `www/js/upload_dataset.js` validation. |
+| `dataset` | One row per dataset. `id` is a UUID string that also names the files on disk (`www/datasets/<id>.h5ad`). Key columns: `owner_id` -> `guser`, `organism_id` -> `organism`, `title`, `ldesc`, `dtype` (values used by the uploader: `single-cell-rnaseq`, `single-nucleus-rnaseq`, `bulk-rnaseq`, `microarray`, `spatial`, `gosling`; legacy default `svg-expression`), `share_id`, `is_public`, `is_downloadable`, `load_status` (`pending`/`loading`/`completed`/`failed`), `has_h5ad`, `marked_for_removal`, GEO/PubMed IDs, sequencing metadata, contact fields, `annotation_source`/`annotation_release`, `user_pii_affirmed`, and the v2 metadata template fields (`repository_accession`, `device` (OBI term ID) and `assay` (OBI or EFO term ID, filled in from the dataset type when not given), `library_cons_method`, `rna_extraction_method`, `microarray_hybridization_protocol`, `normalization_method`, `log_transformation`, `primary_analysis_completed`, `file_format`, and `pi_name`, the principal investigator, indexed for finding a lab's datasets), with `metadata_version`/`metadata_source` recording which template and source (uploader, curator, backfill) filled them and `curation_flags` (JSON) listing issues for curators. The template is defined in `lib/gear/metadata_fields.py`; existing databases are updated with `bin/migrations/390_dataset_metadata_v2.sql`. Columns holding user text (title, ldesc, contact fields, the method fields, `pi_name`, and `tag.label`) are utf8mb4 so Greek letters and other non-latin1 characters can be stored; on databases created before that migration the other columns, including `id`, stay latin1 to match the foreign keys that reference them. FULLTEXT indexes on title/ldesc(/geo_id/pubmed_id) back dataset search. Column lengths are mirrored in `www/js/upload_dataset.js` validation. |
 | `dataset_shares` | Per-user access grants to private datasets (`is_allowed`). |
+| `dataset_group_membership` | Datasets their owners shared with a `ggroup` (unique per pair). Searched as "Group-affiliated" by `gear.search.access`. |
 | `dataset_link` | Custom external URLs shown with a dataset (`resource`, `label`, `url`); no foreign key declared. `geardb.DatasetLink`. |
-| `dataset_tag` | Dataset <-> `tag` link. |
+| `dataset_tag` | Dataset <-> `tag` link. The metadata template's `keywords` are stored as tags. |
+| `dataset_ontology_term` | A dataset's tissue (`field = 'tissue_type'`, Uberon) and cell type (`'cell_type'`, CL) term IDs, rolled up from its sample metadata at upload (`gear.ontology`) for searching. |
+| `ontology_term` | Cache of ontology term names (`term_id` like `CL:0000601`, `label`) looked up from EBI OLS by `gear.ontology_terms.lookup_terms()`. |
 | `note` | User notes attached to a dataset (`title`, `ldesc`, `is_public`). |
 | `dataset_epiviz` | Legacy Epiviz track metadata. No longer written by application code (Gosling replaced Epiviz; see `add_gosling_display_curation()` in `lib/geardb.py`). |
 | `supplemental_images` | Gene-level image URLs by `gene_symbol`/`ensembl_id`. Not referenced by current code. |
 | `anatomy` | Organism-specific anatomy hierarchy (`parent_id` self-reference). Not referenced by current application code. |
-
-`dataset_group_membership` is present in the file but commented out; dataset sharing uses `dataset_shares` instead.
 
 ## Displays and collections (layouts)
 
@@ -104,7 +105,7 @@ guser 1--* user_session
 guser 1--* dataset 1--* dataset_display 1--* layout_displays *--1 layout *--1 guser
                    \--* dataset_shares, dataset_tag, note, dataset_preference
 guser 1--* gene_cart 1--* gene_cart_member
-ggroup *--* guser (user_group_membership), layout (layout_group_membership), gene_cart (gene_cart_group_membership)
+ggroup *--* guser (user_group_membership), dataset (dataset_group_membership), layout (layout_group_membership), gene_cart (gene_cart_group_membership)
 folder 1--* folder_member --> layout | gene_cart (by item_type)
 guser.layout_id --> layout   (added by ALTER TABLE after layout is created)
 ```
@@ -115,7 +116,30 @@ Most child tables use `ON DELETE CASCADE`, so deleting a `guser` removes their d
 
 - `gene_urls` (columns `gene_id`, `label`, `url`) is inserted into by `lib/loaderutils.py`, `bin/load_zfin_id_urls.py` and `bin/load_mirna_fam_data.py` but has no `CREATE TABLE` in `create_schema.sql`.
 - Several `bin/` scripts (`remove_marked_datasets.py`, `rescore_*_dataset_coloring.py`, `convert_legacy_dataset_to_3tab.py`) query a legacy `expression` table that is not in the schema.
-- The seed `guser` rows use MD5 hashes while the column comment mentions SHA3-256.  Older entries will still use the MD5 hashes for legacy purposes, while any new users or updated passwords use the SHA3-256 hashes.
+- The seed `guser` rows use MD5 hashes. See [Password hashes](#password-hashes).
+
+## Password hashes
+
+`guser.pass` holds the output of `gear.passwords.hash_password()` (`lib/gear/passwords.py`): a salted scrypt hash stored as `scrypt$<n>$<r>$<p>$<salt>$<key>` (86 characters with the current settings). The cost settings are part of the value, so they can be raised in `passwords.py` without invalidating stored passwords.
+
+Accounts older than this hold an unsalted SHA3-256 (64 characters) or MD5 (32 characters) hexdigest. These still work. `www/cgi/login.v2.cgi` replaces one with a scrypt hash the next time its user logs in, which is the only time the plaintext password is available. Accounts that never log in again keep their old hash; the only way to remove those is to expire them (below).
+
+A `pass` of `-1` means the password has expired. No password matches it, and signing in tells the user to use the password reset form. To expire everyone's password, see [Expiring all passwords](./setup/mysql.md#expiring-all-passwords).
+
+### Updating an existing server
+
+The column was `VARCHAR(64)`, which is too short for a scrypt hash. Run this on each existing database **before** deploying the code that writes scrypt hashes:
+
+```sql
+ALTER TABLE guser MODIFY pass VARCHAR(255);
+```
+
+`bin/migrations/guser_pass_length.sql` does this.
+
+If the code is deployed first:
+
+- With MySQL in strict mode (the default), creating an account or changing a password fails with a "Data too long" error until the column is altered. Logging in still works, and existing hashes are left as they are.
+- Without strict mode MySQL truncates the value, so a password set during that time doesn't work and has to be reset after the column is altered. The upgrade at login checks the stored length and rolls back, so existing accounts are not affected.
 
 ## Related documentation
 

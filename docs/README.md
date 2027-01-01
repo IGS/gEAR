@@ -33,6 +33,8 @@ Comprehensive guide covering:
 - Testing procedures
 - Common development tasks
 
+New contributors should start with [CONTRIBUTING.md](../CONTRIBUTING.md) (how to report issues and submit pull requests) and the [Code of Conduct](../CODE_OF_CONDUCT.md).
+
 ### Quick Links for Developers
 
 - **[Setup Guides](developer/setup/README.md)** - Server installation and configuration
@@ -165,5 +167,5 @@ When adding or updating documentation:
 
 ---
 
-**Last Updated**: September 2026
+**Last Updated**: December 2026
 **Maintainer**: @adkinsrs maintains infrastructure documentation

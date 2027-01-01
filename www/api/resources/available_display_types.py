@@ -11,7 +11,12 @@ import geardb
 from flask import request
 from flask_restful import Resource
 
-from .common import get_adata_shadow, get_spatial_adata
+from .common import (
+    DATASET_LOAD_ERROR,
+    get_adata_shadow,
+    get_spatial_adata,
+    log_exception,
+)
 
 
 def tsne_or_umap_present(ana):
@@ -76,10 +81,11 @@ class MGAvailableDisplayTypes(Resource):
                 "success": -1,
                 'message': "No dataset file found."
             }
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not load dataset {ds.id} for its available display types:")
             return {
                 "success": -1,
-                'message': str(e)
+                'message': DATASET_LOAD_ERROR
             }
 
         columns = adata.obs.columns.tolist()
@@ -164,7 +170,7 @@ class AvailableDisplayTypes(Resource):
 
         line = False
         scatter = True  # Should always have scatter as an option
-        #contour = False
+        scatter3d = False
         tsne_static = False
         umap_static = False
         pca_static = False
@@ -199,10 +205,11 @@ class AvailableDisplayTypes(Resource):
                 "success": -1,
                 'message': "No dataset file found."
             }
-        except Exception as e:
+        except Exception:
+            log_exception(f"Could not load dataset {ds.id} for its available display types:")
             return {
                 "success": -1,
-                'message': str(e)
+                'message': DATASET_LOAD_ERROR
             }
 
         if hasattr(adata, 'obsm') and 'X_tsne' in adata.obsm:
@@ -222,6 +229,7 @@ class AvailableDisplayTypes(Resource):
           if ds.dtype == "svg-expression":
             available_display_types = {
               "scatter": scatter,
+              "scatter3d": False,
               "tsne_static": tsne_static,
               "umap_static": umap_static,
               "pca_static": pca_static,
@@ -230,7 +238,6 @@ class AvailableDisplayTypes(Resource):
               "bar": True if len(columns) else False,
               "violin": True if len(columns) else False,
               "line": True if line or "time_point" in columns else False,
-              #"contour":True if len(columns) else False,
               "svg": svg_exists
             }
             if svg_exists:
@@ -281,8 +288,13 @@ class AvailableDisplayTypes(Resource):
           umap_static = True
           pca_static = True
 
+        # 3-D scatter needs three continuous axes. Expression is one, and the same
+        # condition as the dynamic embedding plot guarantees two more.
+        scatter3d = tsne_umap_pca_dynamic
+
         available_display_types = {
           "scatter": scatter,
+          "scatter3d": scatter3d,
           "tsne_static": tsne_static,
           "umap_static": umap_static,
           "pca_static": pca_static,
@@ -291,7 +303,6 @@ class AvailableDisplayTypes(Resource):
           "bar": True if len(columns) else False,
           "violin": True if len(columns) else False,
           "line": True if line or "time_point" in columns else False,
-          #"contour":True if len(columns) else False,
           "svg": svg_exists
         }
 

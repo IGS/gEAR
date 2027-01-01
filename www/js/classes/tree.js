@@ -515,21 +515,27 @@ export class DatasetTree extends Tree {
         this.domainDatasets.forEach((item) => {
             this.addNode(treeData, this.usedIDs, item.value, 'domain_node', item.text, this.nodeType, {
                 "dataset_id": item.dataset_id,
-                'organism_id': item.organism_id
+                'organism_id': item.organism_id,
+                // The comparison tool locks its log option for already-logged datasets (#1385)
+                "log_transformation": item.log_transformation
             })
         });
 
         this.sharedDatasets.forEach((item) => {
             this.addNode(treeData, this.usedIDs, item.value, 'shared_node', item.text, this.nodeType, {
                 "dataset_id": item.dataset_id,
-                'organism_id': item.organism_id
+                'organism_id': item.organism_id,
+                // The comparison tool locks its log option for already-logged datasets (#1385)
+                "log_transformation": item.log_transformation
             })
         });
 
         this.userDatasets.forEach((item) => {
             this.addNode(treeData, this.usedIDs, item.value, 'user_node', item.text, this.nodeType, {
                 "dataset_id": item.dataset_id,
-                'organism_id': item.organism_id
+                'organism_id': item.organism_id,
+                // The comparison tool locks its log option for already-logged datasets (#1385)
+                "log_transformation": item.log_transformation
             })
         });
 

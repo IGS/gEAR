@@ -66,6 +66,38 @@ class TestLayoutCollectionConnection:
         assert len(connections) == 2
 
 
+class TestLayoutCollectionGetByShareIds:
+    """get_by_share_ids() backs "Recently viewed": the order given is kept and missing collections are skipped."""
+
+    @pytest.fixture
+    def collection(self, monkeypatch):
+        import geardb
+        from unittest import mock
+
+        cnx = mock.MagicMock(name="cnx")
+        cnx.cursor.return_value.fetchall.return_value = []
+        cnx.is_connected.return_value = True
+        monkeypatch.setattr(geardb.gear.db.MySQLDB, "connect", lambda self: cnx)
+        monkeypatch.setattr(geardb.LayoutCollection, "_shared_cnx", None)
+        layouts = geardb.LayoutCollection(include_datasets=False)
+        return layouts, cnx.cursor.return_value
+
+    def test_order_follows_the_share_ids(self, collection):
+        layouts, cursor = collection
+        # id, label, is_current, user_id, share_id, is_domain, is_public; the database order differs
+        cursor.fetchall.return_value = [(2, "B", 0, 1, "B2", 0, 1), (1, "A", 0, 1, "A1", 0, 0)]
+        found = layouts.get_by_share_ids(["A1", "GONE", "B2"])
+        assert [layout.share_id for layout in found] == ["A1", "B2"]
+        sql, params = cursor.execute.call_args.args
+        assert "IN (%s, %s, %s)" in sql and params == ("A1", "GONE", "B2")
+
+    def test_no_share_ids_runs_no_query(self, collection):
+        layouts, cursor = collection
+        cursor.execute.reset_mock()
+        assert layouts.get_by_share_ids([]) == []
+        cursor.execute.assert_not_called()
+
+
 class TestGetSourceArchivePath:
     @pytest.fixture
     def dataset(self, monkeypatch, tmp_path):

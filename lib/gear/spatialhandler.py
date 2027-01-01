@@ -21,6 +21,7 @@ import pandas as pd
 import spatialdata as sd
 import spatialdata_io as sdio
 import xarray
+from gear.metadata_fields import SPATIAL_NORMALIZATION_METHOD
 from gear.utils.gene_mapping import update_var_with_ensembl_ids
 from gear.utils.job_coordination import raise_if_upload_deleted
 from spatialdata.transformations import (
@@ -65,6 +66,75 @@ def _gunzip_member(tf: tarfile.TarFile, entry: tarfile.TarInfo, extract_dir: str
     with entry_io, gzip.open(entry_io) as gz_in, open(target, "wb") as out_f:
         shutil.copyfileobj(gz_in, out_f)
 
+def _upload_members(tf: tarfile.TarFile, extract_dir: str) -> typing.Iterator[tarfile.TarInfo]:
+    """
+    Yield the tarball members to extract, in archive order, in a single pass over the archive.
+
+    Skips macOS tar artifacts (.DS_Store and ._ files), and raises UploadCancelledError if the
+    upload (the parent of extract_dir) is deleted mid-extraction, since extraction would
+    otherwise recreate the deleted directory.
+    """
+    for entry in tf:
+        raise_if_upload_deleted(os.path.dirname(extract_dir))
+        if ".DS_Store" in entry.name or "._" in entry.name:
+            continue
+        yield entry
+
+def _flatten_shared_folders(extract_dir: str, keep_dirs: tuple[str, ...] = (), moved_to_top: tuple[str, ...] = ()) -> str:
+    """
+    Move the extracted files out of any folders that wrap all of them, so they sit at the top of
+    extract_dir. Returns the folder path that was removed (e.g. "Users/me/run1/"), or "" if none.
+
+    Users often build the tarball from a parent folder (e.g. "tar cvf upload.tar /Users/me/run1"),
+    which wraps every file in "Users/me/run1/", while each platform expects its files at the top.
+    This works on the extracted files rather than reading the archive's file list up front, which
+    would cost a second decompression pass over a .tar.gz.
+
+    keep_dirs: folders that are part of the platform's own layout (e.g. Visium's "spatial"). They
+        are kept even when every file sits inside one.
+    moved_to_top: names the handler already moved to the top during extraction (e.g.
+        "clusters.csv"). They don't count as files outside the wrapping folders.
+    """
+    raise_if_upload_deleted(os.path.dirname(extract_dir))
+
+    # Walk down while a folder holds nothing but a single folder
+    data_dir = extract_dir
+    while True:
+        names = [name for name in os.listdir(data_dir)
+                 if not (data_dir == extract_dir and name in moved_to_top)]
+        if len(names) != 1 or names[0] in keep_dirs:
+            break
+        only_child = os.path.join(data_dir, names[0])
+        if os.path.islink(only_child) or not os.path.isdir(only_child):
+            break
+        data_dir = only_child
+
+    if data_dir == extract_dir:
+        return ""
+    removed = os.path.relpath(data_dir, extract_dir).replace(os.sep, "/") + "/"
+
+    # Move the data folder aside first, so a file inside it that has the same name as the
+    #  outermost wrapping folder (e.g. "data/data/") doesn't collide with that folder
+    holding_dir = os.path.join(extract_dir, ".flatten")
+    os.rename(data_dir, holding_dir)
+    # What is left of the wrapping folders is empty
+    _remove_dir(os.path.join(extract_dir, removed.split("/")[0]))
+
+    for name in os.listdir(holding_dir):
+        target = os.path.join(extract_dir, name)
+        if os.path.lexists(target):
+            raise Exception(f"'{name}' is in the tarball both at the top and inside '{removed}'. Please include it only once.")
+        os.rename(os.path.join(holding_dir, name), target)
+    os.rmdir(holding_dir)
+    return removed
+
+def _path_after_flatten(path: str | None, extract_dir: str, removed: str) -> str | None:
+    """Return where a file recorded during extraction sits after _flatten_shared_folders() removed `removed`."""
+    wrapped_dir = os.path.join(extract_dir, removed)
+    if path and removed and path.startswith(wrapped_dir):
+        return os.path.join(extract_dir, path[len(wrapped_dir):])
+    return path
+
 def _raise_if_missing_inputs(extract_dir: str, platform: str, required: dict[str, str | list[str]]) -> None:
     """
     Raise one exception naming every required input not found after tarball extraction.
@@ -81,6 +151,56 @@ def _raise_if_missing_inputs(extract_dir: str, platform: str, required: dict[str
             missing.append(name)
     if missing:
         raise Exception("Required {} files not found in tarball: {}.".format(platform, ", ".join(missing)))
+
+def _csv_columns(csv_path: str, upload_name: str, encoding: str | None = None) -> list[str]:
+    """
+    Return the column names in a CSV file's header row. Pass the same encoding the file is read
+    with later, so the names match what that later read sees.
+
+    upload_name is the file's name in the tarball, for the error raised when the file is empty.
+    """
+    try:
+        return [str(column) for column in pd.read_csv(csv_path, nrows=0, encoding=encoding).columns]
+    except pd.errors.EmptyDataError:
+        raise Exception(f"{upload_name} in the tarball is empty.")
+
+# "utf-8-sig" drops the invisible byte-order mark that Excel's "CSV UTF-8" format puts before
+#  the first column name, which would otherwise read as "\ufeffBarcode"
+CLUSTERS_CSV_ENCODING = "utf-8-sig"
+
+def _raise_if_bad_clusters_csv(clustering_csv_path: str) -> None:
+    """
+    Raise a clear error unless clusters.csv has columns named exactly "Barcode" and "Cluster",
+    which is how the handlers read it later. Names the columns found, so a typo such as
+    "Clusters" is easy to spot.
+    """
+    columns = _csv_columns(clustering_csv_path, "clusters.csv", encoding=CLUSTERS_CSV_ENCODING)
+    if "Barcode" not in columns or "Cluster" not in columns:
+        raise Exception(
+            "clusters.csv must have columns named exactly 'Barcode' and 'Cluster' (found: {}).".format(", ".join(columns))
+        )
+
+def _raise_if_headerless_visium_positions(extract_dir: str) -> None:
+    """
+    Raise a clear error if spatial/tissue_positions.csv lacks the pixel coordinate header columns.
+
+    spatialdata-io reads tissue_positions.csv (Space Ranger 2) with a header row, but
+    tissue_positions_list.csv (Space Ranger 1) without one. A Space Ranger 1 file uploaded under
+    the Space Ranger 2 name otherwise fails deep inside spatialdata-io with a pandas KeyError.
+    The list file takes priority when both are present, so the check only applies without it.
+    """
+    spatial_dir = os.path.join(extract_dir, "spatial")
+    positions_path = os.path.join(spatial_dir, VisiumKeys.SPOTS_FILE_2)
+    if os.path.exists(os.path.join(spatial_dir, VisiumKeys.SPOTS_FILE_1)) or not os.path.exists(positions_path):
+        return
+    upload_name = f"spatial/{VisiumKeys.SPOTS_FILE_2}"
+    columns = _csv_columns(positions_path, upload_name)
+    if VisiumKeys.SPOTS_X not in columns or VisiumKeys.SPOTS_Y not in columns:
+        raise Exception(
+            f"{upload_name} has no '{VisiumKeys.SPOTS_Y}' and '{VisiumKeys.SPOTS_X}' header columns. "
+            f"Space Ranger 1 writes this file without a header row, named {VisiumKeys.SPOTS_FILE_1}. "
+            f"If your file has no header row, rename it to spatial/{VisiumKeys.SPOTS_FILE_1}."
+        )
 
 def _select_pyramid_level(img, max_dim: int = 4000):
     """
@@ -118,6 +238,10 @@ class SpatialHandler(ABC):
 
     Attributes:
         NORMALIZED_TABLE_NAME (str): Default name for the normalized table.
+        NORMALIZATION_METHOD (str): The dataset's normalization_method when compute_qc_and_embeddings()
+            normalizes the counts (#1407).
+        applied_normalize_and_log1p (bool): Whether compute_qc_and_embeddings() normalized and
+            natural-log transformed the table's values.
 
     Properties:
         normalized_table_name (str): Name of the normalized table.
@@ -139,11 +263,13 @@ class SpatialHandler(ABC):
     """
 
     NORMALIZED_TABLE_NAME = "table"
+    NORMALIZATION_METHOD = SPATIAL_NORMALIZATION_METHOD
 
     def __init__(self):
         self._adata = None
         self._sdata = None
         self._zarr_path = None
+        self.applied_normalize_and_log1p = False
 
     @property
     def normalized_table_name(self):
@@ -652,7 +778,7 @@ class SpatialHandler(ABC):
         self.compute_qc_and_embeddings()
         return self
 
-    def compute_qc_and_embeddings(self) -> "SpatialHandler":
+    def compute_qc_and_embeddings(self, already_logged: bool = False) -> "SpatialHandler":
         """
         Run single-cell QC and embedding steps on self.sdata.tables["table"] (AnnData object).
 
@@ -660,13 +786,21 @@ class SpatialHandler(ABC):
         calculate_qc_metrics, highly_variable_genes (top 2000), PCA, neighbors, UMAP.
         The processed AnnData replaces the original in self.sdata.tables["table"].
 
+        normalize_total and log1p are skipped when already_logged is True, so logged values are not
+        logged a second time (#1407). self.applied_normalize_and_log1p says whether they ran, so the
+        upload can record the dataset's log transformation and normalization.
+
         No-ops if "X_umap" is already present in obsm, so it's safe to call more
         than once (e.g. when re-processing an already-standardized dataset).
+
+        Args:
+            already_logged (bool): The uploader says the values are already log-transformed.
 
         Returns:
             SpatialHandler: Returns self to allow method chaining.
         """
         adata = self.sdata.tables["table"]
+        self.applied_normalize_and_log1p = False
 
         # Ensure Ensembl IDs are not duplicated, which will throw errors downstream
         adata.var_names_make_unique()
@@ -676,8 +810,10 @@ class SpatialHandler(ABC):
 
         import scanpy as sc
 
-        sc.pp.normalize_total(adata, inplace=True)
-        sc.pp.log1p(adata)
+        if not already_logged:
+            sc.pp.normalize_total(adata, inplace=True)
+            sc.pp.log1p(adata)
+            self.applied_normalize_and_log1p = True
 
         # Add qc-metrics (so we can filter on them later if desired)
         sc.pp.calculate_qc_metrics(adata, log1p=False, percent_top=None, inplace=True)
@@ -785,7 +921,7 @@ class CosMxHandler(SpatialHandler):
     * 'CellLabels': Directory containing the labels.
 
     For the files, a dataset id prefix is optional and will be stripped. Files may sit at the
-    tarball root or inside a single top-level folder.
+    tarball root or inside folders: the required files and directories are found by name at any depth.
     """
 
     @property
@@ -1005,14 +1141,7 @@ class CosMxHandler(SpatialHandler):
         transcripts_present = False
 
         with tarfile.open(filepath, mode) as tf:
-            for entry in tf:
-                # Extraction recreates missing directories, so stop if the upload
-                #  (the parent of extract_dir) was deleted mid-processing
-                raise_if_upload_deleted(os.path.dirname(extract_dir))
-                # Skip any BSD tar artifacts, like files that start with ._ or .DS_Store
-                if ".DS_Store" in entry.name or "._" in entry.name:
-                    continue
-
+            for entry in _upload_members(tf, extract_dir):
                 # Gzipped members (e.g. exprMat_file.csv.gz) are decompressed below, under the name without .gz
                 is_gzipped = entry.isfile() and entry.name.endswith(".gz")
                 if is_gzipped:
@@ -1044,6 +1173,9 @@ class CosMxHandler(SpatialHandler):
 
                 # Extract file into tmp dir
                 tf.extract(entry, path=extract_dir)
+
+        # No _flatten_shared_folders() here: the loop above already finds the CosMx files and
+        #  directories by name at any depth and moves them to the top.
 
         # Report missing inputs by the names users give them. read_cosmx() reports the internal
         #  STANDARD_DATASET_ID-prefixed names instead, which wrongly suggests that prefix is required.
@@ -1182,13 +1314,7 @@ class CurioHandler(SpatialHandler):
         _remove_dir(extract_dir)
 
         with tarfile.open(filepath, mode) as tf:
-            for entry in tf:
-                # Extraction recreates missing directories, so stop if the upload
-                #  (the parent of extract_dir) was deleted mid-processing
-                raise_if_upload_deleted(os.path.dirname(extract_dir))
-                # Skip any BSD tar artifacts, like files that start with ._ or .DS_Store
-                if ".DS_Store" in entry.name or "._" in entry.name:
-                    continue
+            for entry in _upload_members(tf, extract_dir):
                 # Extract file into tmp dir
                 filepath = "{0}/{1}".format(extract_dir, entry.name)
                 tf.extract(entry, path=extract_dir)
@@ -1197,6 +1323,10 @@ class CurioHandler(SpatialHandler):
                     h5ad_file = filepath
                 elif entry.name.endswith("variable_features_spatial_moransi.txt"):
                     spatial_moransi_file = filepath
+
+        removed = _flatten_shared_folders(extract_dir)
+        h5ad_file = _path_after_flatten(h5ad_file, extract_dir, removed)
+        spatial_moransi_file = _path_after_flatten(spatial_moransi_file, extract_dir, removed)
 
         """
         The sdio.curio function below uses the Moran's I-score file to overwrite the adata.var that was previously set
@@ -1327,19 +1457,16 @@ class GeoMxHandler(SpatialHandler):
         information_file = None
 
         with tarfile.open(filepath, mode) as tf:
-            for entry in tf:
-                # Extraction recreates missing directories, so stop if the upload
-                #  (the parent of extract_dir) was deleted mid-processing
-                raise_if_upload_deleted(os.path.dirname(extract_dir))
-                # Skip any BSD tar artifacts, like files that start with ._ or .DS_Store
-                if ".DS_Store" in entry.name or "._" in entry.name:
-                    continue
+            for entry in _upload_members(tf, extract_dir):
                 # Extract file into tmp dir
                 filepath = "{0}/{1}".format(extract_dir, entry.name)
                 tf.extract(entry, path=extract_dir)
 
                 if entry.name.endswith(".xlsx"):
                     information_file = filepath
+
+        removed = _flatten_shared_folders(extract_dir)
+        information_file = _path_after_flatten(information_file, extract_dir, removed)
 
         if information_file is None:
             raise Exception("Excel file containing sample and count information not found in tarball.")
@@ -1505,14 +1632,7 @@ class VisiumHandler(SpatialHandler):
         _remove_dir(extract_dir)
 
         with tarfile.open(filepath, mode) as tf:
-            for entry in tf:
-                # Extraction recreates missing directories, so stop if the upload
-                #  (the parent of extract_dir) was deleted mid-processing
-                raise_if_upload_deleted(os.path.dirname(extract_dir))
-                # Skip any BSD tar artifacts, like files that start with ._ or .DS_Store
-                if ".DS_Store" in entry.name or "._" in entry.name:
-                    continue
-
+            for entry in _upload_members(tf, extract_dir):
                 # Move clusters.csv to the root of the extract_dir if it is in a subdirectory
                 if entry.name.endswith("clusters.csv"):
                     entry.name = "clusters.csv"
@@ -1520,6 +1640,8 @@ class VisiumHandler(SpatialHandler):
                 # Extract file into tmp dir
                 filepath = "{0}/{1}".format(extract_dir, entry.name)
                 tf.extract(entry, path=extract_dir)
+
+        _flatten_shared_folders(extract_dir, keep_dirs=("spatial",), moved_to_top=("clusters.csv",))
 
         _raise_if_missing_inputs(extract_dir, "Visium", {
             f"{VisiumKeys.FILTERED_COUNTS_FILE} (optionally prefixed, e.g. Run1_{VisiumKeys.FILTERED_COUNTS_FILE})": f"*{VisiumKeys.FILTERED_COUNTS_FILE}",
@@ -1530,12 +1652,9 @@ class VisiumHandler(SpatialHandler):
             f"spatial/{VisiumKeys.SPOTS_FILE_1} or spatial/{VisiumKeys.SPOTS_FILE_2}": [f"spatial/{VisiumKeys.SPOTS_FILE_1}", f"spatial/{VisiumKeys.SPOTS_FILE_2}"],
         })
 
-        # If clustering file does not have "Barcode" and "Cluster" columns, raise an exception
         clustering_csv_path = "{}/clusters.csv".format(extract_dir)
-        with open(clustering_csv_path, 'r') as f:
-            first_line = f.readline()
-            if "Barcode" not in first_line or "Cluster" not in first_line:
-                raise Exception("clusters.csv file does not have 'Barcode' and 'Cluster' columns in clusters.csv file in tarball.")
+        _raise_if_bad_clusters_csv(clustering_csv_path)
+        _raise_if_headerless_visium_positions(extract_dir)
 
         try:
             sdata = sdio.visium(path=extract_dir, dataset_id=STANDARD_DATASET_ID)
@@ -1543,7 +1662,7 @@ class VisiumHandler(SpatialHandler):
             raise
 
         # add clustering information to the sdata.table.obs dataframe
-        clustering = pd.read_csv(clustering_csv_path)
+        clustering = pd.read_csv(clustering_csv_path, encoding=CLUSTERS_CSV_ENCODING)
         # make barcode as index
         clustering = clustering.set_index('Barcode')
         sdata.tables[self.NORMALIZED_TABLE_NAME].obs['clusters'] = clustering['Cluster'].astype('category')
@@ -1639,14 +1758,7 @@ class VisiumHDHandler(SpatialHandler):
         _remove_dir(extract_dir)
 
         with tarfile.open(filepath, mode) as tf:
-            for entry in tf:
-                # Extraction recreates missing directories, so stop if the upload
-                #  (the parent of extract_dir) was deleted mid-processing
-                raise_if_upload_deleted(os.path.dirname(extract_dir))
-                # Skip any BSD tar artifacts, like files that start with ._ or .DS_Store
-                if ".DS_Store" in entry.name or "._" in entry.name:
-                    continue
-
+            for entry in _upload_members(tf, extract_dir):
                 # IF directory has "square_" but not our target bin size, skip
                 if VisiumHDKeys.BIN_PREFIX in entry.name and self.table_name not in entry.name:
                     continue
@@ -1659,6 +1771,7 @@ class VisiumHDHandler(SpatialHandler):
                 filepath = "{0}/{1}".format(extract_dir, entry.name)
                 tf.extract(entry, path=extract_dir)
 
+        _flatten_shared_folders(extract_dir, keep_dirs=(VisiumHDKeys.BINNED_OUTPUTS,), moved_to_top=("clusters.csv",))
 
         binned_outputs_dir = "{}/{}".format(extract_dir, VisiumHDKeys.BINNED_OUTPUTS)
 
@@ -1675,12 +1788,7 @@ class VisiumHDHandler(SpatialHandler):
         _raise_if_missing_inputs(extract_dir, "Visium HD", required)
 
         clustering_csv_path = "{}/clusters.csv".format(extract_dir)
-
-        # If clustering file does not have "Barcode" and "Cluster" columns, raise an exception
-        with open(clustering_csv_path, 'r') as f:
-            first_line = f.readline()
-            if "Barcode" not in first_line or "Cluster" not in first_line:
-                raise Exception("clusters.csv file does not have 'Barcode' and 'Cluster' columns in clusters.csv file in tarball.")
+        _raise_if_bad_clusters_csv(clustering_csv_path)
 
         # https://github.com/scverse/spatialdata-io/issues/212
 
@@ -1705,7 +1813,7 @@ class VisiumHDHandler(SpatialHandler):
             raise
 
         # add clustering information to the sdata.table.obs dataframe
-        clustering = pd.read_csv(clustering_csv_path)
+        clustering = pd.read_csv(clustering_csv_path, encoding=CLUSTERS_CSV_ENCODING)
         # make barcode as index
         clustering = clustering.set_index('Barcode')
         sdata.tables[self.table_name].obs['clusters'] = clustering['Cluster'].astype('category')
@@ -1824,30 +1932,8 @@ class XeniumHandler(SpatialHandler):
 
         _remove_dir(extract_dir)
 
-        # settings to enable or disable based on if a file is present in the uploaded tarball
-        include_raster_labels = False
-        cell_boundaries_present = False
-        nucleus_boundaries_present = False
-        transcripts_present = False
-
         with tarfile.open(filepath, mode) as tf:
-            for entry in tf:
-                # Extraction recreates missing directories, so stop if the upload
-                #  (the parent of extract_dir) was deleted mid-processing
-                raise_if_upload_deleted(os.path.dirname(extract_dir))
-                # Skip any BSD tar artifacts, like files that start with ._ or .DS_Store
-                if ".DS_Store" in entry.name or "._" in entry.name:
-                    continue
-
-                if entry.name == "cells.zarr.zip":
-                    include_raster_labels = True
-                if entry.name == "cell_boundaries.parquet":
-                    cell_boundaries_present = True
-                if entry.name == "nucleus_boundaries.parquet":
-                    nucleus_boundaries_present = True
-                if entry.name == "transcripts.parquet":
-                    transcripts_present = True
-
+            for entry in _upload_members(tf, extract_dir):
                 # Move clusters.csv to the root of the extract_dir if it is in a subdirectory
                 if entry.name.endswith("clusters.csv"):
                     entry.name = "clusters.csv"
@@ -1855,6 +1941,13 @@ class XeniumHandler(SpatialHandler):
                 # Extract file into tmp dir
                 filepath = "{0}/{1}".format(extract_dir, entry.name)
                 tf.extract(entry, path=extract_dir)
+
+        _flatten_shared_folders(extract_dir, keep_dirs=(XeniumKeys.MORPHOLOGY_FOCUS_DIR,), moved_to_top=("clusters.csv",))
+
+        # Optional files that are read only when present at the top of the upload
+        cell_boundaries_present = os.path.isfile(os.path.join(extract_dir, XeniumKeys.CELL_BOUNDARIES_FILE))
+        nucleus_boundaries_present = os.path.isfile(os.path.join(extract_dir, XeniumKeys.NUCLEUS_BOUNDARIES_FILE))
+        transcripts_present = os.path.isfile(os.path.join(extract_dir, XeniumKeys.TRANSCRIPTS_FILE))
 
         _raise_if_missing_inputs(extract_dir, "Xenium", {
             XeniumKeys.XENIUM_SPECS: XeniumKeys.XENIUM_SPECS,
@@ -1865,12 +1958,7 @@ class XeniumHandler(SpatialHandler):
         })
 
         clustering_csv_path = "{}/clusters.csv".format(extract_dir)
-
-        # If clustering file does not have "Barcode" and "Cluster" columns, raise an exception
-        with open(clustering_csv_path, 'r') as f:
-            first_line = f.readline()
-            if "Barcode" not in first_line or "Cluster" not in first_line:
-                raise Exception("clusters.csv file does not have 'Barcode' and 'Cluster' columns in clusters.csv file in tarball.")
+        _raise_if_bad_clusters_csv(clustering_csv_path)
 
         try:
             sdata = sdio.xenium(extract_dir
@@ -1897,7 +1985,7 @@ class XeniumHandler(SpatialHandler):
         #)
 
         # add clustering information to the sdata.table.obs dataframe
-        clustering = pd.read_csv(clustering_csv_path)
+        clustering = pd.read_csv(clustering_csv_path, encoding=CLUSTERS_CSV_ENCODING)
         # make barcode as index
         clustering = clustering.set_index('Barcode')
         sdata.tables[self.NORMALIZED_TABLE_NAME].obs['clusters'] = clustering['Cluster'].astype('category')

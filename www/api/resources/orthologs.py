@@ -17,7 +17,7 @@ from gear.orthology import (
 )
 from gear.utils.resource_limits import catch_memory_error
 
-from .common import get_adata_shadow, get_spatial_adata
+from .common import DATASET_LOAD_ERROR, get_adata_shadow, get_spatial_adata, log_exception
 
 def fetch_ortholog_files(gene_organism_id, dataset_organism_id, exclusive_org=False):
     """
@@ -141,6 +141,10 @@ def check_gene_in_dataset(gene_map: set, gene_symbol: str) -> bool:
     return str(gene_symbol).lower() in gene_map
 
 
+class MissingGeneSymbolsError(ValueError):
+    """The dataset has no var.gene_symbol column. Its message is written for the user."""
+
+
 def load_dataset_genes(analysis_id, dataset_id, session_id, dtype):
     """Load genes from dataset file."""
     import gc
@@ -151,7 +155,7 @@ def load_dataset_genes(analysis_id, dataset_id, session_id, dtype):
         adata = get_adata_shadow(analysis_id, dataset_id, session_id)
 
     if not hasattr(adata, 'var') or 'gene_symbol' not in adata.var:
-        raise ValueError("Dataset does not contain 'gene_symbol' field.")
+        raise MissingGeneSymbolsError("Dataset does not contain 'gene_symbol' field.")
 
     dataset_genes = set(adata.var['gene_symbol'].unique())
 
@@ -273,8 +277,11 @@ class Orthologs(Resource):
             dataset_genes = load_dataset_genes(analysis_id, dataset_id, session_id, dataset.dtype)
         except FileNotFoundError:
             return {"success": -1, "message": "No dataset file found."}, 400
-        except Exception as e:
+        except MissingGeneSymbolsError as e:
             return {"success": -1, "message": str(e)}, 400
+        except Exception:
+            log_exception(f"Could not load the genes of dataset {dataset.id} for ortholog mapping:")
+            return {"success": -1, "message": DATASET_LOAD_ERROR}, 400
 
         # Map genes
         gene_map_data = build_gene_map(dataset_genes)

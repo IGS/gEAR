@@ -24,6 +24,7 @@ sys.path.append(lib_path)
 import geardb
 from gear.analysis import get_analysis
 from gear.colorblind import categorical_colors, is_enabled, remove_colorblind_copies
+from gear.utils.embeddings import prefer_computed_embedding
 
 # this is needed so that we don't get TclError failures in the underlying modules
 matplotlib.use('Agg')
@@ -182,7 +183,8 @@ def plot_clusters(adata, plot_tsne, plot_umap, colorblind_mode, **plot_kwargs):
     if plot_umap == 1:
         plotters.append(('umap', sc.pl.umap))
 
-    for _, plotter in plotters:
+    for name, plotter in plotters:
+        prefer_computed_embedding(adata, name)
         plotter(adata, color='clustering', save="_clustering.png", **plot_kwargs)
 
     if colorblind_mode:

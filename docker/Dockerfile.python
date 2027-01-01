@@ -76,6 +76,15 @@ RUN ./python3 -m pip install --upgrade pip setuptools wheel \
   && ./python3 -m pip install -r /opt/gEAR/docker/requirements.txt --prefer-binary \
   && ./python3 -m pip uninstall dask-expr -y
 
+# Optional packages used only by the bin/ utility scripts. Off by default; build with
+# --build-arg INSTALL_BIN_DEPS=true (or INSTALL_BIN_DEPS=true docker buildx bake ...) to include them.
+# The ARG is declared here, after the main install, so toggling it does not rebuild the layers above.
+ARG INSTALL_BIN_DEPS=false
+COPY ./requirements-bin.txt /opt/gEAR/docker/requirements-bin.txt
+RUN if [ "$INSTALL_BIN_DEPS" = "true" ]; then \
+    ./python3 -m pip install -r /opt/gEAR/docker/requirements-bin.txt --prefer-binary; \
+  fi
+
 # Cleanup
 RUN chmod 777 /opt/Python-${PYTHON_FULL_VERSION}/lib/python${PYTHON_MAJOR_VERSION}/site-packages/scanpy/preprocessing/__pycache__ 2>/dev/null || true \
   && rm -rf ~/.cache/pip

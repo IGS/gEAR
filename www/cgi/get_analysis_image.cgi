@@ -8,6 +8,7 @@ stream, suitable for serving as an img['src'] from an html page.
 import cgi
 import json
 import os
+import re
 import sys
 
 lib_path = os.path.abspath(os.path.join('..', '..', 'lib'))
@@ -76,9 +77,15 @@ def main():
         if colorblind_path.startswith(ana_directory) and os.path.exists(colorblind_path):
             image_path = colorblind_path
 
+    # Name the download for its plot and analysis (e.g. pca_<analysis id>.png); without this,
+    #  browsers save every workbench image as get_analysis_image.png
+    plot_name = os.path.splitext(os.path.basename(image_path))[0]
+    download_name = re.sub(r"[^A-Za-z0-9._-]", "_", "{0}_{1}.png".format(plot_name, ana.id or dataset_id))
+
     try:
         with open(image_path, 'rb') as f:
-            print("Content-Type: image/png\n")
+            print("Content-Type: image/png")
+            print('Content-Disposition: inline; filename="{0}"\n'.format(download_name))
             sys.stdout.flush() # <---
             sys.stdout.buffer.write(f.read())
     except FileNotFoundError as e:

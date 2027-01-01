@@ -2,6 +2,9 @@
 
 import { apiCallsMixin, closeModal, copyToClipboard, createToast, downloadWithMetadata, escapeHtml, getCurrentUser, getRootUrl, disableAndHideElement, enableAndShowElement, getUrlParameter, initCommonUI, logErrorInConsole, openModal, registerPageSpecificLoginUIUpdates, setDisplayCardText, SHARE_ID_MAX_LENGTH, triggerUrlDownload, validateShareId } from "./common.v2.js";
 import { describeGoslingSession } from "./helpers/gosling-fxns.js";
+import { openGroupShareModal } from "./group_share.js";
+import { getPlotTypeLabel, isMultigenePlotType } from "./helpers/plot-types.js";
+import { hideIfNotebooksOff, openNotebookBrowser } from "./helpers/jupyter-notebooks.js";
 import { datasetCollectionState, fetchDatasetCollections, registerEventListeners as registerDatasetCollectionEventListeners, setActiveDCCategory, selectDatasetCollection } from "../include/dataset-collection-selector/dataset-collection-selector.js";
 
 /* Imported variables
@@ -13,6 +16,11 @@ let searchByCollection = false;
 let includePublicMembership = false;
 const resultsPerPage = 20;
 let listView = "table";
+
+// A share_id from the URL (a link from the unified search, #1383). The first search shows only
+//  that dataset; the next search, filter change or "Show all" shows everything again.
+let linkedShareId = null;
+let showingLinkedItem = false;
 
 let flatDatasetCollectionData = {};   // flattened version of all dataset collections availabe to user
 
@@ -533,6 +541,10 @@ class ResultItem {
             copyPermalink(shareUrl);
         });
 
+        parentElt.querySelector(".js-share-dataset-groups")?.addEventListener("click", () => {
+            openGroupShareModal("dataset", this.datasetId, this.label);
+        });
+
         parentElt.querySelector(".js-view-displays").addEventListener("click", async (e) => {
             await this.displaysModalCallback();
         });
@@ -709,6 +721,23 @@ class ResultItem {
         parentElt.querySelector(".js-view-projection-dataset").addEventListener("click", (e) => {
             window.open(`./p?p=p&s=${this.shareId}`, '_blank');
         });
+
+        // Open in a Jupyter notebook. The other datasets on this page of results can be included.
+        parentElt.querySelector(".js-open-notebook")?.addEventListener("click", () => {
+            openNotebookBrowser({
+                dataset: this.notebookDataset(),
+                otherDatasets: resultItems.map((item) => item.notebookDataset()),
+                otherDatasetsSource: "these search results",
+                moreDatasetsHint: "Change the search or filters to list more datasets.",
+            });
+        });
+    }
+
+    /**
+     * The dataset in the shape the notebook browser expects.
+     */
+    notebookDataset() {
+        return { id: this.datasetId, share_id: this.shareId, title: this.label, dtype: this.datasetType, has_h5ad: this.hasH5ad ? 1 : 0 };
     }
 
     /**
@@ -726,6 +755,14 @@ class ResultItem {
             downloadButton.parentElement.remove();
         }
 
+        // Notebooks need the h5ad file, and the portal may have them turned off
+        const notebookButton = parentElt.querySelector("button.js-open-notebook");
+        if (notebookButton && !this.hasH5ad) {
+            notebookButton.parentElement.remove();
+        } else if (notebookButton) {
+            hideIfNotebooksOff(notebookButton.parentElement);
+        }
+
         // If button still exists, update its visibility if the dataset is downloadable
         if (downloadButton) {
             disableAndHideElement(downloadButton, true);
@@ -738,6 +775,8 @@ class ResultItem {
         const deleteButton = parentElt.querySelector("button.js-delete-dataset");
         const editButton = parentElt.querySelector("button.js-edit-dataset");
         const editPermalinkButton = parentElt.querySelector("button.js-edit-dataset-permalink");
+        // Only owners and site admins can share a dataset with groups (the server checks this too)
+        const shareGroupsButton = parentElt.querySelector("button.js-share-dataset-groups");
 
         if (this.isOwner) {
             return;
@@ -748,6 +787,9 @@ class ResultItem {
         deleteButton.parentElement.remove(); // remove .control element to prevent heavy line where button was
         editButton.parentElement.remove()
         editPermalinkButton.parentElement.remove();
+        if (!getCurrentUser()?.is_admin) {
+            shareGroupsButton?.parentElement.remove();
+        }
 
         // Remove all editable elements to prevent editing in the DOM
         for (const editableElt of parentElt.querySelectorAll(`.js-editable-version`)) {
@@ -2451,21 +2493,20 @@ const renderDisplaysModalDisplays = async (displays, collection, displayElt, dat
 
         const displayImage = displayElement.querySelector('figure > img');
         displayImage.src = displayUrl;
-        displayImage.alt = `Preview of ${display.label || display.plot_type} display`;
+        displayImage.alt = `Preview of ${display.label || getPlotTypeLabel(display.plot_type)} display`;
 
         // Add tag indicating plot type
         const displayType = displayElement.querySelector('.js-modal-display-type');
 
-        const multiGeneDisplay = ["heatmap", "dotplot", "mg_violin", "volcano", "quadrant", "mg_tsne_static", "mg_umap_static", "mg_pca_static"];
-
         // Add color tags to displayType depending on plot type
-        if (multiGeneDisplay.includes(display.plot_type)) {
+        const plotTypeLabel = getPlotTypeLabel(display.plot_type);
+        if (isMultigenePlotType(display.plot_type)) {
             displayType.classList.add("is-danger");
-            displayType.textContent = `${display.plot_type} [multigene]`;
+            displayType.textContent = `${plotTypeLabel} [multigene]`;
 
         } else {
             displayType.classList.add("is-info");
-            displayType.textContent = display.plot_type;
+            displayType.textContent = plotTypeLabel;
         }
 
         // Name the display; saved Gosling views also get their panels and ranges, as they all share one preview image.
@@ -2729,12 +2770,41 @@ const setupPagination = (pagination) => {
 }
 
 /**
+ * Ends the single-dataset view that a share_id link opened (#1383): removes share_id from the URL,
+ * without adding a history entry, and hides the notice.
+ */
+const leaveLinkedItemView = () => {
+    showingLinkedItem = false;
+    document.getElementById("linked-item-notice").classList.add("is-hidden");
+    const url = new URL(window.location.href);
+    url.searchParams.delete("share_id");
+    window.history.replaceState({}, "", url);
+}
+
+/**
+ * Shows the notice above the results of a share_id link.
+ *
+ * @param {boolean} found - Whether the linked dataset was found (it may not exist, or be private).
+ */
+const showLinkedItemNotice = (found) => {
+    document.getElementById("linked-item-message").textContent = found
+        ? "Showing the dataset from your link."
+        : "The dataset from your link wasn't found, or you don't have access to it.";
+    document.getElementById("linked-item-notice").classList.remove("is-hidden");
+}
+
+/**
  * Submits a search request with the specified search terms and pagination options.
  *
  * @param {number} [page=1] - The page number to retrieve.
  * @returns {Promise<void>} - A promise that resolves when the search request is completed.
  */
 const submitSearch = async (page=1) => {
+
+    // Any new search leaves the single-dataset view of a share_id link
+    if (showingLinkedItem) {
+        leaveLinkedItemView();
+    }
 
     // destroy current ResultItem objects
     resultItems = [];
@@ -2763,6 +2833,13 @@ const submitSearch = async (page=1) => {
     searchCriteria.limit = resultsPerPage;
     searchCriteria.page = page;
 
+    if (linkedShareId) {
+        // The CGI ignores the other criteria when given a share_id
+        searchCriteria.share_id = linkedShareId;
+        linkedShareId = null;
+        showingLinkedItem = true;
+    }
+
     try {
         const data = await apiCallsMixin.fetchDatasets(searchCriteria)
         // This is added here to prevent duplicate elements in the results generation if the user hits enter too quickly
@@ -2776,6 +2853,10 @@ const submitSearch = async (page=1) => {
 
         processSearchResults(data);
         setupPagination(data.pagination);
+
+        if (showingLinkedItem) {
+            showLinkedItemNotice(data.datasets.length > 0);
+        }
     } catch (error) {
         logErrorInConsole(error);
         createToast("Failed to search datasets");
@@ -3065,6 +3146,13 @@ const handlePageSpecificLoginUIUpdates = async (event) => {
         }
     }
 
+    // A link to one dataset (from the unified search, #1383) shows just that dataset, expanded
+    const linkedShareIdParam = getUrlParameter("share_id")?.trim();
+    if (linkedShareIdParam) {
+        linkedShareId = linkedShareIdParam;
+        listView = "list-expanded";
+    }
+
     await submitSearch();
 
     // Load dataset collections
@@ -3139,6 +3227,12 @@ searchTermsElt.addEventListener("keyup", async (event) => {
 
 // Changing sort by criteria should update the search results
 document.getElementById("sort-by").addEventListener("change", async () => {
+    await submitSearch();
+});
+
+// Leave the single-dataset view of a share_id link, back in the default table view
+document.getElementById("linked-item-show-all").addEventListener("click", async () => {
+    listView = "table";
     await submitSearch();
 });
 

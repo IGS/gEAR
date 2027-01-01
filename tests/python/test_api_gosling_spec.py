@@ -1,4 +1,4 @@
-"""resources.gosling_spec helpers: hub URL validation (SSRF guard), position strings, assembly arrays and URL checks."""
+"""resources.gosling_spec: hub URL validation (SSRF guard), position strings, assembly arrays, saved ranges, and the hub tracks hub2gos builds."""
 
 import types
 
@@ -230,30 +230,6 @@ def test_build_assembly_json_from_array():
     assert gosling_spec.build_assembly_json_from_array([]) == []
 
 
-# ---------------------------------------------------------------- TrackSpec URL checks
-
-@pytest.mark.parametrize("url", ["http://example.org/a.bw", "https://example.org/a.bw"])
-def test_validate_url_scheme_accepts_http(url):
-    gosling_spec.TrackSpec._validate_url_scheme(url)
-
-
-@pytest.mark.parametrize("url", ["ftp://example.org/a.bw", "file:///a.bw", "/data/a.bw", "HTTP://example.org/a.bw"])
-def test_validate_url_scheme_rejects(url):
-    with pytest.raises(ValueError, match="http"):
-        gosling_spec.TrackSpec._validate_url_scheme(url)
-
-
-@pytest.mark.parametrize("url", ["https://example.org/a.bw", "https://example.org/A.BIGWIG", "https://example.org/a.bam.bai"])
-def test_validate_url_extension_accepts(url):
-    gosling_spec.TrackSpec._validate_url_extension(url, [".bw", ".bigWig", ".bam.bai"])
-
-
-@pytest.mark.parametrize("url", ["https://example.org/a.bed", "https://example.org/a.bw?x=1", "https://example.org/a.bai"])
-def test_validate_url_extension_rejects(url):
-    with pytest.raises(ValueError, match=r"\.bw, \.bam\.bai"):
-        gosling_spec.TrackSpec._validate_url_extension(url, [".bw", ".bam.bai"])
-
-
 # ---------------------------------------------------------------- GET /plot/<dataset_id>/gosling
 
 def _find_view(node, view_id):
@@ -319,3 +295,106 @@ def test_spec_ignores_invalid_saved_range(spec_client):
     assert status == 200
     assert body["regions"] == {"left": None, "right": None}
     assert "xDomain" not in _find_view(spec, "left-view")
+
+
+# ---------------------------------------------------------------- hub tracks built by hub2gos (#1426)
+
+@pytest.fixture
+def hub_spec(monkeypatch):
+    """
+    Calls GET /plot/<dataset_id>/gosling with the given hub tracks (dicts, as the hub parser returns
+    them) and returns (status, body, spec). The hub fetch, gene lookup and chromosome sizes are stubbed.
+    """
+    import json
+
+    from flask import Flask
+    from flask_restful import Api
+
+    monkeypatch.setattr(gosling_spec.geardb, "get_dataset_by_id", lambda **kwargs: object())
+    monkeypatch.setattr(gosling_spec, "get_gene_info", lambda gene, assembly: ("mm10.chr7:100000-200000", "Pou4f3"))
+    monkeypatch.setattr(gosling_spec, "build_assembly_array", lambda assembly: ASSEMBLY_ARRAY)
+
+    app = Flask(__name__)
+    Api(app).add_resource(gosling_spec.GoslingSpec, "/plot/<dataset_id>/gosling")
+
+    def get(tracks, **params):
+        monkeypatch.setattr(gosling_spec, "_fetch_tracks_from_hub", lambda hub_url, assembly: [dict(t) for t in tracks])
+        query = {"gene": "Pou4f3", "assembly": "mm10", "hub_url": "https://gear.example.org/tracks/DS1/hub.txt", **params}
+        resp = app.test_client().get("/plot/DS1/gosling", query_string=query)
+        body = resp.get_json()
+        return resp.status_code, body, json.loads(body["spec"]) if body.get("spec") else None
+    return get
+
+
+BAM_TRACK = {"track": "reads", "type": "bam", "bigDataUrl": "https://gear.example.org/tracks/DS1/reads.bam",
+             "shortLabel": "Reads", "visibility": "dense"}
+BAD_URL_TRACK = {"track": "signal", "type": "bigWig", "bigDataUrl": "https://gear.example.org/tracks/DS1/signal.txt",
+                 "shortLabel": "Signal", "visibility": "dense"}
+GOOD_BIGWIG_TRACK = {"track": "coverage", "type": "bigWig", "bigDataUrl": "https://gear.example.org/tracks/DS1/coverage.bw",
+                     "shortLabel": "Coverage", "visibility": "dense"}
+HIC_TRACK = {"track": "contacts", "type": "hic", "bigDataUrl": "https://gear.example.org/tracks/DS1/contacts.hic",
+             "gos_url": "https://higlass.example.org/api/v1/tileset_info/?d=abc", "shortLabel": "Contacts", "visibility": "dense"}
+
+
+def test_spec_reports_refused_bam_track(hub_spec):
+    status, body, spec = hub_spec([BAM_TRACK, GOOD_BIGWIG_TRACK])
+    assert status == 200
+    assert _find_view(spec, "left-track-reads") is None
+    assert _find_view(spec, "left-track-coverage") is not None
+    skipped = body.get("skipped", [])
+    assert [(s["track"], s["type"], s["reason"]) for s in skipped] == [("reads", "bam", "refused_type")]
+    assert "resource-intensive" in skipped[0]["message"]
+
+
+def test_spec_reports_track_with_bad_url(hub_spec):
+    _, body, spec = hub_spec([BAD_URL_TRACK])
+    assert _find_view(spec, "left-track-signal") is None
+    assert [(s["track"], s["reason"]) for s in body.get("skipped", [])] == [("signal", "url_check")]
+
+
+def test_spec_reports_skipped_tracks_once_with_both_panels(hub_spec):
+    _, body, spec = hub_spec([BAM_TRACK, BAD_URL_TRACK], zoom="true")
+    assert _find_view(spec, "right-view") is not None
+    assert [s["track"] for s in body.get("skipped", [])] == ["reads", "signal"]
+
+
+def test_spec_without_skipped_tracks_reports_empty_list(hub_spec):
+    _, body, _ = hub_spec([GOOD_BIGWIG_TRACK])
+    assert body.get("skipped") == []
+
+
+def test_hidden_hic_track_does_not_count_as_hic_found(hub_spec):
+    _, body, spec = hub_spec([{**HIC_TRACK, "visibility": "hide"}, GOOD_BIGWIG_TRACK])
+    assert _find_view(spec, "left-view-contacts") is None
+    assert body["hic_found"] is False
+
+
+def test_visible_hic_track_is_highlighted_at_the_gene(hub_spec):
+    _, body, spec = hub_spec([HIC_TRACK])
+    assert body["hic_found"] is True
+    highlight = _find_view(spec, "left-highlight-contacts")
+    assert highlight is not None
+    data = highlight["data"]
+    [box] = data["values"]
+    assert box[data["chromosomeField"]] == "chr7"
+    assert [box[field] for field in ("x", "xe", "y", "ye")] == [100000, 200000, 100000, 200000]
+
+
+def test_full_multiwig_view_is_taller_than_dense(hub_spec):
+    def multiwig(visibility):
+        return [
+            {"track": "replicates", "container": "multiWig", "shortLabel": "Replicates", "visibility": visibility},
+            {**GOOD_BIGWIG_TRACK, "track": "rep0", "parent": "replicates"},
+        ]
+    _, _, dense = hub_spec(multiwig("dense"))
+    _, _, full = hub_spec(multiwig("full"))
+    dense_height = _find_view(dense, "left-view-replicates")["height"]
+    assert _find_view(full, "left-view-replicates")["height"] == dense_height * 1.5
+
+
+def test_hub2gos_warnings_go_to_the_server_log(hub_spec, capfd):
+    """hub2gos logs through the logging module; gEAR sends its warnings to stderr (Apache's error log)."""
+    hub_spec([BAD_URL_TRACK])
+    err = capfd.readouterr().err
+    assert "WARNING (hub2gos):" in err
+    assert "signal" in err

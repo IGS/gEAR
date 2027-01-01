@@ -38,6 +38,11 @@
               Please use this form if you have comments you'd like to send, problems to report, or
               general questions to submit.
             </p>
+            <p class="mb-4">
+              Participation in the gEAR community is governed by our
+              <a href="https://github.com/IGS/gEAR/blob/main/CODE_OF_CONDUCT.md" target="_blank" rel="noopener noreferrer">Code of Conduct</a>.
+              If you are reporting a security problem, tick the "private data" box below so the report is not posted publicly.
+            </p>
 
             <!-- Container for error notifications (populated by JS) -->
             <div id="alert-c" class="notification is-danger is-light is-hidden" role="alert" aria-live="assertive">
@@ -151,7 +156,7 @@
                     <span id="label-screenshot" class="label">Attach optional screenshot</span>
                     <div class="file has-name is-fullwidth">
                       <label class="file-label" for="screenshot">
-                        <input id="screenshot" name="files[]" type="file" class="file-input" accept="image/*,.pdf" aria-labelledby="label-screenshot" aria-describedby="screenshot-help screenshot-file-name">
+                        <input id="screenshot" name="screenshot" type="file" class="file-input" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf" aria-labelledby="label-screenshot" aria-describedby="screenshot-help screenshot-file-name">
                         <span class="file-cta">
                           <span class="file-icon" aria-hidden="true">
                             <i class="mdi mdi-upload"></i>
@@ -161,7 +166,7 @@
                         <span id="screenshot-file-name" class="file-name">No file chosen</span>
                       </label>
                     </div>
-                    <p id="screenshot-help" class="help">Highly recommended for issues. 10MB limit, image files or PDF only.</p>
+                    <p id="screenshot-help" class="help">Highly recommended for issues. 10MB limit. PNG, JPEG, GIF, WebP or PDF only.</p>
                     <p id="upload-status" class="help is-hidden" role="status" aria-live="polite"></p>
                   </div>
 

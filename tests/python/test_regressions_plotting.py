@@ -112,3 +112,38 @@ def test_violin_facet_rows_get_placeholder_for_empty_group(color_name):
     # only r2's "b" traces are placeholders, and they are invisible
     hidden = [(n, x) for n, x, opacity in per_row["r1"] + per_row["r2"] if opacity == 0.0]
     assert hidden == [(c, ("b",)) for c in colors]
+
+
+# ---------------------------------------------------------------- #1313 faceted continuous color
+
+
+def faceted_expression_df(mut_values: list[float], wt_values: list[float]) -> pd.DataFrame:
+    """A UMAP-like dataframe faceted by genotype, with expression as the continuous color."""
+    values = mut_values + wt_values
+    return pd.DataFrame({
+        "x": [float(i % 50) for i in range(len(values))],
+        "y": [float(i // 50) for i in range(len(values))],
+        "genotype": pd.Categorical(["MUT"] * len(mut_values) + ["WT"] * len(wt_values)),
+        "raw_value": values,
+    })
+
+
+def test_faceted_webgl_scatter_shares_a_fixed_color_range():
+    """Regression for #1313: in a faceted scatter drawn with WebGL (more than 1000 points), the shared
+    coloraxis has a fixed range from the data. Left on auto, plotly.js colors each facet against the range
+    seen so far, so a facet whose cells all have expression 0 was drawn in the colorscale's middle color."""
+    wt_values = [round(i * 3.4 / 599, 4) for i in range(600)]  # 0.0 to 3.4
+    df = faceted_expression_df([0.0] * 600, wt_values)
+    fig = plot(df, "scatter", color_name="raw_value", facet_col="genotype", palette="bublrd")
+
+    assert {t.type for t in fig.data} == {"scattergl"}
+    assert {t.marker.coloraxis for t in fig.data} == {"coloraxis"}
+    assert (fig.layout.coloraxis.cmin, fig.layout.coloraxis.cmax) == (0.0, 3.4)
+
+
+def test_constant_continuous_color_keeps_auto_range():
+    """Regression for #1313: when the color is the same everywhere there is no range to fix, so the
+    coloraxis stays on auto and no error is raised."""
+    df = faceted_expression_df([0.0] * 600, [0.0] * 600)
+    fig = plot(df, "scatter", color_name="raw_value", facet_col="genotype", palette="bublrd")
+    assert fig.layout.coloraxis.cmin is None and fig.layout.coloraxis.cmax is None

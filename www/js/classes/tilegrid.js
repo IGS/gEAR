@@ -3,10 +3,14 @@
 // This doesn't work unless we refactor everything to use ES modules
 import { apiCallsMixin, closeModal, createToast, downloadWithMetadata, getCurrentUser, logErrorInConsole, openModal, setDisplayCardText, triggerUrlDownload } from "../common.v2.js";
 import { attachAxisLabelTooltips, postPlotlyConfig } from "../helpers/plot-display-config.js";
+import { getPlotTypeFamily, getPlotTypeLabel, normalizePlotType } from "../helpers/plot-types.js";
 import { colorSVG } from "../helpers/dataset-svg-fxns.js";
+import { hideIfNotebooksOff, openNotebookBrowser } from "../helpers/jupyter-notebooks.js";
+import { fetchDatasetGeneSymbols, findSimilarGenes, getDatasetGeneListUrl, getGeneSearchUrl, hasGeneList } from "../helpers/dataset-genes.js";
 import { buildGoslingSessionConfig, clearGoslingTile, describeGoslingSession, loadGoslingEmbed, renderGoslingPlot, resolveGoslingSession, saveGoslingSession } from "../helpers/gosling-fxns.js";
 import { clearSpatialViewState, downloadSpatialHTML, renderSpatialPanel } from "../helpers/spatial-fxns.js";
 import { Citation } from "./citation.js";
+import { openGroupShareModal } from "../group_share.js";
 
 /* Given a passed-in layout_id, genereate a 2-dimensional tile-based grid object.
 A TileGrid "type" of "dataset" shows a single dataset share ID, and "datasets" arranges a comma-separated
@@ -15,13 +19,14 @@ This uses Bulma CSS for stylings (https://bulma.io/documentation/layout/tiles/)
 For the given layout, a single-gene grid and a multi-gene grid are generated.
 */
 
-const plotlyPlots = ["bar", "line", "scatter", "tsne/umap_dynamic", "violin"];  // "tsne_dynamic" is a legacy option
-const scanpyPlots = ["pca_static", "tsne_static", "umap_static"];   // "tsne" is a legacy option
-const mgScanpyPlots = ["mg_pca_static", "mg_tsne_static", "mg_umap_static"];
+
+// Most similar genes suggested in a gene-not-found message (one row of tags in a narrow tile)
+const MAX_SIMILAR_GENES = 5;
 
 // Auto-arranged tile widths on the 12-column grid, used when a display has no usual width: 3 tiles per row for single-gene, 2 for multi-gene
 const AUTO_LAYOUT_SINGLE_WIDTH = 4;
 const AUTO_LAYOUT_MULTI_WIDTH = 6;
+
 
 export class TileGrid {
 
@@ -359,10 +364,15 @@ export class TileGrid {
         return this.tiles.some((tile) => tile.currentPlotType === "svg");
     }
 
-    warnGeneAnnotationNotFound() {
+    /**
+     * Shows every tile that the searched gene(s) are not in the annotation database,
+     * with links to the genes each dataset does have.
+     * @param {string[]} [searchedGenes=[]] - The searched gene symbol(s), used to suggest similar dataset genes.
+     */
+    warnGeneAnnotationNotFound(searchedGenes = []) {
         const warningMessage = "Searched gene(s) not found in our annotation database. Please search for another gene.";
         for (const tile of this.tiles) {
-            createCardMessage(tile.tile.tileId, "warning", warningMessage);
+            tile.renderGeneNotFoundHelp("warning", warningMessage, searchedGenes);
         }
     }
 
@@ -579,8 +589,9 @@ class DatasetTile {
 
         if (this.orthologsToPlot.length === 0) {
             const message = "Neither the given gene symbol(s) nor corresponding orthologs were found in this dataset.";
-            // Fill in card-image with error message
-            createCardMessage(tileId, "danger", message);
+            // Fill in card-image with error message, plus links to the genes this dataset does have
+            // Warning, not danger: a gene missing from a dataset is expected (e.g. small Xenium panels), not a failure
+            this.renderGeneNotFoundHelp("warning", message, geneSymbolInput);
             // skip to the next tile
             return;
         }
@@ -733,8 +744,8 @@ class DatasetTile {
                     if (pollData.status === "failed") {
                         throw new Error(pollData?.error || "Something went wrong with creating a projection.");
                     } else if (pollData.status === "complete") {
-                        // TODO: check that "message" (which has gene info prompt) is in the job status file.
-                        this.projectR.projectionInfo = pollData?.message || null;
+                        // The job status holds the "Found N common genes" message under "result"
+                        this.projectR.projectionInfo = pollData?.result?.message || null;
                         this.projectR.success = true;
                         return;
                     }
@@ -880,6 +891,85 @@ class DatasetTile {
     }
 
     /**
+     * Shows a gene-not-found message in the tile, followed by help finding genes this dataset does have:
+     * a link to the full gene list (plain text, new tab) and, in single-gene view, similar genes in the dataset
+     * that each open a new search in a new tab.
+     * Datasets without a gene list (e.g. Gosling) only get the message.
+     *
+     * @param {string} level - Bulma message level (e.g. "warning", "danger").
+     * @param {string} message - The gene-not-found message.
+     * @param {string[]|string} searchedGenes - The searched gene symbol(s).
+     * @returns {Promise<void>}
+     */
+    async renderGeneNotFoundHelp(level, message, searchedGenes) {
+        const tileId = this.tile.tileId;
+        const cardImage = document.querySelector(`#tile-${tileId} .card-image`);
+        if (!cardImage) return;
+
+        if (!hasGeneList(this.dataset)) {
+            createCardMessage(tileId, level, message, "gene-not-found");
+            return;
+        }
+
+        // Same look as createCardMessage, with the help inside the message box
+        const helpHTML = document.getElementById("tmpl-tile-gene-not-found-help").content.cloneNode(true);
+        const helpElt = helpHTML.querySelector(".js-gene-not-found-help");
+        helpElt.id = `tile-${tileId}-gene-not-found`;
+        // Links use the message's text color instead of the bright link color, so they do not stand out
+        const textColor = `has-text-${level}-dark`;
+        helpElt.classList.add(textColor, `has-background-${level}-light`);
+        helpElt.querySelector(".js-gene-not-found-message").textContent = message;
+        const geneListLink = helpElt.querySelector(".js-gene-list-link");
+        geneListLink.href = getDatasetGeneListUrl(this.dataset.id);
+        geneListLink.classList.add(textColor);
+        cardImage.replaceChildren(helpHTML);
+
+        // Similar genes are only suggested for a single searched gene
+        const genes = Array.isArray(searchedGenes) ? searchedGenes : [searchedGenes];
+        if (this.type !== "single" || !genes[0]) return;
+
+        let similarGenes;
+        try {
+            const datasetGenes = await fetchDatasetGeneSymbols(this.dataset.id);
+            similarGenes = findSimilarGenes(datasetGenes, genes[0], MAX_SIMILAR_GENES);
+        } catch (error) {
+            // The gene list link still works, so only log this
+            logErrorInConsole(error);
+            return;
+        }
+
+        // The tile may have moved on (e.g. a new search) while the genes were loading
+        if (!helpElt.isConnected) return;
+        if (!similarGenes.length) return;
+
+        const tagsElt = helpElt.querySelector(".js-similar-genes-tags");
+        for (const gene of similarGenes) {
+            const tag = document.createElement("a");
+            tag.classList.add("tag", "is-white", textColor);
+            tag.href = getGeneSearchUrl(gene, this.dataset.share_id);
+            tag.target = "_blank";
+            tag.rel = "noopener";
+            tag.dataset.testid = "similar-gene-link";
+            tag.textContent = gene;
+            tagsElt.append(tag);
+        }
+        helpElt.querySelector(".js-similar-genes").classList.remove("is-hidden");
+    }
+
+    /**
+     * Opens the curated notebook browser for this tile's dataset. The other datasets in
+     * this profile can be included in the notebook.
+     */
+    openJupyterNotebookBrowser() {
+        openNotebookBrowser({
+            dataset: this.dataset,
+            otherDatasets: this.parentTileGrid?.datasets || [],
+            otherDatasetsSource: "this profile",
+            moreDatasetsHint: "Open it from a profile with more datasets.",
+        });
+    }
+
+    /**
      * Adds dropdown information to a tile element.
      *
      * @param {HTMLElement} tileElement - The tile element to add dropdown information to.
@@ -975,6 +1065,17 @@ class DatasetTile {
                         createToast("This feature is not yet implemented.", "is-warning");
                     });
                     break;
+                case "share-groups":
+                    // Only the dataset's owner or a site admin can share it with groups (the server checks this too)
+                    if (dataset.is_owner || getCurrentUser()?.is_admin) {
+                        item.addEventListener("click", (event) => {
+                            event.preventDefault();
+                            openGroupShareModal("dataset", dataset.id, dataset.title);
+                        });
+                    } else {
+                        item.classList.add("is-hidden");
+                    }
+                    break;
                 case "single-cell":
                     // Redirect to single-cell analysis workbench
                     if (hasH5ad) {
@@ -1010,6 +1111,19 @@ class DatasetTile {
                     if (hasH5ad) {
                         const url = `./multigene_curator.html?share_id=${shareId}`;
                         item.href = url;
+                    } else {
+                        item.classList.add("is-hidden");
+                    }
+                    break;
+                case "jupyter-notebook":
+                    // Open the curated notebook browser
+                    if (hasH5ad) {
+                        item.onclick = (event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            this.openJupyterNotebookBrowser();
+                        };
+                        hideIfNotebooksOff(item);
                     } else {
                         item.classList.add("is-hidden");
                     }
@@ -1215,6 +1329,14 @@ class DatasetTile {
             tableElt.classList.add("table", "is-fullwidth");
         }
 
+
+        // Link to the dataset's gene list (plain text, new tab)
+        const geneListElt = modalDiv.querySelector('.modal-card-body .js-infobox-gene-list');
+        if (hasGeneList(this.dataset)) {
+            geneListElt.querySelector('.js-infobox-gene-list-link').href = getDatasetGeneListUrl(this.dataset.id);
+        } else {
+            geneListElt.remove();
+        }
 
         const img = modalDiv.querySelector('.modal-card-body .js-infobox-schematic');
         if (this.dataset.schematic_image) {
@@ -1430,7 +1552,7 @@ class DatasetTile {
 
             // Add tag indicating plot type
             const displayType = displayElement.querySelector('.js-modal-display-type');
-            displayType.textContent = display.plot_type;
+            displayType.textContent = getPlotTypeLabel(display.plot_type);
 
             // Name the display; saved Gosling views also get their panels and ranges, as they all share one preview image.
             // Every Gosling card keeps room for the two panel lines (blank for upload defaults) so the images line up.
@@ -1575,13 +1697,8 @@ class DatasetTile {
 
         this.currentDisplayId = display.id;
 
-        // handle legacy plot types (+ sanity catch against tsne_dyna)
-        if (["tsne_dynamic", "tsne_dyna"].includes(display.plot_type)) {
-            display.plot_type = "tsne/umap_dynamic";
-        }
-        if (display.plot_type === "tsne") {
-            display.plot_type = "tsne_static";
-        }
+        // Use the current name for legacy plot types (e.g. "tsne" -> "tsne_static"); unknown types are kept as-is
+        display.plot_type = normalizePlotType(display.plot_type) ?? display.plot_type;
         this.currentPlotType = display.plot_type;
 
         // Add gene or genes to plot config
@@ -1641,33 +1758,34 @@ class DatasetTile {
      *     render takes the request options (e.g. an abort signal). Null if the plot type is not supported.
      */
     getDisplayHandlers(display) {
-        const plotType = display.plot_type;
+        // The plot-type registry (/plot_types.json) says which backend draws each plot type
+        const family = getPlotTypeFamily(display.plot_type);
 
-        if (plotlyPlots.includes(plotType)) {
+        if (family === "plotly") {
             return {
                 render: (otherOpts) => this.renderPlotlyDisplay(display, otherOpts),
                 download: () => this.downloadPlotlyImage(display),
             };
         }
-        if (scanpyPlots.includes(plotType)) {
+        if (family === "scanpy") {
             return {
                 render: (otherOpts) => this.renderScanpyDisplay(display, false, otherOpts),
                 download: () => this.downloadScanpyImage(display, false),
             };
         }
-        if (plotType === "svg") {
+        if (family === "svg") {
             return {
                 render: (otherOpts) => this.renderSVG(display, this.svgScoringMethod, otherOpts),
                 download: () => this.downloadSVG(display),
             };
         }
-        if (plotType === "spatial_panel") {
+        if (family === "spatial") {
             return {
                 render: (otherOpts) => this.renderSpatialPanelDisplay(display, otherOpts),
                 download: () => downloadSpatialHTML(this.dataset.share_id, display.plotly_config.gene_symbol),
             };
         }
-        if (plotType === "gosling") {
+        if (family === "gosling") {
             return {
                 render: async (otherOpts) => {
                     // Single-dataset views show the whole Gosling embedding, so lift this tile's max-height.
@@ -1682,7 +1800,7 @@ class DatasetTile {
             };
         }
         if (this.type === "multi") {
-            if (mgScanpyPlots.includes(plotType)) {
+            if (family === "mg_scanpy") {
                 return {
                     render: (otherOpts) => this.renderScanpyDisplay(display, true, otherOpts),
                     download: () => this.downloadScanpyImage(display, true),
@@ -1964,6 +2082,10 @@ class DatasetTile {
         const customLayout = getPlotlyDisplayUpdates(expressionDisplayConf, plotType, "layout");
         Plotly.relayout(plotlyPreview.id, customLayout);
 
+        if (plotType === "scatter3d") {
+            scale3dMarkersToPlotHeight(plotlyPreview.id);
+        }
+
         // Attach tooltips for any truncated axis labels
         attachAxisLabelTooltips(plotlyPreview.id);
 
@@ -2002,7 +2124,8 @@ class DatasetTile {
         // Create analysis object if it exists.  Also supports legacy "analysis_id" string
         const analysisObj = display.plotly_config.analysis_id ? {id: display.plotly_config.analysis_id} : display.plotly_config.analysis || null;
         const plotType = display.plot_type;
-        const plotConfig = display.plotly_config;
+        // Copy the config so the download options below do not leak into later renders of this tile
+        const plotConfig = structuredClone(display.plotly_config);
 
         // Used in building the downloadable file name
         const geneSymbol = isMultigene ? "multigene" : plotConfig.gene_symbol;
@@ -2010,6 +2133,16 @@ class DatasetTile {
 
         // add return image to the plot config so that the API returns the image for download
         plotConfig.return_image = true;
+
+        // The server rebuilds 3D plots with the default camera, so send the view the user rotated to
+        const camera = document.getElementById(this.plotlyDiv)?.layout?.scene?.camera;
+        if (plotType === "scatter3d" && camera) {
+            const customProps = plotConfig.custom_props || {};
+            plotConfig.custom_props = {
+                ...customProps,
+                layout: {...customProps.layout, scene: {...customProps.layout?.scene, camera}}
+            };
+        }
 
         const func = isMultigene ? apiCallsMixin.fetchMgPlotlyData : apiCallsMixin.fetchPlotlyData;
 
@@ -2362,6 +2495,35 @@ const getPlotlyDisplayUpdates = (plotConfObj, plotType, category) => {
         }
     }
     return updates;
+}
+
+/**
+ * Shrinks the markers of a 3D scatter plot to suit the plot's height.
+ *
+ * 3D marker sizes are in screen pixels, and curators pick them while looking at the curator preview,
+ * which is about 80% of the window height (see the "curator" layout in plot-display-config.js).
+ * A shorter expression tile would look crowded at the same size, so markers are scaled by
+ * plot height / curator preview height, between 0.4 and 1.
+ *
+ * @param {string} plotDivId - The ID of the rendered Plotly div.
+ */
+const scale3dMarkersToPlotHeight = (plotDivId) => {
+    const plotDiv = document.getElementById(plotDivId);
+    if (!plotDiv?.data?.length) return;
+
+    const curatorPlotHeight = window.innerHeight * 0.8;
+    const scale = Math.min(1, Math.max(0.4, plotDiv.clientHeight / curatorPlotHeight));
+    if (scale === 1) return;
+
+    // A constant size is a number, kept at 2px or more so points stay visible.
+    // Sizes by group are an array drawn relative to marker.sizeref (a bigger sizeref gives smaller
+    // markers), and their marker.sizemin already keeps them visible.
+    const MIN_MARKER_SIZE = 2;
+    const hasConstantSize = typeof plotDiv.data[0].marker?.size === "number";
+    const update = hasConstantSize
+        ? { "marker.size": plotDiv.data.map((trace) => Math.max(MIN_MARKER_SIZE, trace.marker.size * scale)) }
+        : { "marker.sizeref": plotDiv.data.map((trace) => (trace.marker?.sizeref ?? 1) / scale) };
+    Plotly.restyle(plotDiv, update);
 }
 
 /**

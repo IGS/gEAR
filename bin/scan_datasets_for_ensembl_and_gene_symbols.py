@@ -6,7 +6,7 @@ scan_datasets_for_ensembl_and_gene_symbols.py - Survey dataset H5AD files for En
 Checks every H5AD in www/datasets (skipping files over 4 GB and any listed in scan.skip.list)
 to see whether it is indexed on Ensembl IDs and has gene symbols. Datasets that are fine are
 added to scan.skip.list, so later runs skip them. For datasets that need fixing, it writes
-add_ensembl_id_to_h5ad_missing_release__file_based.py commands to fix_cmds.sh; datasets with no
+add_ensembl_id_to_h5ad_missing_release.py commands to fix_cmds.sh; datasets with no
 gene symbols have their var columns logged to investigate.log. Makes no changes to the datasets.
 """
 
@@ -101,12 +101,12 @@ def main():
             ## Did we find a non-index Ensembl column?
             if preexisting_ensembl_col_name:
                 print("\tHas gene symbols, not indexed on ensembl ID, but found an ensembl column. Writing to command log", file=sys.stderr)
-                cmd_fh.write("./add_ensembl_id_to_h5ad_missing_release__file_based.py -i {0} -o {0} -org {1} -uec {2} -idp FAKEID_\nrm -rf mapped/* unmapped/* merged/*\n".format(
+                cmd_fh.write("./add_ensembl_id_to_h5ad_missing_release.py -i {0} -o {0} -org {1} -uec {2} -idp FAKEID_\n".format(
                     h5ad_path, org_by_ds[dataset_id], preexisting_ensembl_col_name
                 ))
             else:
                 print("\tHas gene symbols, not indexed on ensembl ID. Writing to command log", file=sys.stderr)
-                cmd_fh.write("./add_ensembl_id_to_h5ad_missing_release__file_based.py -i {0} -o {0} -org {1} -idp FAKEID_\nrm -rf mapped/* unmapped/* merged/*\n".format(
+                cmd_fh.write("./add_ensembl_id_to_h5ad_missing_release.py -i {0} -o {0} -org {1} -idp FAKEID_\n".format(
                     h5ad_path, org_by_ds[dataset_id]
                 ))
         else:

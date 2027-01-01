@@ -9,6 +9,7 @@ import configparser
 import json
 import os
 import sys
+import traceback
 from pathlib import Path
 from uuid import uuid4
 
@@ -270,7 +271,9 @@ class TrackHubCopy(Resource):
             result["message"] = result_sync["message"]
             return result, 200 if result["success"] else 500
 
-        except Exception as e:
-            result["message"] = f"Error processing track hub: {str(e)}"
-            print(f"TrackHubCopy error: {str(e)}", file=sys.stderr)
+        except Exception:
+            # The queue error can name the RabbitMQ host, so it goes to the server log only
+            print(f"TrackHubCopy error for job {job_id}:", file=sys.stderr)
+            traceback.print_exc()
+            result["message"] = "Could not queue the track hub for processing."
             return result, 500

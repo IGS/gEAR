@@ -219,7 +219,7 @@ For example: `https://umgear.org/expression.html?layout_id=<collection permalink
 
 ### Spatial displays
 
-Spatial transcriptomics datasets are shown automatically; there is no curator step. When you search a gene, the panel for a spatial dataset shows the tissue image (if the platform provides one) next to two overlays: expression of the searched gene and the cell clusters. You can zoom and pan with the mouse, and click entries in the cluster legend to hide or show individual clusters.
+Spatial transcriptomics datasets are shown automatically; there is no curator step. When you search a gene, the panel for a spatial dataset shows the tissue image (if the platform provides one) next to two overlays: expression of the searched gene and the cell clusters. You can zoom and pan with the mouse, and click entries in the cluster legend to hide or show individual clusters. When the dataset's log transformation is known, the expression colorbar is titled with its scale, such as "natural log".
 
 Click the expand button in the panel title bar to open the larger spatial viewer. In addition to larger spatial plots, the expanded view shows UMAP plots colored by expression and by cluster, a violin plot of the gene's expression in each cluster, and an "Image Channel" selector when the image has more than one channel. If you are logged in, you can save the current view as a display: enter a "Display name", optionally check "Make this the default display", and click "Save settings".
 
@@ -261,7 +261,7 @@ The comparison tool ([Link](https://umgear.org/compare_datasets.html)) compares 
 
 Statistical tests need at least two observations (samples or cells) in each condition. Each row of the dataset's observations counts as one observation, so you don't need a column named `replicate`. If a test is selected and either condition has only one observation, the comparison fails with an error instead of drawing the plot. To compare conditions without replicates, set "Select test" to "None": the plot is drawn without p-values.
 
-**Working with genes on the plot:** click and drag on the plot to select genes. The selected genes are listed in a table (gene, Ensembl ID, p-value, fold change). To save them, enter a name under "Enter name of collection", choose a "Collection type" ("Unweighted (saves only selected genes)" or "Weighted (saves all genes from dataset)") and click "Save"; this creates a new gene list. "Download selected" saves the table as a file. Use "Highlight specific genes" to type gene symbols or pick a gene list and mark those genes on the plot (only genes found in the dataset are highlighted); "Clear selection" removes the highlighting.
+**Working with genes on the plot:** click and drag on the plot to select genes. The selected genes are listed in a table (gene, Ensembl ID, p-value, fold change). To save them, enter a name under "Enter name of collection", choose a "Collection type" ("Unweighted (saves only selected genes)", "Weighted (saves only selected genes, with their fold changes)" or "Weighted (saves all genes from dataset)") and click "Save"; this creates a new gene list. "Download selected" saves the table as a file. Use "Highlight specific genes" to type gene symbols or pick a gene list and mark those genes on the plot (only genes found in the dataset are highlighted); "Clear selection" removes the highlighting.
 
 <img width="700" alt="Comparison tool page with dataset, condition and option sections" src="Screenshots/CompareToolDropdownCuration.png">
 
@@ -286,13 +286,15 @@ A new analysis moves through these steps. In each step there are recommended set
 1. **Preliminary dataset information** -- initial composition plots.
 2. **Primary dataset filtering** -- minimum/maximum genes per cell and cells per gene; click "Apply filters".
 3. **QC - filter out mitochondrial content** -- set the "Mitochondrial gene prefix", filter by percent or read counts, and click "Compute and plot".
-4. **Identify highly-variable genes** -- choose the Seurat or Cell Ranger method and cutoffs (limited to 2,000 genes).
+4. **Identify highly-variable genes** -- choose the Seurat or Cell Ranger method and cutoffs (limited to 2,000 genes). This step normalizes each cell to the "Normalized counts per cell" total and takes the natural log. Data that are already logged, such as spatial datasets, are not normalized or logged again, and the step says so. The suggested highly-variable genes, which are filled in to color the PCA, are the most variable genes found in at least 1% of cells, so genes high in only a few cells are left out.
 5. **Perform Principal Component Analysis (PCA)** -- optionally color by genes and view top genes per component. "Save PCs as a pattern signature" saves the gene loadings as a weighted gene list for use in the [Projection Tool](#projection-tool).
 6. **Perform t-SNE or UMAP analysis** -- choose the number of neighbors, number of dimensions and method.
 7. **Perform clustering** -- Leiden clustering; adjust "Resolution" for more or fewer clusters.
 8. **Find marker genes** -- compute the top N markers per cluster, "Download table", "Visualize" selected genes, and "Save selected" markers as an unweighted gene list.
 9. **Rename, merge, or delete clusters** -- type new labels, uncheck "Keep" to delete a cluster, and give clusters the same label (with "Check to merge clusters with duplicate labels") to merge them. Click "Rerun with labels" to apply. Merging and deleting are irreversible.
 10. **Compare genes and clusters** -- choose a "Query cluster" and a "Reference (comparison) cluster" (or All), a "Method" (T-test (overestimated variance), T-test, Logistic regression or Wilcoxon rank-sum) and a "P-value correction method" (Benjamini-Hochberg or Bonferroni), then click "Run". Results are shown for query vs reference and reference vs query, with "Show table" and "Download table" buttons.
+
+Plots that show gene expression (PCA and t-SNE/UMAP colored by genes, the marker gene dot plot and stacked violin, and the compare-genes violins) name the scale of their values in the plot: "natural log", "log2" or "log10" for logged values. Analyses made before July 2024 were also adjusted (regressed out and scaled) in step 4; their marker gene and compare-genes plots show those values and say "adjusted". Plots of values that are not logged have no scale. In the PCA and t-SNE/UMAP plots, cells that don't express a colored gene are gray, as in the dataset curator's tSNE plots. Saved plot images are named for the plot and the analysis, such as `pca_<analysis ID>.png`.
 
 The progress bar at the top shows which steps are complete; click "Toggle icon guide" for a key. Clicking a completed step takes you back to it, except for filtering steps, which change the dataset and cannot be revisited.
 
@@ -319,7 +321,7 @@ Genes can either be typed in or chosen from a gene list with the "Use Gene Lists
 5. Select what groups and plot attributes to include.
 Many of these options can be changed on the next page as well.
 6. Create plot.
-After creating the plot, the display can be saved for the dataset ("Save as new display"), or downloaded as an image. Note: if you make a multigene display the default view for a dataset, it will only be used as the default view when "Multi-gene Display" is selected during a search. For volcano and quadrant plots you can also select genes on the plot and save them as a new gene list.
+After creating the plot, the display can be saved for the dataset ("Save as new display"), or downloaded as an image. Note: if you make a multigene display the default view for a dataset, it will only be used as the default view when "Multi-gene Display" is selected during a search. For volcano and quadrant plots you can also select genes on the plot and save them as a new gene list. As in the [Comparison tool](#comparison-tool), you can save the selected genes unweighted or weighted by their fold changes, or save all genes in the plot weighted by their fold changes.
 
 <img width="700" alt="Multi-gene curator with a heatmap display" src="Screenshots/MultiGeneDisplays.png">
 
@@ -372,7 +374,13 @@ For each list you can "View in expression viewer", "View in projection tool", "D
 
 - **From the RNAseq comparison tool:**
 
-In the comparison tool, you can create a new gene list directly from the plotting or statistical results. After making a plot, click and drag to select genes of interest; they appear in the "Selected genes" table. Enter a name, choose "Unweighted (saves only selected genes)" or "Weighted (saves all genes from dataset)" and click "Save" to create the gene list, or click "Download selected" to download the genes as a file.
+In the comparison tool, you can create a new gene list directly from the plotting or statistical results. After making a plot, click and drag to select genes of interest; they appear in the "Selected genes" table. Enter a name, choose a collection type and click "Save" to create the gene list, or click "Download selected" to download the genes as a file.
+
+- **Unweighted (saves only selected genes)**: the selected genes, with no weights.
+- **Weighted (saves only selected genes, with their fold changes)**: the selected genes, each weighted by its fold change.
+- **Weighted (saves all genes from dataset)**: every gene in the comparison, each weighted by its fold change.
+
+The two "selected genes" types are available once genes are selected in the plot.
 
 <img width="700" alt="Selecting genes on the comparison tool plot" src="Screenshots/CompareToolSelectGenes.png">
 

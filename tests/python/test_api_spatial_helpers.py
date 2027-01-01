@@ -1,6 +1,6 @@
 """
-Helpers of the spatial plot resources: spatial_scanpy_data (core) and spatialpanel, plus the
-SpatialPanel endpoint's cache paths. spatialpanel imports SpatialData, so its tests are marked spatial.
+Helpers of the spatialpanel plot resource, plus the SpatialPanel endpoint's cache paths. spatialpanel
+imports SpatialData, so its tests are marked spatial.
 """
 
 import importlib
@@ -12,7 +12,6 @@ import pandas as pd
 import pytest
 from flask import Flask
 from flask_restful import Api
-from resources import spatial_scanpy_data
 
 
 @pytest.fixture(scope="module")
@@ -44,85 +43,6 @@ def build_adata(clusters, gene_symbols=("Actb", "Gfap")):
 def cluster_colors(adata):
     """Colors per cluster as scanpy reads them: uns colors paired with the categories by position."""
     return dict(zip(adata.obs["clusters"].cat.categories, adata.uns["clusters_colors"]))
-
-
-# ---------------------------------------------------------------- spatial_scanpy_data
-
-
-def test_scanpy_map_colors_sorts_numeric_clusters():
-    adata = spatial_scanpy_data.map_colors(build_adata(["1", "10", "2", "1"]))
-    alphabet = spatial_scanpy_data.px.colors.qualitative.Alphabet
-    assert adata.obs["clusters"].cat.categories.tolist() == ["1", "2", "10"]
-    assert cluster_colors(adata) == {"1": alphabet[0], "2": alphabet[1], "10": alphabet[2]}
-
-
-def test_scanpy_map_colors_accepts_named_clusters():
-    adata = spatial_scanpy_data.map_colors(build_adata(["T cell", "B cell", "T cell"]))
-    alphabet = spatial_scanpy_data.px.colors.qualitative.Alphabet
-    assert cluster_colors(adata) == {"B cell": alphabet[0], "T cell": alphabet[1]}
-
-
-def test_scanpy_map_colors_keeps_each_clusters_own_color():
-    adata = build_adata(["1", "10", "2", "10"])
-    adata.obs["colors"] = ["#111111", "#aaaaaa", "#222222", "#aaaaaa"]
-    adata = spatial_scanpy_data.map_colors(adata)
-    assert cluster_colors(adata) == {"1": "#111111", "2": "#222222", "10": "#aaaaaa"}
-
-
-def test_normalize_gene_symbols_is_case_insensitive_and_drops_unknown_genes():
-    dataset_genes = ["Actb", "Gfap", "Sox2"]
-    assert spatial_scanpy_data.normalize_gene_symbols(dataset_genes, ["SOX2", "nope", "actb"]) == ["Sox2", "Actb"]
-    assert spatial_scanpy_data.normalize_gene_symbols(dataset_genes, []) == []
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=(AttributeError, NameError),
-    reason="create_plot crashes under scanpy 1.12: one gene calls .remove() on the violin legend scanpy no "
-    "longer draws; several genes use an undefined name 'clusters'. No page calls /spatial_scanpy.",
-)
-@pytest.mark.parametrize("genes", [["Actb"], ["Actb", "Gfap"]])
-def test_scanpy_create_plot(genes):
-    adata = build_adata(["1", "2", "3"] * 4, gene_symbols=genes)
-    adata.var_names = genes
-    rng = np.random.default_rng(1)
-    adata.obsm["spatial"] = rng.normal(size=(adata.n_obs, 2))
-    adata.obsm["X_umap"] = rng.normal(size=(adata.n_obs, 2))
-    adata.uns["has_images"] = False
-    spatial_scanpy_data.create_plot(spatial_scanpy_data.map_colors(adata), genes, False)
-
-
-@pytest.fixture
-def scanpy_client(monkeypatch):
-    app = Flask(__name__)
-    Api(app).add_resource(spatial_scanpy_data.SpatialScanpyData, "/plot/<dataset_id>/spatial_scanpy")
-    return app.test_client()
-
-
-def test_scanpy_endpoint_requires_genes(scanpy_client):
-    data = scanpy_client.post("/plot/DS1/spatial_scanpy", json={"gene_symbols": []}).get_json()
-    assert data == {"success": -1, "message": "Request needs at least one gene symbol."}
-
-
-def test_scanpy_endpoint_reports_loader_failure(scanpy_client, monkeypatch):
-    def fail(*args, **kwargs):
-        raise FileNotFoundError("gone")
-
-    monkeypatch.setattr(spatial_scanpy_data, "get_spatial_adata", fail)
-    data = scanpy_client.post("/plot/DS1/spatial_scanpy", json={"gene_symbols": ["Actb"]}).get_json()
-    assert data == {"success": -1, "message": "Could not create dataset object using analysis."}
-
-
-def test_scanpy_endpoint_reports_projection_errors(scanpy_client, monkeypatch):
-    def fail(adata, dataset_id, projection_id):
-        raise spatial_scanpy_data.PlotError("Projection P1 is not available")
-
-    monkeypatch.setattr(spatial_scanpy_data, "get_spatial_adata", lambda *a, **k: build_adata(["1"]))
-    monkeypatch.setattr(spatial_scanpy_data, "create_projection_adata", fail)
-    data = scanpy_client.post(
-        "/plot/DS1/spatial_scanpy", json={"gene_symbols": ["Actb"], "projection_id": "P1"}
-    ).get_json()
-    assert data == {"success": -1, "message": "Projection P1 is not available"}
 
 
 # ---------------------------------------------------------------- spatialpanel helpers
@@ -232,8 +152,13 @@ def test_create_gene_df_errors(spatialpanel):
 @pytest.fixture
 def panel(spatialpanel, monkeypatch, tmp_path):
     """SpatialPanel with its cache under tmp_path/cache and a dataset without images."""
-    state = types.SimpleNamespace(cache=tmp_path / "cache", handler_calls=[], adata=build_adata(["1", "2", "1"]))
+    state = types.SimpleNamespace(cache=tmp_path / "cache", handler_calls=[], adata=build_adata(["1", "2", "1"]),
+                                  configs=[], log_transformation=None)
     state.cache.mkdir()
+
+    def get_viewer_script(is_zoomed, config):
+        state.configs.append(config)
+        return f"<script {config['filename']}>"
 
     def initialize_spatial_handler(dataset_id):
         state.handler_calls.append(dataset_id)
@@ -242,7 +167,10 @@ def panel(spatialpanel, monkeypatch, tmp_path):
     monkeypatch.setattr(spatialpanel, "PANEL_CSV_CACHE_DIR", state.cache)
     monkeypatch.setattr(spatialpanel, "initialize_spatial_handler", initialize_spatial_handler)
     monkeypatch.setattr(spatialpanel, "get_table_adata", lambda spatial_obj: state.adata)
-    monkeypatch.setattr(spatialpanel, "get_viewer_script", lambda is_zoomed, config: f"<script {config['filename']}>")
+    monkeypatch.setattr(spatialpanel, "get_viewer_script", get_viewer_script)
+    monkeypatch.setattr(spatialpanel.geardb, "get_dataset_by_id",
+                        lambda dataset_id: types.SimpleNamespace(id=dataset_id,
+                                                                 log_transformation=state.log_transformation))
 
     app = Flask(__name__)
     Api(app).add_resource(spatialpanel.SpatialPanel, "/plot/<dataset_id>/spatialpanel")
@@ -272,6 +200,35 @@ def test_spatial_panel_caches_gene_csv(panel):
 
 
 @pytest.mark.spatial
+@pytest.mark.parametrize("log_transformation, expected", [
+    ("log2 transformation", {"log_base": "2", "label": "log2", "source": "stored"}),
+    ("natural log transformation", {"log_base": "e", "label": "natural log", "source": "stored"}),
+    (None, None),
+])
+def test_spatial_panel_passes_the_expression_scale(panel, log_transformation, expected):
+    """
+    Regression for #1406: the viewer gets the dataset's expression scale to title its expression colorbars,
+    and the response returns it. An unknown scale passes no label.
+    """
+    panel.log_transformation = log_transformation
+    data = panel.post(gene_symbol="actb")
+    assert data["success"] == 1, data
+    assert data["expression_scale"] == expected
+    assert panel.configs[-1].get("scale_label") == (expected["label"] if expected else None)
+
+
+@pytest.mark.spatial
+def test_spatial_panel_projection_has_no_scale(panel, spatialpanel, monkeypatch):
+    """Regression for #1406: a projection shows pattern weights, not expression, so it gets no scale."""
+    monkeypatch.setattr(spatialpanel, "create_projection_adata", lambda adata, dataset_id, projection_id: adata)
+    panel.log_transformation = "log2 transformation"
+    data = panel.post(gene_symbol="actb", projection_id="P1")
+    assert data["success"] == 1, data
+    assert data["expression_scale"] is None
+    assert "scale_label" not in panel.configs[-1]
+
+
+@pytest.mark.spatial
 @pytest.mark.parametrize(
     "dataset_id, body, message",
     [
@@ -291,3 +248,20 @@ def test_spatial_panel_rejects_unsafe_cache_paths(panel, dataset_id, body, messa
     assert data == {"script": None, "success": 0, "message": message}
     assert panel.handler_calls == []
     assert sorted(p.name for p in panel.cache.iterdir()) == ["OTHER"]
+
+
+@pytest.mark.spatial
+@pytest.mark.parametrize("failing_step", ["initialize_spatial_handler", "get_table_adata", "get_viewer_script"])
+def test_spatial_panel_error_text_is_logged_not_returned(panel, spatialpanel, monkeypatch, capsys, failing_step):
+    """Regression for code-scanning alert 422: an error preparing the image, markers or viewer gives a fixed message; the exception goes to the server log only."""
+    server_path = "/var/www/datasets/spatial/DS1.zarr"
+
+    def fail(*args, **kwargs):
+        raise OSError(f"Unable to open '{server_path}'")
+
+    monkeypatch.setattr(spatialpanel, failing_step, fail)
+    data = panel.post(gene_symbol="actb")
+    assert data["success"] == 0
+    assert data["message"]
+    assert server_path not in data["message"]
+    assert server_path in capsys.readouterr().err

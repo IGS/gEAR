@@ -1,8 +1,9 @@
 'use strict';
 
 // Stepper Functions
-// Functions ro reduce redundancy in common actions for stepper components
+// Functions to reduce redundancy in common actions for stepper components
 // This is for https://github.com/octoshrimpy/bulma-o-steps/tree/master
+// Used by the single-cell workbench and the dataset uploader.
 
 // States
 // Completed steps
@@ -23,79 +24,95 @@
 // i.mdi-lock: The icon for the irreversible steps
 // parent.is-dashed turned off
 
-// I add `.steps:not(.is-hidden)` to the selectors to avoid selecting hidden steps
-// in the single-cell workbench, there are two steppers that have the same selectors, but one is hidden
+// Each function works on a step's marker element (.steps-marker), whose parent is the step's
+// .steps-segment and which holds the step's <i> icon. The "...WithHref" versions find the marker
+// by its href, for steppers whose markers are links (the single-cell workbench). Steppers whose
+// steps can't be clicked (the dataset uploader) pass the marker elements themselves.
 
-// NOTE: These functions make the assumption that the active selector or href is in the same element as the .steps-marker
+// The href lookups use `.steps:not(.is-hidden)` to avoid selecting hidden steps:
+// in the single-cell workbench, there are two steppers that have the same hrefs, but one is hidden.
+const VISIBLE_STEPPER = ".steps:not(.is-hidden)";
 
+/**
+ * Finds the marker of a step in the visible stepper by its href.
+ * @param {string} selectorHref - The href of the step, e.g. "#primary-filter-s".
+ * @returns {HTMLElement} The step's marker.
+ */
+const markerWithHref = (selectorHref) => document.querySelector(`${VISIBLE_STEPPER} a[href='${selectorHref}']`);
+
+/**
+ * Removes every state from a step, leaving it not yet reached.
+ * @param {HTMLElement} marker - The step's marker.
+ */
+const clearStep = (marker) => {
+    marker.classList.remove("is-light", "is-danger", "is-dark");
+    marker.parentElement.classList.remove("is-active", "is-dashed");
+    marker.querySelector("i").classList.remove("mdi-pencil", "mdi-check", "mdi-lock");
+}
+
+/**
+ * Blocks a step (it can't be gone back to).
+ * @param {HTMLElement} marker - The step's marker.
+ */
+export const blockStep = (marker) => {
+    marker.parentElement.classList.remove("is-dashed", "is-active", "is-light");
+    marker.classList.add("is-dark");
+    marker.querySelector("i").classList.remove("mdi-check", "mdi-pencil");
+    marker.querySelector("i").classList.add("mdi-lock");
+}
 
 /**
  * Blocks a step with the specified href.
  * @param {string} selectorHref - The href of the step to be blocked.
  */
-export const blockStepWithHref = (selectorHref) => {
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}']`).parentElement.classList.remove("is-dashed", "is-active", "is-light");
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}']`).classList.add("is-dark");
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}'] i`).classList.remove("mdi-check", "mdi-pencil");
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}'] i`).classList.add("mdi-lock");
-}
+export const blockStepWithHref = (selectorHref) => blockStep(markerWithHref(selectorHref));
 
 /**
- * Blocks a step by modifying the CSS classes of the specified selector.
- * @param {string} selector - The CSS selector of the step element.
+ * Marks a step as failed.
+ * @param {HTMLElement} marker - The step's marker.
  */
-const blockStep = (selector) => {
-    document.querySelector(`.steps:not(.is-hidden) ${selector}`).parentElement.classList.remove("is-dashed", "is-active", "is-light");
-    document.querySelector(`.steps:not(.is-hidden) ${selector}`).classList.add("is-dark");
-    document.querySelector(`.steps:not(.is-hidden) ${selector} i`).classList.remove("mdi-check", "mdi-pencil");
-    document.querySelector(`.steps:not(.is-hidden) ${selector} i`).classList.add("mdi-lock");
+export const failStep = (marker) => {
+    marker.parentElement.classList.add("is-active");
+    marker.classList.remove("is-light");
+    marker.classList.add("is-danger");
+    marker.querySelector("i").classList.remove("mdi-check");
 }
 
 /**
  * Marks a step as failed by adding appropriate CSS classes to the step element.
  * @param {string} selectorHref - The href attribute value of the step element to mark as failed.
  */
-export const failStepWithHref = (selectorHref) => {
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}']`).parentElement.classList.add("is-active")
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}']`).classList.remove("is-light")
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}']`).classList.add("is-danger")
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}'] i`).classList.remove("mdi-check")
-}
-
+export const failStepWithHref = (selectorHref) => failStep(markerWithHref(selectorHref));
 
 /**
- * Marks a step as failed by adding appropriate CSS classes.
- * @param {string} selector - The CSS selector for the step element.
+ * Marks a step as passed (completed).
+ * @param {HTMLElement} marker - The step's marker.
  */
-const failStep = (selector) => {
-    document.querySelector(`.steps:not(.is-hidden) ${selector}`).parentElement.classList.add("is-active")
-    document.querySelector(`.steps:not(.is-hidden) ${selector}`).classList.remove("is-light")
-    document.querySelector(`.steps:not(.is-hidden) ${selector}`).classList.add("is-danger")
-    document.querySelector(`.steps:not(.is-hidden) ${selector} i`).classList.remove("mdi-check")
+export const passStep = (marker) => {
+    marker.parentElement.classList.remove("is-active");
+    marker.parentElement.classList.add("is-dashed");
+    marker.classList.remove("is-danger", "is-light");
+    marker.querySelector("i").classList.remove("mdi-pencil");
+    marker.querySelector("i").classList.add("mdi-check");
 }
 
 /**
  * Marks a step as passed by adding appropriate CSS classes to the step element.
  * @param {string} selectorHref - The href attribute value of the step element to mark as passed.
  */
-export const passStepWithHref = (selectorHref) => {
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}']`).parentElement.classList.remove("is-active")
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}']`).parentElement.classList.add("is-dashed")
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}']`).classList.remove("is-danger", "is-light")
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}'] i`).classList.remove("mdi-pencil")
-    document.querySelector(`.steps:not(.is-hidden) a[href='${selectorHref}'] i`).classList.add("mdi-check")
-}
+export const passStepWithHref = (selectorHref) => passStep(markerWithHref(selectorHref));
 
 /**
- * Marks a step as passed by adding appropriate CSS classes.
- * @param {string} selector - The CSS selector for the step element.
+ * Opens a step so it can be worked on.
+ * @param {HTMLElement} marker - The step's marker.
+ * @param {boolean} isActive - Also make it the active step (the line is drawn up to it). Defaults to false.
  */
-const passStep = (selector) => {
-    document.querySelector(`.steps:not(.is-hidden) ${selector}`).parentElement.classList.remove("is-active")
-    document.querySelector(`.steps:not(.is-hidden) ${selector}`).parentElement.classList.add("is-dashed")
-    document.querySelector(`.steps:not(.is-hidden) ${selector}`).classList.remove("is-danger", "is-light")
-    document.querySelector(`.steps:not(.is-hidden) ${selector} i`).classList.remove("mdi-pencil")
-    document.querySelector(`.steps:not(.is-hidden) ${selector} i`).classList.add("mdi-check")
+export const openStep = (marker, isActive=false) => {
+    marker.classList.add("is-light");
+    marker.querySelector("i").classList.add("mdi-pencil");
+    if (isActive) {
+        marker.parentElement.classList.add("is-active");
+    }
 }
 
 /**
@@ -112,40 +129,40 @@ export const openNextStepWithHrefs = (selectorHrefs, activeSelectorHref=null, cl
     }
 
     for (const href of selectorHrefs) {
-        document.querySelector(`.steps:not(.is-hidden) a[href='${href}']`).classList.add("is-light")
-        document.querySelector(`.steps:not(.is-hidden) a[href='${href}'] i`).classList.add("mdi-pencil")
+        openStep(markerWithHref(href));
     }
 
     if (activeSelectorHref) {
-        document.querySelector(`.steps:not(.is-hidden) a[href='${activeSelectorHref}']`).parentElement.classList.add("is-active")
+        const activeMarker = markerWithHref(activeSelectorHref);
+        activeMarker.parentElement.classList.add("is-active");
         // click the active step
         if (clickActive) {
-            document.querySelector(`.steps:not(.is-hidden) a[href='${activeSelectorHref}']`).click()
+            activeMarker.click();
         }
     }
-
 }
 
 /**
- * Opens the next steps in a stepper.
+ * Shows the stepper at a step: the steps before it are passed, it is the active step, and the
+ * steps after it are not reached yet. Any earlier state (failed, blocked) is cleared.
  *
- * @param {string[]} selectors - An array of CSS selectors for the steps.
- * @param {string|null} activeSelector - The CSS selector for the active step. If null, the first step will be considered active.
+ * @param {HTMLElement[]} markers - Every step's marker, in order.
+ * @param {HTMLElement} activeMarker - The marker of the step to show as active.
  */
-const openNextSteps = (selectors, activeSelector=null) => {
-
-    // if length of selectors is 1, then the step is the active step
-    if (selectors.length === 1) {
-        activeSelector = selectors[0]
+export const goToStep = (markers, activeMarker) => {
+    if (!markers.includes(activeMarker)) {
+        throw new Error("goToStep: the active step's marker is not one of the stepper's markers");
     }
 
-    for (const selector of selectors) {
-        document.querySelector(`.steps:not(.is-hidden) ${selector}`).classList.add("is-light");
-        document.querySelector(`.steps:not(.is-hidden) ${selector} i`).classList.add("mdi-pencil")
-    }
-
-    if (activeSelector) {
-        document.querySelector(`.steps:not(.is-hidden) ${activeSelector}`).parentElement.classList.add("is-active")
+    let activeReached = false;
+    for (const marker of markers) {
+        clearStep(marker);
+        if (marker === activeMarker) {
+            openStep(marker, true);
+            activeReached = true;
+        } else if (!activeReached) {
+            passStep(marker);
+        }
     }
 }
 
@@ -156,58 +173,19 @@ const openNextSteps = (selectors, activeSelector=null) => {
  * @param {string|null} activeSelectorHref - The href of the step to set as active. Default is null.
  */
 export const resetStepperWithHrefs = (activeSelectorHref=null) => {
-    const steps = document.querySelectorAll(".steps:not(.is-hidden) .steps-marker")
-    for (const step of steps) {
-        step.classList.remove("is-light", "is-danger", "is-dark");
-        step.parentElement.classList.remove("is-active", "is-dashed");
-        step.querySelector("i").classList.remove("mdi-pencil", "mdi-check", "mdi-lock");
-    }
+    const markers = Array.from(document.querySelectorAll(`${VISIBLE_STEPPER} .steps-marker`));
 
-
-    if (activeSelectorHref) {
-        // pass all steps before the active step
-        const selectorHrefs = Array.from(steps).map(step => step.getAttribute("href"));
-        const activeIndex = selectorHrefs.indexOf(activeSelectorHref)
-
-        if (activeIndex > 0) {
-            // if found, pass all steps before the active step
-            for (let i = 0; i < activeIndex; i++) {
-                passStepWithHref(selectorHrefs[i])
-            }
-            openNextStepWithHrefs([activeSelectorHref])
-        }
-    } else {
+    if (!activeSelectorHref) {
+        markers.forEach(clearStep);
         // make the first step active
-        document.querySelector(".steps:not(.is-hidden) .steps-marker").parentElement.classList.add("is-active")
-    }
-}
-
-/**
- * Resets the stepper by removing classes and icons from each step element.
- * Optionally, sets a specific step as active.
- *
- * @param {string|null} activeSelector - The selector for the step to set as active. If null, no step will be set as active.
- */
-const resetStepper = (activeSelector=null) => {
-    const steps = document.querySelectorAll(".steps:not(.is-hidden) .steps-marker")
-    for (const step of steps) {
-        step.classList.remove("is-light", "is-danger", "is-dark");
-        step.parentElement.classList.remove("is-active", "is-dashed");
-        step.querySelector("i").classList.remove("mdi-pencil", "mdi-check", "mdi-lock");
+        markers[0].parentElement.classList.add("is-active");
+        return;
     }
 
-    if (activeSelector) {
-        // TODO: need to test this
-        // Select all steps before the active step, and pass them
-        const beforeSteps = document.querySelectorAll(`.steps:not(.is-hidden) .steps-marker ~ ${activeSelector}`);
-        for (const step of beforeSteps) {
-            passStep(step);
-        }
-        openNextSteps([activeSelector]);
-
-    } else {
-        // make the first step active
-        document.querySelector(".steps:not(.is-hidden) .steps-marker").parentElement.classList.add("is-active")
+    const activeMarker = markers.find((marker) => marker.getAttribute("href") === activeSelectorHref);
+    if (!activeMarker) {
+        markers.forEach(clearStep);
+        return;
     }
-
+    goToStep(markers, activeMarker);
 }

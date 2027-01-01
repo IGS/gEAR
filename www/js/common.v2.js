@@ -198,6 +198,13 @@ const initCommonUI = async () => {
         const logoSmall = document.getElementById('navbar-logo-small');
         logoSmall.src = `/img/by_domain/${SITE_PREFS.domain_label}/logo-main-small.png`
 
+        // Name the portal in the logo alt text. Without a name, the generic text in primary_nav.html stays.
+        const portalName = SITE_PREFS.domain_short_display_label?.trim();
+        if (portalName) {
+            logoNormal.alt = `${portalName} portal logo`;
+            logoSmall.alt = `${portalName} portal logo`;
+        }
+
         const domainTaglineElement = document.getElementById('domain-tagline');
         if (domainTaglineElement) {
             const domainTagline = SITE_PREFS.domain_tagline;
@@ -339,6 +346,7 @@ const initCommonUI = async () => {
         toggleClass('#logo-c-text', 'is-hidden', true);
         toggleClass('#navbar-logo-small', 'is-hidden', false);
         toggleClass('#citation-c', 'is-hidden', true);
+        toggleClass('#nav-search-c', 'is-hidden', true);
         toggleClass("#navbar-toggler i", "mdi-arrow-collapse-left", false);
         toggleClass("#navbar-toggler i", "mdi-arrow-collapse-right", true);
 
@@ -362,6 +370,7 @@ const initCommonUI = async () => {
         const citationCard = document.getElementById('citation-c');
         const shouldShowCitationCard = citationCard?.dataset.hasCitations === 'true';
         toggleClass('#citation-c', 'is-hidden', !shouldShowCitationCard);
+        toggleClass('#nav-search-c', 'is-hidden', false);
         toggleClass("#navbar-toggler i", "mdi-arrow-collapse-left", true);
         toggleClass("#navbar-toggler i", "mdi-arrow-collapse-right", false);
 
@@ -410,6 +419,7 @@ const initCommonUI = async () => {
 
         // reset any UI elements
         document.getElementById('user-password-help').classList.add('is-hidden');
+        document.getElementById('user-password-expired').classList.add('is-hidden');
 
         // try to log in
         doLogin();
@@ -608,8 +618,11 @@ const doLogin = async (doReload=true) => {
     const data = await apiCallsMixin.login(formdata);
 
     if (data.session_id == 0 || data.session_id == -1) {
-        // E-mail not found or password incorrect (the server does not say which)
-        document.getElementById('user-password-help').classList.remove('is-hidden');
+        // Either the password expired and must be reset, or the e-mail was not found or the password
+        //  was incorrect (the server does not say which)
+        const passwordExpired = Boolean(data.password_expired);
+        document.getElementById('user-password-expired').classList.toggle('is-hidden', !passwordExpired);
+        document.getElementById('user-password-help').classList.toggle('is-hidden', passwordExpired);
 
     } else if (data.session_id.toString().length > 10) {
         // Looks like we got a session ID
@@ -1520,6 +1533,21 @@ const apiCallsMixin = {
         return data;
     },
     /**
+     * Runs the unified search across datasets, collections, gene lists, study pages, projections
+     * and cell-cell communication analyses (#1383). The user comes from the session cookie.
+     *
+     * A bad request rejects with HTTP 400 and a failed search with 500; either way the response
+     * body's "problem" says what went wrong (error.response.data.problem).
+     *
+     * @param {Object} params - Any of q, types, organism_ids, ownership, date_added, sort, page and
+     *  limit. Lists (types, organism_ids, ownership) are comma-separated strings.
+     * @returns {Promise<Object>} - {success, problem, counts, results, pagination}.
+     */
+    async fetchUnifiedSearch(params) {
+        const {data} = await axios.get("/api/search", {params});
+        return data;
+    },
+    /**
      * Fetches the members of a gene cart.
      * @param {string} shareId - The share ID of the gene list.
      * @returns {Promise<any>} - A promise that resolves to the data of the gene cart members.
@@ -1742,20 +1770,6 @@ const apiCallsMixin = {
         // fetch the data
         const {data} = await axios.get(`/api/plot/${datasetId}/svg?${urlParams.toString()}`, otherOpts);
 
-        return data;
-    },
-    /**
-     * Fetches the spatial scanpy image for a given dataset, analysis, plot type, plot configuration, and other options.
-     * @param {string} datasetId - The ID of the dataset.
-     * @param {string} analysis - The analysis type.
-     * @param {object} plotConfig - The plot configuration.
-     * @param {object} [otherOpts={}] - Additional options for the request.
-     * @returns {Promise<any>} - A promise that resolves to the fetched data.
-     */
-    async fetchSpatialScanpyImage(datasetId, analysis, plotConfig, otherOpts={}) {
-        // NOTE: gene_symbol should already be already passed to plotConfig
-        const payload = { ...plotConfig, analysis, colorblind_mode: apiCallsMixin.colorblindMode };
-        const {data} = await axios.post(`/api/plot/${datasetId}/spatial_scanpy`, payload, otherOpts);
         return data;
     },
     /**
